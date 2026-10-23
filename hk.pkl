@@ -1,4 +1,4 @@
-amends "package://github.com/jdx/hk/releases/download/v1.57.0/hk@1.57.0#/Config.pkl"
+amends "package://github.com/jdx/hk/releases/download/v2.8.1/hk@2.8.1#/Config.pkl"
 
 // The gate before a commit is the same one CI applies: `make lint`, then
 // `make test`. Both run over the whole tree rather than the staged files,
