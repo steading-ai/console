@@ -5,7 +5,7 @@ go 1.26.10
 require (
 	github.com/onsi/ginkgo/v2 v2.33.0
 	github.com/onsi/gomega v1.43.1
-	github.com/steading-ai/skift v0.0.0-20260926103359-b7250369d142
+	github.com/steading-ai/skift v0.0.0-20261024062111-57eb41032358
 	tailscale.com v1.94.2
 )
 

@@ -172,8 +172,8 @@ github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0t
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/safchain/ethtool v0.3.0 h1:gimQJpsI6sc1yIqP/y8GYgiXn/NjgvpM0RNoWLVVmP0=
 github.com/safchain/ethtool v0.3.0/go.mod h1:SA9BwrgyAqNo7M+uaL6IYbxpm5wk3L7Mm6ocLW+CJUs=
-github.com/steading-ai/skift v0.0.0-20260926103359-b7250369d142 h1:PhUeYdyK0SFjSvVa3+5uy8o9PfYgltlSZOhhoKJY8b4=
-github.com/steading-ai/skift v0.0.0-20260926103359-b7250369d142/go.mod h1:zx5Gv/NFvzphJaOLbIngOgz7GOED0/1M4dgAbnyCJzY=
+github.com/steading-ai/skift v0.0.0-20261024062111-57eb41032358 h1:E/vCMWwh4/6XrIrgb9wj/kJsFs+wDvngdRGuUfRD3U8=
+github.com/steading-ai/skift v0.0.0-20261024062111-57eb41032358/go.mod h1:1fE6Jmoae3HuXNlfJg6LRnLquRdykfsxHXF+46yn1js=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/tailscale/certstore v0.1.1-0.20231202035212-d3fa0460f47e h1:PtWT87weP5LWHEY//SWsYkSO3RWRZo4OSWagh3YD2vQ=

@@ -28,7 +28,7 @@ plugins:
     opt: target=ts
 inputs:
   - git_repo: https://github.com/steading-ai/mill
-    ref: cb9f05f65d8b3edcb816d1f17ad1d02e5a2aa2e2
+    ref: 111fb07d827ffecf3289342d0bb1a1c017882ba5
     subdir: proto
     types:
       - mill.v1
