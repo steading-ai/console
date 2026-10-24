@@ -53,8 +53,12 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
   // implement step (round 1) holds its attempt open for a real window
   // (scripted-feature/scripts/implement.yaml's `after: 8s`) precisely so
   // this test's click sequence has a deterministic window to land Rerun
-  // in, rather than racing a turn that would otherwise close in a couple
-  // hundred ms.
+  // and Cancel in, rather than racing a turn that would otherwise close in
+  // a couple hundred ms. Both clicks wait for that window: mill stops a
+  // run on cancel only when its heartbeat interrupts a step's session; one
+  // that interrupts the worker's own store writes between sessions (the
+  // earlier steps are almost nothing else) releases the lease as a crash
+  // and leaves the run `running`, so the next claim resumes it.
   let worker: ChildProcess | undefined;
 
   // Stops the worker whether the test passed or failed, so a failure never
@@ -139,11 +143,11 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
     // actionability-wait round trip, so every step here is awaited via
     // requestAnimationFrame instead of a separate round trip back to
     // Node — the same reason run-page.spec.ts's own worker-catching click
-    // is one evaluate too. The rerun button starts disabled until the
-    // newly created run's first step attempt lands (rerunnableSteps has
-    // nothing to offer before then) — a native .click() on a disabled
-    // button is a silent no-op, so this waits for it to be enabled rather
-    // than assuming the instant it becomes visible is already past that.
+    // is one evaluate too. Rerun is clicked only once the stepper shows
+    // implement running, the window the describe block's comment names.
+    // By then the rerun button is enabled (rerunnableSteps offers every
+    // step up to implement); it is still checked, since a native .click()
+    // on a disabled button is a silent no-op.
     await page.evaluate(
       ([nodeRef]) =>
         new Promise<void>((resolveEval) => {
@@ -157,9 +161,18 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
             );
             if (link) {
               link.click();
-              clickRerun();
+              waitForImplement();
             } else {
               requestAnimationFrame(clickLink);
+            }
+          };
+          // Stepper.tsx's ring.running class, on the desktop instance.
+          const waitForImplement = () => {
+            const pill = document.querySelectorAll<HTMLElement>('[data-testid="step-pill-implement"]')[0];
+            if (pill?.classList.contains("text-live")) {
+              clickRerun();
+            } else {
+              requestAnimationFrame(waitForImplement);
             }
           };
           const clickRerun = () => {
