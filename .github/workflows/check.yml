@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: jdx/mise-action@v5.2.9
+      - uses: jdx/mise-action@v5.2.10
 
       # skift and mill, at the commits pinned in web/e2e/versions.json
       # (steading#6's provisioning decision: CI pulls prebuilt GHCR images
