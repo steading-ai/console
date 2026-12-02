@@ -15,9 +15,9 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { Node } from "@/gen/skift/v1/skift_pb";
-import { nodeState, openBlockers, type NodeState, type ProjectGraph } from "@/domain/graph";
+import { nodeState, openBlockers, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
-import { CARD_HEIGHT, CARD_WIDTH, layoutGraph, type Positions } from "./layout";
+import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, type Positions } from "./layout";
 
 // Card colours by skift's state. Ready and claimed are the ones a person
 // scans for, so they carry colour; blocked is the default condition of most
@@ -38,8 +38,11 @@ interface CardData extends Record<string, unknown> {
   parent?: string;
   focused: boolean;
   onChain: boolean;
+  // Open blockers outside the view.
   waiting: number;
 }
+
+const handle = "!h-1.5 !w-1.5 !border-0 !bg-border-strong";
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
   const { node, state, parent, focused, onChain, waiting } = data;
@@ -54,7 +57,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
         closed && "opacity-55",
       )}
     >
-      <Handle type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-border-strong" />
+      <Handle type="target" position={Position.Left} className={handle} />
       <div className="flex items-center gap-1.5 text-[11px]">
         <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", style.dot)} />
         <span className="mono text-accent">{node.reference}</span>
@@ -65,42 +68,92 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
         {node.title}
       </div>
       {parent && <div className="truncate text-[10px] text-faint">in {parent}</div>}
-      <Handle type="source" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-border-strong" />
+      <Handle type="source" position={Position.Right} className={handle} />
     </div>
   );
 }
 
-const nodeTypes = { card: Card };
+interface BoxData extends Record<string, unknown> {
+  node: Node;
+  state: NodeState;
+  focused: boolean;
+  width: number;
+  height: number;
+  depth: number;
+}
+
+// An epic, drawn around the children it holds. Its own edges attach to its
+// sides, so a dependency on a whole epic reads as one.
+function Box({ data }: NodeProps<FlowNode<BoxData>>) {
+  const { node, state, focused, width, height, depth } = data;
+  const style = stateStyle[state];
+  return (
+    <div
+      style={{ width, height }}
+      className={cn(
+        "rounded-lg border border-dashed",
+        depth % 2 === 0 ? "bg-surface-2/40" : "bg-surface-3/40",
+        focused ? "border-accent" : "border-border-strong",
+      )}
+    >
+      <Handle type="target" position={Position.Left} className={handle} />
+      <div
+        style={{ height: BOX_HEADER }}
+        className="flex cursor-pointer items-center gap-1.5 truncate px-3 text-[11px] hover:text-text"
+        title="focus this epic"
+      >
+        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", style.dot)} />
+        <span className="mono text-accent">{node.reference}</span>
+        <span className="truncate font-semibold text-text">{node.title}</span>
+        <span className={cn("mono shrink-0", style.label)}>{state}</span>
+      </div>
+      <Handle type="source" position={Position.Right} className={handle} />
+    </div>
+  );
+}
+
+const nodeTypes = { card: Card, box: Box };
 
 export interface GraphCanvasProps {
   graph: ProjectGraph;
   ids: Set<string>;
+  // When set, ids are drawn inside their epics and grouping.ids is what is drawn.
+  grouping?: Grouping;
   focus?: string;
   chain: Set<string>;
   onSelect: (id: string) => void;
 }
 
-function Canvas({ graph, ids, focus, chain, onSelect }: GraphCanvasProps) {
+function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasProps) {
   const [positions, setPositions] = useState<Positions | undefined>();
   // Bumped on every new layout. ReactFlow is keyed on it, so each layout
   // mounts fresh and its fitView prop fits it once the cards are measured.
   const [layoutVersion, setLayoutVersion] = useState(0);
 
+  const drawn = grouping?.ids ?? ids;
+  const boxes = grouping?.boxes;
+  const inBox = grouping?.inBox;
+
   const visibleEdges = useMemo(() => {
     const list: [string, string][] = [];
-    for (const to of ids) for (const from of graph.blockers.get(to) ?? []) if (ids.has(from)) list.push([from, to]);
+    for (const to of drawn) for (const from of graph.blockers.get(to) ?? []) if (drawn.has(from)) list.push([from, to]);
     return list;
-  }, [graph, ids]);
+  }, [graph, drawn]);
 
-  // Lay out again only when the set of drawn nodes or edges changes, not
-  // on every poll that returns the same shape.
+  // Lay out again only when the set of drawn nodes, edges or boxes
+  // changes, not on every poll that returns the same shape.
   const shapeKey = useMemo(
-    () => [...ids].sort().join(",") + "|" + visibleEdges.map((e) => e.join(">")).sort().join(","),
-    [ids, visibleEdges],
+    () =>
+      [...drawn].sort().join(",") +
+      "|" +
+      visibleEdges.map((e) => e.join(">")).sort().join(",") +
+      "|" +
+      [...(inBox ?? [])].map(([c, p]) => `${c}<${p}`).sort().join(","),
+    [drawn, visibleEdges, inBox],
   );
   useEffect(() => {
     let cancelled = false;
-    void layoutGraph([...ids], visibleEdges).then((p) => {
+    void layoutGraph([...drawn], visibleEdges, inBox, boxes).then((p) => {
       if (!cancelled) {
         setPositions(p);
         setLayoutVersion((v) => v + 1);
@@ -112,32 +165,64 @@ function Canvas({ graph, ids, focus, chain, onSelect }: GraphCanvasProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shapeKey]);
 
-  const flowNodes = useMemo<FlowNode<CardData>[]>(() => {
+  const flowNodes = useMemo<FlowNode[]>(() => {
     if (!positions) return [];
-    const out: FlowNode<CardData>[] = [];
-    for (const id of ids) {
+    const depthOf = (id: string) => {
+      let d = 0;
+      for (let p = inBox?.get(id); p; p = inBox?.get(p)) d++;
+      return d;
+    };
+    // React Flow wants a box before anything inside it.
+    const order = [...drawn].sort((a, b) => depthOf(a) - depthOf(b));
+    const out: FlowNode[] = [];
+    for (const id of order) {
       const node = graph.nodes.get(id);
       const pos = positions[id];
       if (!node || !pos) continue;
-      const parent = node.parentId ? graph.nodes.get(node.parentId) : undefined;
+      const parentId = inBox?.get(id);
+      if (boxes?.has(id)) {
+        out.push({
+          id,
+          type: "box",
+          position: { x: pos.x, y: pos.y },
+          parentId,
+          data: {
+            node,
+            state: nodeState(node),
+            focused: id === focus,
+            width: pos.width ?? CARD_WIDTH,
+            height: pos.height ?? CARD_HEIGHT,
+            depth: depthOf(id),
+          } satisfies BoxData,
+          style: { width: pos.width, height: pos.height },
+          zIndex: -1,
+          draggable: false,
+          connectable: false,
+        });
+        continue;
+      }
+      // Inside a box the parent's name is the box itself; on its own the
+      // card says what it is part of.
+      const parent = !parentId && node.parentId ? graph.nodes.get(node.parentId) : undefined;
       out.push({
         id,
         type: "card",
-        position: pos,
+        position: { x: pos.x, y: pos.y },
+        parentId,
         data: {
           node,
           state: nodeState(node),
           parent: parent ? `${parent.reference} ${parent.title}` : undefined,
           focused: id === focus,
           onChain: [...chain].some((k) => k.startsWith(`${id}>`) || k.endsWith(`>${id}`)),
-          waiting: openBlockers(graph, id).filter((b) => !ids.has(b)).length,
-        },
+          waiting: openBlockers(graph, id).filter((b) => !drawn.has(b)).length,
+        } satisfies CardData,
         draggable: false,
         connectable: false,
       });
     }
     return out;
-  }, [positions, ids, graph, focus, chain]);
+  }, [positions, drawn, graph, focus, chain, boxes, inBox]);
 
   const flowEdges = useMemo<FlowEdge[]>(
     () =>
@@ -150,7 +235,7 @@ function Canvas({ graph, ids, focus, chain, onSelect }: GraphCanvasProps) {
           type: "smoothstep",
           markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: hot ? "var(--color-accent)" : "var(--color-border-strong)" },
           style: { stroke: hot ? "var(--color-accent)" : "var(--color-border-strong)", strokeWidth: hot ? 2 : 1.25 },
-          zIndex: hot ? 1 : 0,
+          zIndex: hot ? 2 : 1,
         };
       }),
     [visibleEdges, chain],

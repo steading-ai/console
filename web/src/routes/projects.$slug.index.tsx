@@ -5,6 +5,7 @@ import {
   buildGraph,
   chainEdges,
   downstream,
+  groupByParent,
   isClosed,
   longestOpenChain,
   mostBlocking,
@@ -37,6 +38,8 @@ interface Search {
   closed?: true;
   // Without a focus, show nodes with no edge to another drawn node.
   isolated?: true;
+  // Draw nodes loose instead of inside the epics they belong to.
+  flat?: true;
 }
 
 const flag = (v: unknown): true | undefined => (v === true || v === "1" || v === 1 ? true : undefined);
@@ -50,6 +53,7 @@ export const Route = createFileRoute("/projects/$slug/")({
     down: parseDepth(s.down),
     closed: flag(s.closed),
     isolated: flag(s.isolated),
+    flat: flag(s.flat),
   }),
   component: ProjectPage,
 });
@@ -84,6 +88,7 @@ function ProjectPage() {
         : new Set<string>(),
     [graph, focus, search.up, search.down, search.closed, search.isolated],
   );
+  const grouping = useMemo(() => (graph && !search.flat ? groupByParent(graph, ids) : undefined), [graph, ids, search.flat]);
   const chain = useMemo(() => (graph && focus ? longestOpenChain(graph, focus) : []), [graph, focus]);
   const chainKeys = useMemo(() => chainEdges(chain), [chain]);
 
@@ -110,6 +115,10 @@ function ProjectPage() {
               <DepthPicker label="waited on by" value={search.down ?? 2} onChange={(d) => set({ down: d === 2 ? undefined : d })} />
             </>
           )}
+          <label className="flex cursor-pointer items-center gap-1.5 text-muted">
+            <input type="checkbox" checked={!search.flat} onChange={(e) => set({ flat: e.target.checked ? undefined : true })} />
+            group by epic
+          </label>
           {!focus && (
             <label className="flex cursor-pointer items-center gap-1.5 text-muted">
               <input type="checkbox" checked={!!search.isolated} onChange={(e) => set({ isolated: e.target.checked ? true : undefined })} />
@@ -132,7 +141,14 @@ function ProjectPage() {
           ) : ids.size === 0 ? (
             <Centered>Nothing to draw with these filters. Tick "show done" or "show unconnected" to see more.</Centered>
           ) : (
-            <GraphCanvas graph={graph} ids={ids} focus={focus} chain={chainKeys} onSelect={(id) => focusOn(id === focus ? undefined : id)} />
+            <GraphCanvas
+              graph={graph}
+              ids={ids}
+              grouping={grouping}
+              focus={focus}
+              chain={chainKeys}
+              onSelect={(id) => focusOn(id === focus ? undefined : id)}
+            />
           )}
           <Legend />
         </div>

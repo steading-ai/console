@@ -5,6 +5,7 @@ import {
   buildGraph,
   chainEdges,
   downstream,
+  groupByParent,
   longestOpenChain,
   mostBlocking,
   nodeState,
@@ -127,6 +128,36 @@ describe("mostBlocking", () => {
       { id: "c", waiting: 2 },
       { id: "d", waiting: 1 },
     ]);
+  });
+});
+
+describe("groupByParent", () => {
+  // epic ⊃ sub ⊃ {p, q}; epic ⊃ r; s stands alone. epic is done.
+  const tree = [
+    node("epic", { status: Status.DONE }),
+    node("sub", { parentId: "epic" }),
+    node("p", { parentId: "sub" }),
+    node("q", { parentId: "sub" }),
+    node("r", { parentId: "epic" }),
+    node("s"),
+  ];
+  const g = buildGraph(tree, [blocks("p", "q"), blocks("q", "r")]);
+
+  it("boxes visible nodes inside every ancestor, nested", () => {
+    const grouping = groupByParent(g, new Set(["p", "q", "r", "s"]));
+    expect([...grouping.boxes].sort()).toEqual(["epic", "sub"]);
+    expect(Object.fromEntries(grouping.inBox)).toEqual({ p: "sub", q: "sub", sub: "epic", r: "epic" });
+    expect(grouping.inBox.has("s")).toBe(false);
+  });
+
+  it("draws an ancestor that the filters hid, since it is the children's context", () => {
+    const grouping = groupByParent(g, new Set(["p"]));
+    expect([...grouping.ids].sort()).toEqual(["epic", "p", "sub"]);
+  });
+
+  it("leaves a parent with no visible child a plain node", () => {
+    const grouping = groupByParent(g, new Set(["s", "epic"]));
+    expect(grouping.boxes.size).toBe(0);
   });
 });
 

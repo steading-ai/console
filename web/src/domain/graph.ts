@@ -192,6 +192,41 @@ export function mostBlocking(g: ProjectGraph, limit = 10): { id: string; waiting
   return ranked.slice(0, limit).map(({ id, waiting }) => ({ id, waiting }));
 }
 
+export interface Grouping {
+  // Every id drawn: the visible ids plus the parents that box them.
+  ids: Set<string>;
+  // Ids drawn as boxes: ancestors of a visible node. An epic is any node
+  // with children (docs/domain-model.md §Node), so these are the epics the
+  // visible nodes belong to.
+  boxes: Set<string>;
+  // id → the box it sits in, for every id drawn inside one.
+  inBox: Map<string, string>;
+}
+
+// groupByParent boxes the visible ids inside their ancestors. An ancestor is
+// drawn as a box whatever its own status or edges, since it is there as the
+// context its children sit in, not as a node in its own right; a closed or
+// unconnected epic would otherwise vanish and take the grouping with it.
+export function groupByParent(g: ProjectGraph, visible: Set<string>): Grouping {
+  const ids = new Set(visible);
+  const boxes = new Set<string>();
+  const inBox = new Map<string, string>();
+  for (const id of visible) {
+    let child = id;
+    let parent = g.nodes.get(child)?.parentId;
+    const seen = new Set([child]);
+    while (parent && g.nodes.has(parent) && !seen.has(parent)) {
+      seen.add(parent);
+      boxes.add(parent);
+      ids.add(parent);
+      inBox.set(child, parent);
+      child = parent;
+      parent = g.nodes.get(child)?.parentId;
+    }
+  }
+  return { ids, boxes, inBox };
+}
+
 // A chain's consecutive pairs as edge keys ("from>to"), for highlighting.
 export function chainEdges(chain: string[]): Set<string> {
   const keys = new Set<string>();

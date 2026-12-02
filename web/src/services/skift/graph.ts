@@ -29,8 +29,12 @@ export async function fetchProjectGraph(transport: Transport, project: string, s
   const nodes: Node[] = [];
   let pageToken = "";
   do {
+    // VIEW_FULL rather than VIEW_SUMMARY because the summary leaves out
+    // parent_id, which the epic boxes and "part of" need; it also carries
+    // each body. Adding parent_id to VIEW_SUMMARY is the fact to file
+    // against skift.
     const res = await client.listNodes(
-      { filter: { projects: [project] }, view: View.SUMMARY, pageToken },
+      { filter: { projects: [project] }, view: View.FULL, pageToken },
       { signal },
     );
     nodes.push(...res.nodes);
