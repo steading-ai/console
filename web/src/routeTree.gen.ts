@@ -19,6 +19,7 @@ import { Route as RunsHistoryRouteImport } from './routes/runs.history'
 import { Route as WorkersIndexRouteImport } from './routes/workers.index'
 import { Route as WorkersRefRouteImport } from './routes/workers.$ref'
 import { Route as WorkflowsIndexRouteImport } from './routes/workflows.index'
+import { Route as ProjectsSlugIndexRouteImport } from './routes/projects.$slug.index'
 import { Route as RunsIdIndexRouteImport } from './routes/runs.$id.index'
 import { Route as ProjectsSlugNodesNumberRouteImport } from './routes/projects.$slug.nodes.$number'
 import { Route as RunsIdStepsStepRunIdRouteImport } from './routes/runs.$id.steps.$stepRunId'
@@ -73,6 +74,11 @@ const WorkflowsIndexRoute = WorkflowsIndexRouteImport.update({
   path: '/workflows/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProjectsSlugIndexRoute = ProjectsSlugIndexRouteImport.update({
+  id: '/projects/$slug/',
+  path: '/projects/$slug/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RunsIdIndexRoute = RunsIdIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -100,6 +106,7 @@ export interface FileRoutesByFullPath {
   '/runs/': typeof RunsIndexRoute
   '/workers/': typeof WorkersIndexRoute
   '/workflows/': typeof WorkflowsIndexRoute
+  '/projects/$slug/': typeof ProjectsSlugIndexRoute
   '/runs/$id/': typeof RunsIdIndexRoute
   '/projects/$slug/nodes/$number': typeof ProjectsSlugNodesNumberRoute
   '/runs/$id/steps/$stepRunId': typeof RunsIdStepsStepRunIdRoute
@@ -114,6 +121,7 @@ export interface FileRoutesByTo {
   '/runs': typeof RunsIndexRoute
   '/workers': typeof WorkersIndexRoute
   '/workflows': typeof WorkflowsIndexRoute
+  '/projects/$slug': typeof ProjectsSlugIndexRoute
   '/runs/$id': typeof RunsIdIndexRoute
   '/projects/$slug/nodes/$number': typeof ProjectsSlugNodesNumberRoute
   '/runs/$id/steps/$stepRunId': typeof RunsIdStepsStepRunIdRoute
@@ -130,6 +138,7 @@ export interface FileRoutesById {
   '/runs/': typeof RunsIndexRoute
   '/workers/': typeof WorkersIndexRoute
   '/workflows/': typeof WorkflowsIndexRoute
+  '/projects/$slug/': typeof ProjectsSlugIndexRoute
   '/runs/$id/': typeof RunsIdIndexRoute
   '/projects/$slug/nodes/$number': typeof ProjectsSlugNodesNumberRoute
   '/runs/$id/steps/$stepRunId': typeof RunsIdStepsStepRunIdRoute
@@ -147,6 +156,7 @@ export interface FileRouteTypes {
     | '/runs/'
     | '/workers/'
     | '/workflows/'
+    | '/projects/$slug/'
     | '/runs/$id/'
     | '/projects/$slug/nodes/$number'
     | '/runs/$id/steps/$stepRunId'
@@ -161,6 +171,7 @@ export interface FileRouteTypes {
     | '/runs'
     | '/workers'
     | '/workflows'
+    | '/projects/$slug'
     | '/runs/$id'
     | '/projects/$slug/nodes/$number'
     | '/runs/$id/steps/$stepRunId'
@@ -176,6 +187,7 @@ export interface FileRouteTypes {
     | '/runs/'
     | '/workers/'
     | '/workflows/'
+    | '/projects/$slug/'
     | '/runs/$id/'
     | '/projects/$slug/nodes/$number'
     | '/runs/$id/steps/$stepRunId'
@@ -192,6 +204,7 @@ export interface RootRouteChildren {
   RunsIndexRoute: typeof RunsIndexRoute
   WorkersIndexRoute: typeof WorkersIndexRoute
   WorkflowsIndexRoute: typeof WorkflowsIndexRoute
+  ProjectsSlugIndexRoute: typeof ProjectsSlugIndexRoute
   ProjectsSlugNodesNumberRoute: typeof ProjectsSlugNodesNumberRoute
 }
 
@@ -267,6 +280,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WorkflowsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/projects/$slug/': {
+      id: '/projects/$slug/'
+      path: '/projects/$slug'
+      fullPath: '/projects/$slug/'
+      preLoaderRoute: typeof ProjectsSlugIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/runs/$id/': {
       id: '/runs/$id/'
       path: '/'
@@ -315,6 +335,7 @@ const rootRouteChildren: RootRouteChildren = {
   RunsIndexRoute: RunsIndexRoute,
   WorkersIndexRoute: WorkersIndexRoute,
   WorkflowsIndexRoute: WorkflowsIndexRoute,
+  ProjectsSlugIndexRoute: ProjectsSlugIndexRoute,
   ProjectsSlugNodesNumberRoute: ProjectsSlugNodesNumberRoute,
 }
 export const routeTree = rootRouteImport

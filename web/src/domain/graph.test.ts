@@ -1,0 +1,140 @@
+import { describe, expect, it } from "vitest";
+import { create } from "@bufbuild/protobuf";
+import { EdgeKind, EdgeSchema, NodeSchema, Status } from "@/gen/skift/v1/skift_pb";
+import {
+  buildGraph,
+  chainEdges,
+  downstream,
+  longestOpenChain,
+  mostBlocking,
+  nodeState,
+  openBlockers,
+  unblocks,
+  upstream,
+  visibleIds,
+} from "./graph";
+
+type Over = { status?: Status; held?: boolean; ready?: boolean; blocked?: boolean; parentId?: string };
+const node = (id: string, over: Over = {}) =>
+  create(NodeSchema, { id, reference: `p#${id}`, status: Status.OPEN, ...over });
+const blocks = (from: string, to: string) => create(EdgeSchema, { from, to, kind: EdgeKind.BLOCKS });
+
+// a → b → d, a → c → d, d → e; f is on its own; x is done and blocks c.
+//
+//   a ─► b ─► d ─► e
+//   └──► c ──┘
+//   x(done) ─► c
+const nodes = [
+  node("a"),
+  node("b"),
+  node("c"),
+  node("d"),
+  node("e"),
+  node("f", { parentId: "a" }),
+  node("x", { status: Status.DONE }),
+];
+const edges = [blocks("a", "b"), blocks("a", "c"), blocks("b", "d"), blocks("c", "d"), blocks("d", "e"), blocks("x", "c")];
+
+describe("buildGraph", () => {
+  it("indexes blockers and dependents from BLOCKS edges", () => {
+    const g = buildGraph(nodes, edges);
+    expect(g.blockers.get("d")).toEqual(["b", "c"]);
+    expect(g.dependents.get("a")).toEqual(["b", "c"]);
+    expect(g.children.get("a")).toEqual(["f"]);
+  });
+
+  it("counts edges to nodes outside the project instead of drawing them", () => {
+    const g = buildGraph(nodes, [...edges, blocks("elsewhere", "a")]);
+    expect(g.external).toBe(1);
+    expect(g.blockers.get("a")).toBeUndefined();
+  });
+
+  it("drops a duplicate edge, as GetNode returns each edge from both ends", () => {
+    const g = buildGraph(nodes, [...edges, blocks("a", "b")]);
+    expect(g.dependents.get("a")).toEqual(["b", "c"]);
+  });
+});
+
+describe("upstream and downstream", () => {
+  const g = buildGraph(nodes, edges);
+
+  it("reach every hop by default, with the distance of each", () => {
+    expect(Object.fromEntries(upstream(g, "e"))).toEqual({ d: 1, b: 2, c: 2, a: 3, x: 3 });
+    expect(Object.fromEntries(downstream(g, "a"))).toEqual({ b: 1, c: 1, d: 2, e: 3 });
+  });
+
+  it("stop at the given depth", () => {
+    expect([...upstream(g, "e", 1).keys()]).toEqual(["d"]);
+  });
+});
+
+describe("visibleIds", () => {
+  const g = buildGraph(nodes, edges);
+
+  it("shows the whole project without a focus, closed nodes hidden", () => {
+    expect([...visibleIds(g, { up: 1, down: 1, showClosed: false })].sort()).toEqual(["a", "b", "c", "d", "e", "f"]);
+  });
+
+  it("shows a focus and its neighbourhood to the given depths", () => {
+    expect([...visibleIds(g, { focus: "d", up: 1, down: 1, showClosed: true })].sort()).toEqual(["b", "c", "d", "e"]);
+  });
+
+  it("hides nodes with no drawn edge when asked, judged after closed nodes go", () => {
+    // f has no edges at all; once x (done) is hidden, nothing else is cut off.
+    expect([...visibleIds(g, { up: 1, down: 1, showClosed: false, showIsolated: false })].sort()).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
+  it("keeps a closed focus even when closed nodes are hidden", () => {
+    expect([...visibleIds(g, { focus: "x", up: 0, down: 1, showClosed: false })]).toEqual(["x", "c"]);
+  });
+});
+
+describe("openBlockers and unblocks", () => {
+  const g = buildGraph(nodes, edges);
+
+  it("leave out a closed blocker, since it no longer blocks", () => {
+    expect(openBlockers(g, "c")).toEqual(["a"]);
+  });
+
+  it("name only the dependents left with no other open blocker", () => {
+    expect(unblocks(g, "a")).toEqual(["b", "c"]);
+    expect(unblocks(g, "b")).toEqual([]);
+  });
+});
+
+describe("longestOpenChain", () => {
+  const g = buildGraph(nodes, edges);
+
+  it("is the longest run of open blockers, first blocker first", () => {
+    expect(longestOpenChain(g, "e")).toEqual(["a", "b", "d", "e"]);
+  });
+
+  it("is the node alone when nothing open blocks it", () => {
+    expect(longestOpenChain(g, "a")).toEqual(["a"]);
+  });
+
+  it("gives the edges to highlight along it", () => {
+    expect([...chainEdges(["a", "b", "d"])]).toEqual(["a>b", "b>d"]);
+  });
+});
+
+describe("mostBlocking", () => {
+  it("ranks open nodes by the open work waiting on them, transitively", () => {
+    const g = buildGraph(nodes, edges);
+    expect(mostBlocking(g)).toEqual([
+      { id: "a", waiting: 4 },
+      { id: "b", waiting: 2 },
+      { id: "c", waiting: 2 },
+      { id: "d", waiting: 1 },
+    ]);
+  });
+});
+
+describe("nodeState", () => {
+  it("puts closed before held, and held before the flags", () => {
+    expect(nodeState(node("1", { status: Status.DONE, held: true }))).toBe("done");
+    expect(nodeState(node("2", { held: true, ready: true }))).toBe("held");
+    expect(nodeState(node("3", { ready: true }))).toBe("ready");
+    expect(nodeState(node("4", { blocked: true }))).toBe("blocked");
+  });
+});

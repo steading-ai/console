@@ -1,0 +1,200 @@
+import { EdgeKind, Status, type Edge, type Node } from "@/gen/skift/v1/skift_pb";
+
+// A project's blocking graph, for the project page's graph view
+// (docs/domain-model.md §Addresses: /projects/{slug}?view=graph). Nodes and
+// edges are skift's; nothing here computes readiness, which is skift's own
+// derivation (§Edge). What this adds is navigation over the edges: who a
+// node waits on, who waits on it, and how far either reaches.
+export interface ProjectGraph {
+  nodes: Map<string, Node>;
+  // id → ids of the nodes it waits on (the `from` of each BLOCKS edge into it).
+  blockers: Map<string, string[]>;
+  // id → ids of the nodes waiting on it (the `to` of each BLOCKS edge out of it).
+  dependents: Map<string, string[]>;
+  // parent id → child ids, from each node's parent_id.
+  children: Map<string, string[]>;
+  // BLOCKS edges with one end outside the project's nodes: cross-project
+  // dependencies, counted so the view can say they exist.
+  external: number;
+}
+
+export type NodeState = "done" | "dropped" | "held" | "claimed" | "ready" | "blocked" | "open";
+
+// The one word a node's card shows, from skift's status and derived flags,
+// in the order a person would want to know it: a closed node is closed
+// whatever else is true, and a hold parks a node whatever its edges say.
+export function nodeState(n: Node): NodeState {
+  if (n.status === Status.DONE) return "done";
+  if (n.status === Status.DROPPED) return "dropped";
+  if (n.held) return "held";
+  if (n.claimed) return "claimed";
+  if (n.ready) return "ready";
+  if (n.blocked) return "blocked";
+  return "open";
+}
+
+export function isClosed(n: Node | undefined): boolean {
+  return n?.status === Status.DONE || n?.status === Status.DROPPED;
+}
+
+function push(m: Map<string, string[]>, k: string, v: string) {
+  const list = m.get(k);
+  if (list) {
+    if (!list.includes(v)) list.push(v);
+  } else m.set(k, [v]);
+}
+
+export function buildGraph(nodes: Node[], edges: Edge[]): ProjectGraph {
+  const g: ProjectGraph = {
+    nodes: new Map(nodes.map((n) => [n.id, n])),
+    blockers: new Map(),
+    dependents: new Map(),
+    children: new Map(),
+    external: 0,
+  };
+  const seen = new Set<string>();
+  for (const e of edges) {
+    if (e.kind !== EdgeKind.BLOCKS) continue;
+    const key = `${e.from}>${e.to}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!g.nodes.has(e.from) || !g.nodes.has(e.to)) {
+      g.external++;
+      continue;
+    }
+    push(g.blockers, e.to, e.from);
+    push(g.dependents, e.from, e.to);
+  }
+  for (const n of nodes) {
+    if (n.parentId && g.nodes.has(n.parentId)) push(g.children, n.parentId, n.id);
+  }
+  return g;
+}
+
+// Every node reachable from `from` by following `next`, up to `depth` hops
+// (Infinity for all of them). `from` itself is not included.
+function reach(next: Map<string, string[]>, from: string, depth: number): Map<string, number> {
+  const dist = new Map<string, number>();
+  let frontier = [from];
+  for (let d = 1; d <= depth && frontier.length > 0; d++) {
+    const nextFrontier: string[] = [];
+    for (const id of frontier) {
+      for (const n of next.get(id) ?? []) {
+        if (n === from || dist.has(n)) continue;
+        dist.set(n, d);
+        nextFrontier.push(n);
+      }
+    }
+    frontier = nextFrontier;
+  }
+  return dist;
+}
+
+// What `id` waits on, transitively: id → hops away.
+export function upstream(g: ProjectGraph, id: string, depth = Infinity): Map<string, number> {
+  return reach(g.blockers, id, depth);
+}
+
+// What waits on `id`, transitively: id → hops away.
+export function downstream(g: ProjectGraph, id: string, depth = Infinity): Map<string, number> {
+  return reach(g.dependents, id, depth);
+}
+
+export interface ViewOptions {
+  // A node id to centre on; without one the whole project is shown.
+  focus?: string;
+  // Hops upstream and downstream of the focus. Ignored without a focus.
+  up: number;
+  down: number;
+  // Whether done and dropped nodes are shown. The focus always is.
+  showClosed: boolean;
+  // Whether nodes with no edge to another drawn node are shown. Without a
+  // focus they are most of a backlog and say nothing about its shape.
+  showIsolated?: boolean;
+}
+
+// The ids the view draws.
+export function visibleIds(g: ProjectGraph, o: ViewOptions): Set<string> {
+  let ids: Set<string>;
+  if (o.focus && g.nodes.has(o.focus)) {
+    ids = new Set([o.focus, ...upstream(g, o.focus, o.up).keys(), ...downstream(g, o.focus, o.down).keys()]);
+  } else {
+    ids = new Set(g.nodes.keys());
+  }
+  if (!o.showClosed) {
+    for (const id of [...ids]) {
+      if (id !== o.focus && isClosed(g.nodes.get(id))) ids.delete(id);
+    }
+  }
+  if (o.showIsolated === false) {
+    const linked = (id: string) =>
+      (g.blockers.get(id) ?? []).some((b) => ids.has(b)) || (g.dependents.get(id) ?? []).some((d) => ids.has(d));
+    for (const id of [...ids]) {
+      if (id !== o.focus && !linked(id)) ids.delete(id);
+    }
+  }
+  return ids;
+}
+
+// The open nodes `id` waits on directly. A closed blocker no longer blocks.
+export function openBlockers(g: ProjectGraph, id: string): string[] {
+  return (g.blockers.get(id) ?? []).filter((b) => !isClosed(g.nodes.get(b)));
+}
+
+// The nodes that would have no open blocker left once `id` closes: what
+// finishing `id` unblocks. Whether they then become ready is still skift's
+// call (a hold, or a parent's, can park them), so this says "unblocks",
+// not "makes ready".
+export function unblocks(g: ProjectGraph, id: string): string[] {
+  return (g.dependents.get(id) ?? []).filter((d) => {
+    if (isClosed(g.nodes.get(d))) return false;
+    const rest = openBlockers(g, d).filter((b) => b !== id);
+    return rest.length === 0;
+  });
+}
+
+// The longest chain of open blockers ending at `id`, first blocker first and
+// `id` last: the most steps that still have to happen, one after another,
+// before `id` can start. Skift refuses cycles, so the recursion ends; the
+// guard is for a graph read mid-change.
+export function longestOpenChain(g: ProjectGraph, id: string): string[] {
+  const memo = new Map<string, string[]>();
+  const visiting = new Set<string>();
+  const walk = (n: string): string[] => {
+    const hit = memo.get(n);
+    if (hit) return hit;
+    if (visiting.has(n)) return [n];
+    visiting.add(n);
+    let best: string[] = [];
+    for (const b of openBlockers(g, n)) {
+      const chain = walk(b);
+      if (chain.length > best.length) best = chain;
+    }
+    visiting.delete(n);
+    const result = [...best, n];
+    memo.set(n, result);
+    return result;
+  };
+  return walk(id);
+}
+
+// Open nodes ranked by how much open work waits on them, transitively: the
+// nodes whose delay delays the most. Ties keep the lower node number first.
+export function mostBlocking(g: ProjectGraph, limit = 10): { id: string; waiting: number }[] {
+  const ranked: { id: string; waiting: number; number: bigint }[] = [];
+  for (const [id, n] of g.nodes) {
+    if (isClosed(n)) continue;
+    let waiting = 0;
+    for (const d of downstream(g, id).keys()) if (!isClosed(g.nodes.get(d))) waiting++;
+    if (waiting > 0) ranked.push({ id, waiting, number: n.number });
+  }
+  ranked.sort((a, b) => b.waiting - a.waiting || (a.number < b.number ? -1 : a.number > b.number ? 1 : 0));
+  return ranked.slice(0, limit).map(({ id, waiting }) => ({ id, waiting }));
+}
+
+// A chain's consecutive pairs as edge keys ("from>to"), for highlighting.
+export function chainEdges(chain: string[]): Set<string> {
+  const keys = new Set<string>();
+  for (let i = 1; i < chain.length; i++) keys.add(`${chain[i - 1]}>${chain[i]}`);
+  return keys;
+}
