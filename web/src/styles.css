@@ -31,17 +31,17 @@
   --color-superseded: #55585f;
 
   /* A skift node's state, as the project graph draws it. --color-state-*
-     colors the dot and bar, and is at least 3:1 against --color-surface
-     (WCAG AA for non-text); where that color is too dark for text, a
-     --color-state-*-text variant of the same hue reaches 4.5:1 for the
-     label. Ready and done are both green: ready bright, done dark. */
+     colors the icon, the card's edge bar and its faint background tint,
+     and is at least 4.5:1 against --color-surface (WCAG AA for text) and
+     against its own tint. dropped is the one dark enough to need a lighter
+     --color-state-dropped-text for its label. Held (rust) and blocked (red)
+     sit 25 degrees of hue apart. */
   --color-state-ready: #4ade80;
   --color-state-claimed: #fbbf24;
-  --color-state-held: #a78bfa;
-  --color-state-blocked: #d0704f;
+  --color-state-held: #de7f3c;
+  --color-state-blocked: #f05252;
   --color-state-open: #7cc4fa;
-  --color-state-done: #2f855a;
-  --color-state-done-text: #3d9a5f;
+  --color-state-done: #a78bfa;
   --color-state-dropped: #5f636b;
   --color-state-dropped-text: #8a8d95;
 

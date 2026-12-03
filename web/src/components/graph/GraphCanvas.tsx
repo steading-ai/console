@@ -18,19 +18,11 @@ import type { Node } from "@/gen/skift/v1/skift_pb";
 import { nodeState, openBlockers, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, type Positions } from "./layout";
+import { StateIcon, stateStyle } from "./state";
 
-// Colors by skift's state, from the --color-state-* tokens in styles.css.
-// Every state has its own; a closed node also strikes its title through.
-// done and dropped have darker dots than labels: see styles.css.
-export const stateStyle: Record<NodeState, { dot: string; label: string }> = {
-  ready: { dot: "bg-state-ready", label: "text-state-ready" },
-  claimed: { dot: "bg-state-claimed", label: "text-state-claimed" },
-  held: { dot: "bg-state-held", label: "text-state-held" },
-  blocked: { dot: "bg-state-blocked", label: "text-state-blocked" },
-  open: { dot: "bg-state-open", label: "text-state-open" },
-  done: { dot: "bg-state-done", label: "text-state-done-text" },
-  dropped: { dot: "bg-state-dropped", label: "text-state-dropped-text" },
-};
+// The width of the colored bar down a card's left edge, which is what tells
+// states apart once the graph is zoomed out too far to read the cards.
+const BAR_WIDTH = 6;
 
 interface CardData extends Record<string, unknown> {
   node: Node;
@@ -50,15 +42,24 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
   const closed = state === "done" || state === "dropped";
   return (
     <div
-      style={{ width: CARD_WIDTH, height: CARD_HEIGHT }}
+      style={{ width: CARD_WIDTH, height: CARD_HEIGHT, paddingLeft: BAR_WIDTH + 8 }}
       className={cn(
-        "flex cursor-pointer flex-col justify-center gap-0.5 rounded-md border bg-surface px-2.5 py-1.5 text-left",
+        "relative isolate flex cursor-pointer flex-col justify-center gap-0.5 rounded-md border bg-surface py-1.5 pr-2.5 text-left",
         focused ? "border-accent ring-2 ring-accent/40" : onChain ? "border-accent/60" : "border-border hover:border-border-strong",
       )}
     >
+      {/* The state's color washed over the card, behind its text: what
+          carries the color once the graph is zoomed out past the bar. */}
+      <span className={cn("pointer-events-none absolute inset-0 -z-10 rounded-[5px]", style.tint)} />
+      <span
+        data-testid="state-bar"
+        data-state={state}
+        style={{ width: BAR_WIDTH }}
+        className={cn("absolute inset-y-0 left-0 rounded-l-[5px]", style.fill)}
+      />
       <Handle type="target" position={Position.Left} className={handle} />
       <div className="flex items-center gap-1.5 text-[11px]">
-        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", style.dot)} />
+        <StateIcon state={state} />
         <span className="mono text-accent">{node.reference}</span>
         <span className={cn("mono", style.label)}>{state}</span>
         {waiting > 0 && <span className="mono text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
@@ -101,7 +102,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
         className="flex cursor-pointer items-center gap-1.5 truncate px-3 text-[11px] hover:text-text"
         title="focus this epic"
       >
-        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", style.dot)} />
+        <StateIcon state={state} />
         <span className="mono text-accent">{node.reference}</span>
         <span className="truncate font-semibold text-text">{node.title}</span>
         <span className={cn("mono shrink-0", style.label)}>{state}</span>
@@ -151,15 +152,15 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasPro
     [drawn, visibleEdges, inBox],
   );
   useEffect(() => {
-    let cancelled = false;
+    let canceled = false;
     void layoutGraph([...drawn], visibleEdges, inBox, boxes).then((p) => {
-      if (!cancelled) {
+      if (!canceled) {
         setPositions(p);
         setLayoutVersion((v) => v + 1);
       }
     });
     return () => {
-      cancelled = true;
+      canceled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shapeKey]);

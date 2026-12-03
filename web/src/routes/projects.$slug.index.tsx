@@ -17,7 +17,8 @@ import {
   type ProjectGraph,
 } from "@/domain/graph";
 import { useProjectGraph } from "@/services/skift/graph";
-import { GraphCanvas, stateStyle } from "@/components/graph/GraphCanvas";
+import { GraphCanvas } from "@/components/graph/GraphCanvas";
+import { StateIcon, stateStyle } from "@/components/graph/state";
 import { cn } from "@/components/ui/cn";
 
 // Hops shown around a focused node, each way. "all" is every hop.
@@ -220,7 +221,7 @@ function Legend() {
     <div className="pointer-events-none absolute top-3 left-3 flex gap-3 rounded-md border border-border bg-surface/90 px-2.5 py-1.5 text-[11px]">
       {legendOrder.map((s) => (
         <span key={s} className="flex items-center gap-1.5">
-          <span className={cn("h-1.5 w-1.5 rounded-full", stateStyle[s].dot)} />
+          <StateIcon state={s} />
           <span className="text-muted">{s}</span>
         </span>
       ))}
@@ -237,7 +238,7 @@ function NodeLink({ graph, id, onFocus, extra }: { graph: ProjectGraph; id: stri
   const state = nodeState(n);
   return (
     <button onClick={() => onFocus(id)} className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left hover:bg-surface-2">
-      <span className={cn("mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full", stateStyle[state].dot)} />
+      <StateIcon state={state} className="mt-1" />
       <span className="min-w-0 flex-1">
         <span className="mono text-[11px] text-accent">{n.reference}</span>{" "}
         <span className={cn("text-xs", isClosed(n) ? "text-muted line-through" : "text-text")}>{n.title}</span>
@@ -281,6 +282,7 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
       <div className="px-4 pt-3 pb-2">
         <div className="flex items-center gap-2 text-xs">
           <span className="mono text-accent">{node.reference}</span>
+          <StateIcon state={state} />
           <span className={cn("mono", stateStyle[state].label)}>{state}</span>
           <button onClick={() => onFocus(undefined)} className="ml-auto text-faint hover:text-text">clear focus ✕</button>
         </div>
@@ -337,7 +339,7 @@ function SummaryPanel({ graph, shown, onFocus }: { graph: ProjectGraph; shown: n
             .filter((s) => counts.get(s))
             .map((s) => (
               <span key={s} className="flex items-center gap-1.5">
-                <span className={cn("h-1.5 w-1.5 rounded-full", stateStyle[s].dot)} />
+                <StateIcon state={s} />
                 <span className="mono text-text">{counts.get(s)}</span>
                 <span className="text-muted">{s}</span>
               </span>

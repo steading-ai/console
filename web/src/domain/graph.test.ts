@@ -76,7 +76,7 @@ describe("visibleIds", () => {
     expect([...visibleIds(g, { up: 1, down: 1, showClosed: false })].sort()).toEqual(["a", "b", "c", "d", "e", "f"]);
   });
 
-  it("shows a focus and its neighbourhood to the given depths", () => {
+  it("shows a focus and its neighborhood to the given depths", () => {
     expect([...visibleIds(g, { focus: "d", up: 1, down: 1, showClosed: true })].sort()).toEqual(["b", "c", "d", "e"]);
   });
 

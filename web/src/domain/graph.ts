@@ -101,7 +101,7 @@ export function downstream(g: ProjectGraph, id: string, depth = Infinity): Map<s
 }
 
 export interface ViewOptions {
-  // A node id to centre on; without one the whole project is shown.
+  // A node id to center on; without one the whole project is shown.
   focus?: string;
   // Hops upstream and downstream of the focus. Ignored without a focus.
   up: number;

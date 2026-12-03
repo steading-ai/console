@@ -84,6 +84,18 @@ test("each card shows skift's own state, decoded from its enum", async ({ page }
   await expect(card(page, g.c)).toContainText("blocked");
 });
 
+test("each card carries its state as an icon and an edge bar, not color alone", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}?closed=1`);
+  for (const [n, s] of [
+    [g.a, "ready"],
+    [g.c, "blocked"],
+    [g.f, "dropped"],
+  ] as const) {
+    await expect(card(page, n).locator(`svg[data-state="${s}"]`)).toBeVisible();
+    await expect(card(page, n).getByTestId("state-bar")).toHaveAttribute("data-state", s);
+  }
+});
+
 test("the panel ranks what holds up the most open work", async ({ page }) => {
   await page.goto(`${state.baseURL}/projects/${slug}`);
   const first = panel(page).getByRole("button").filter({ hasText: "behind" }).first();
@@ -117,7 +129,7 @@ test("an epic is drawn as a box around its children, until flattened", async ({ 
   await expect(card(page, g.b)).toBeVisible();
 });
 
-test("focusing a node shows its neighbourhood and what finishing it unblocks", async ({ page }) => {
+test("focusing a node shows its neighborhood and what finishing it unblocks", async ({ page }) => {
   await page.goto(`${state.baseURL}/projects/${slug}`);
   await card(page, g.b).click();
   await expect(page).toHaveURL(new RegExp(`focus=${g.b.number}`));
@@ -128,7 +140,7 @@ test("focusing a node shows its neighbourhood and what finishing it unblocks", a
   await expect(unblocks).toContainText(g.c.reference);
   await expect(panel(page)).toContainText(`part of ${g.epic.reference}`);
   // d is two hops from b only through a, upstream then down; it is not
-  // b's neighbourhood.
+  // b's neighborhood.
   await expect(card(page, g.d)).toHaveCount(0);
 
   await panel(page).getByRole("button", { name: /clear focus/ }).click();
