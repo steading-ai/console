@@ -213,7 +213,7 @@ function DepthPicker({ label, value, onChange }: { label: string; value: Depth; 
   );
 }
 
-const legendOrder: NodeState[] = ["ready", "claimed", "held", "blocked", "done"];
+const legendOrder: NodeState[] = ["ready", "claimed", "held", "blocked", "open", "done", "dropped"];
 
 function Legend() {
   return (
@@ -224,7 +224,7 @@ function Legend() {
           <span className="text-muted">{s}</span>
         </span>
       ))}
-      <span className="flex items-center gap-1.5 text-muted">
+      <span className="flex items-center gap-1.5 whitespace-nowrap text-muted">
         <span className="h-0.5 w-4 bg-accent" /> longest open chain
       </span>
     </div>
@@ -240,7 +240,7 @@ function NodeLink({ graph, id, onFocus, extra }: { graph: ProjectGraph; id: stri
       <span className={cn("mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full", stateStyle[state].dot)} />
       <span className="min-w-0 flex-1">
         <span className="mono text-[11px] text-accent">{n.reference}</span>{" "}
-        <span className={cn("text-xs", isClosed(n) ? "text-faint line-through" : "text-text")}>{n.title}</span>
+        <span className={cn("text-xs", isClosed(n) ? "text-muted line-through" : "text-text")}>{n.title}</span>
       </span>
       {extra && <span className="mono shrink-0 text-[11px] text-faint">{extra}</span>}
     </button>

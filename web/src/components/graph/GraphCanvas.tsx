@@ -19,17 +19,17 @@ import { nodeState, openBlockers, type Grouping, type NodeState, type ProjectGra
 import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, type Positions } from "./layout";
 
-// Card colours by skift's state. Ready and claimed are the ones a person
-// scans for, so they carry colour; blocked is the default condition of most
-// of a backlog, so it stays quiet.
+// Colors by skift's state, from the --color-state-* tokens in styles.css.
+// Every state has its own; a closed node also strikes its title through.
+// done and dropped have darker dots than labels: see styles.css.
 export const stateStyle: Record<NodeState, { dot: string; label: string }> = {
-  ready: { dot: "bg-ok", label: "text-ok" },
-  claimed: { dot: "bg-live", label: "text-live" },
-  held: { dot: "bg-wait", label: "text-wait" },
-  blocked: { dot: "bg-faint", label: "text-muted" },
-  open: { dot: "bg-muted", label: "text-muted" },
-  done: { dot: "bg-done", label: "text-faint" },
-  dropped: { dot: "bg-superseded", label: "text-faint" },
+  ready: { dot: "bg-state-ready", label: "text-state-ready" },
+  claimed: { dot: "bg-state-claimed", label: "text-state-claimed" },
+  held: { dot: "bg-state-held", label: "text-state-held" },
+  blocked: { dot: "bg-state-blocked", label: "text-state-blocked" },
+  open: { dot: "bg-state-open", label: "text-state-open" },
+  done: { dot: "bg-state-done", label: "text-state-done-text" },
+  dropped: { dot: "bg-state-dropped", label: "text-state-dropped-text" },
 };
 
 interface CardData extends Record<string, unknown> {
@@ -54,7 +54,6 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       className={cn(
         "flex cursor-pointer flex-col justify-center gap-0.5 rounded-md border bg-surface px-2.5 py-1.5 text-left",
         focused ? "border-accent ring-2 ring-accent/40" : onChain ? "border-accent/60" : "border-border hover:border-border-strong",
-        closed && "opacity-55",
       )}
     >
       <Handle type="target" position={Position.Left} className={handle} />

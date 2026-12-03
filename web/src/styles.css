@@ -30,6 +30,21 @@
   --color-wait-soft: #3b2a6b;
   --color-superseded: #55585f;
 
+  /* A skift node's state, as the project graph draws it. --color-state-*
+     colors the dot and bar, and is at least 3:1 against --color-surface
+     (WCAG AA for non-text); where that color is too dark for text, a
+     --color-state-*-text variant of the same hue reaches 4.5:1 for the
+     label. Ready and done are both green: ready bright, done dark. */
+  --color-state-ready: #4ade80;
+  --color-state-claimed: #fbbf24;
+  --color-state-held: #a78bfa;
+  --color-state-blocked: #d0704f;
+  --color-state-open: #7cc4fa;
+  --color-state-done: #2f855a;
+  --color-state-done-text: #3d9a5f;
+  --color-state-dropped: #5f636b;
+  --color-state-dropped-text: #8a8d95;
+
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
