@@ -1,0 +1,137 @@
+// The project graph's acceptance scenarios, against a real `skift serve`
+// (docs/adrs/006-real-services-under-every-test.md): a project of its own
+// is filed through skift's CLI, and every assertion reads what the page
+// drew from it. No mill is involved.
+//
+//   epic ⊃ { b, c }
+//   a ─► b ─► c          e stands alone
+//   a ─► d ◄─ f(dropped)
+import { execFileSync } from "node:child_process";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { State } from "./global-setup";
+
+const state = JSON.parse(process.env.STEADING_E2E_STATE ?? "{}") as State;
+const slug = `graph-e2e-${Date.now().toString(36)}`;
+
+interface Filed {
+  id: string;
+  reference: string;
+  number: number;
+}
+
+function skift(args: string[]): unknown {
+  return JSON.parse(execFileSync("skift", [...args, "--socket", state.skiftSocket, "-o", "json"]).toString());
+}
+
+function create(title: string, parent?: Filed): Filed {
+  const args = ["create", title, "--body", `${title}, for project-graph.spec.ts`, "-p", slug, "--view", "summary"];
+  if (parent) args.push("--parent", parent.reference);
+  const n = (skift(args) as { nodes: { id: string; reference: string; number: string }[] }).nodes[0];
+  return { id: n.id, reference: n.reference, number: Number(n.number) };
+}
+
+const g = {} as Record<"epic" | "a" | "b" | "c" | "d" | "e" | "f", Filed>;
+
+test.beforeAll(() => {
+  skift(["project", "create", slug, "--slug", slug]);
+  g.epic = create("the epic");
+  g.a = create("node a");
+  g.b = create("node b", g.epic);
+  g.c = create("node c", g.epic);
+  g.d = create("node d");
+  g.e = create("node e, unconnected");
+  g.f = create("node f, dropped");
+  skift(["link", g.a.reference, g.b.reference, "-p", slug]);
+  skift(["link", g.b.reference, g.c.reference, "-p", slug]);
+  skift(["link", g.a.reference, g.d.reference, "-p", slug]);
+  skift(["link", g.f.reference, g.d.reference, "-p", slug]);
+  skift(["drop", g.f.reference, "--reason", "no_longer_relevant", "-p", slug]);
+});
+
+const card = (page: Page, n: Filed): Locator => page.getByTestId(`rf__node-${n.id}`);
+const edge = (page: Page, from: Filed, to: Filed): Locator => page.getByTestId(`rf__edge-${from.id}>${to.id}`);
+const edges = (page: Page): Locator => page.locator(".react-flow__edge");
+const panel = (page: Page): Locator => page.getByTestId("graph-panel");
+
+async function within(inner: Locator, outer: Locator): Promise<boolean> {
+  const [i, o] = await Promise.all([inner.boundingBox(), outer.boundingBox()]);
+  if (!i || !o) return false;
+  return i.x >= o.x && i.y >= o.y && i.x + i.width <= o.x + o.width && i.y + i.height <= o.y + o.height;
+}
+
+test("the projects page lists the project and leads to its graph", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects`);
+  await page.getByRole("link", { name: new RegExp(slug) }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${slug}`));
+  await expect(card(page, g.a)).toBeVisible();
+});
+
+test("the whole project draws connected open nodes and their edges, and nothing else", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  for (const n of [g.a, g.b, g.c, g.d]) await expect(card(page, n)).toBeVisible();
+  await expect(edge(page, g.a, g.b)).toBeAttached();
+  await expect(edge(page, g.b, g.c)).toBeAttached();
+  await expect(edge(page, g.a, g.d)).toBeAttached();
+  await expect(edges(page)).toHaveCount(3);
+  // Unconnected and dropped nodes are hidden by default.
+  await expect(card(page, g.e)).toHaveCount(0);
+  await expect(card(page, g.f)).toHaveCount(0);
+});
+
+test("each card shows skift's own state, decoded from its enum", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await expect(card(page, g.a)).toContainText("ready");
+  await expect(card(page, g.c)).toContainText("blocked");
+});
+
+test("the panel ranks what holds up the most open work", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  const first = panel(page).getByRole("button").filter({ hasText: "behind" }).first();
+  await expect(first).toContainText(g.a.reference);
+  await expect(first).toContainText("3 behind");
+});
+
+test("the filters bring back unconnected and closed nodes", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await page.getByLabel("show unconnected").check();
+  await expect(page).toHaveURL(/isolated=/);
+  await expect(card(page, g.e)).toBeVisible();
+
+  await page.getByLabel("show done").check();
+  await expect(card(page, g.f)).toContainText("dropped");
+  await expect(edge(page, g.f, g.d)).toBeAttached();
+});
+
+test("an epic is drawn as a box around its children, until flattened", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  const box = card(page, g.epic);
+  await expect(box).toBeVisible();
+  await expect(box).toContainText("the epic");
+  expect(await within(card(page, g.b), box)).toBe(true);
+  expect(await within(card(page, g.c), box)).toBe(true);
+  expect(await within(card(page, g.a), box)).toBe(false);
+
+  await page.getByLabel("group by epic").uncheck();
+  await expect(page).toHaveURL(/flat=/);
+  await expect(card(page, g.epic)).toHaveCount(0);
+  await expect(card(page, g.b)).toBeVisible();
+});
+
+test("focusing a node shows its neighbourhood and what finishing it unblocks", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await card(page, g.b).click();
+  await expect(page).toHaveURL(new RegExp(`focus=${g.b.number}`));
+
+  const waitsOn = panel(page).locator("section", { hasText: "Waits on" });
+  await expect(waitsOn).toContainText(g.a.reference);
+  const unblocks = panel(page).locator("section", { hasText: "Finishing it unblocks" });
+  await expect(unblocks).toContainText(g.c.reference);
+  await expect(panel(page)).toContainText(`part of ${g.epic.reference}`);
+  // d is two hops from b only through a, upstream then down; it is not
+  // b's neighbourhood.
+  await expect(card(page, g.d)).toHaveCount(0);
+
+  await panel(page).getByRole("button", { name: /clear focus/ }).click();
+  await expect(page).not.toHaveURL(/focus=/);
+  await expect(card(page, g.d)).toBeVisible();
+});

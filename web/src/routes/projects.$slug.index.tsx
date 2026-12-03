@@ -153,7 +153,7 @@ function ProjectPage() {
           <Legend />
         </div>
         {graph && (
-          <aside className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
+          <aside data-testid="graph-panel" className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
             {focusNode ? (
               <FocusPanel graph={graph} node={focusNode} chain={chain} onFocus={focusOn} />
             ) : (
