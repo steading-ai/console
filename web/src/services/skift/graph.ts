@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createClient, type Transport } from "@connectrpc/connect";
+import { createQueryOptions } from "@connectrpc/connect-query";
 import { GraphService, View } from "@/gen/skift/v1/service_pb";
 import type { Edge, Node } from "@/gen/skift/v1/skift_pb";
 import { useTransports } from "@/routes/__root";
@@ -62,5 +63,24 @@ export function useProjectGraph(project: string) {
     queryFn: ({ signal }) => fetchProjectGraph(skift, project, signal),
     refetchInterval: GRAPH_POLL_INTERVAL_MS,
     enabled: project !== "",
+  });
+}
+
+// useNodeDetail reads one node in full: GetNode under VIEW_FULL, which adds
+// what the graph's own reads leave out (comments, the hold, the result, the
+// node's usage). It is for the one node a person is looking at, focused or
+// hovered, never for every node in the graph. Pass no reference to read
+// nothing. It refetches on the graph's poll, so the panel keeps up with
+// the canvas.
+export function useNodeDetail(reference: string | undefined) {
+  const { skift } = useTransports();
+  return useQuery({
+    ...createQueryOptions(
+      GraphService.method.getNode,
+      { node: reference ?? "", view: View.FULL },
+      { transport: skift },
+    ),
+    refetchInterval: GRAPH_POLL_INTERVAL_MS,
+    enabled: !!reference,
   });
 }

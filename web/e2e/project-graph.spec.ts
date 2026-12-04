@@ -7,7 +7,9 @@
 //   a ─► b ─► c          e stands alone
 //   a ─► d ◄─ f(dropped)
 import { execFileSync } from "node:child_process";
+import { fromBinary } from "@bufbuild/protobuf";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { GetNodeRequestSchema, View } from "../src/gen/skift/v1/service_pb";
 import type { State } from "./global-setup";
 
 const state = JSON.parse(process.env.STEADING_E2E_STATE ?? "{}") as State;
@@ -46,6 +48,7 @@ test.beforeAll(() => {
   skift(["link", g.a.reference, g.d.reference, "-p", slug]);
   skift(["link", g.f.reference, g.d.reference, "-p", slug]);
   skift(["drop", g.f.reference, "--reason", "no_longer_relevant", "-p", slug]);
+  skift(["comment", g.b.reference, "a note on b, for project-graph.spec.ts", "-p", slug]);
 });
 
 const card = (page: Page, n: Filed): Locator => page.getByTestId(`rf__node-${n.id}`);
@@ -146,4 +149,26 @@ test("focusing a node shows its neighborhood and what finishing it unblocks", as
   await panel(page).getByRole("button", { name: /clear focus/ }).click();
   await expect(page).not.toHaveURL(/focus=/);
   await expect(card(page, g.d)).toBeVisible();
+});
+
+test("focusing a node reads that node in full, and no other", async ({ page }) => {
+  // The skift transport is binary protobuf, so each GetNode's request is
+  // decoded to read which view it asked for.
+  const readInFull: string[] = [];
+  page.on("request", (request) => {
+    if (!request.url().endsWith("/skift.v1.GraphService/GetNode")) return;
+    const body = request.postDataBuffer();
+    if (!body) return;
+    const req = fromBinary(GetNodeRequestSchema, new Uint8Array(body));
+    if (req.view === View.FULL) readInFull.push(req.node);
+  });
+
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await expect(card(page, g.a)).toBeVisible();
+  expect(readInFull).toEqual([]);
+
+  await card(page, g.b).click();
+  await expect(panel(page).getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+  await expect(panel(page)).toContainText("1 comment");
+  expect(new Set(readInFull)).toEqual(new Set([g.b.reference]));
 });
