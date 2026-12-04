@@ -51,6 +51,9 @@ test.beforeAll(() => {
   skift(["comment", g.b.reference, "a note on b, for project-graph.spec.ts", "-p", slug]);
   skift(["update", g.b.reference, "--priority", "p1", "--label", "graph-ui", "-p", slug]);
   skift(["hold", g.d.reference, "--reason", "parked until the design settles", "-p", slug]);
+  // A description too long for the hover popover's excerpt.
+  const long = Array.from({ length: 12 }, (_, i) => `Paragraph ${i + 1} of node e's long description.`).join("\n\n");
+  skift(["update", g.e.reference, "--body", long, "-p", slug]);
 });
 
 const card = (page: Page, n: Filed): Locator => page.getByTestId(`rf__node-${n.id}`);
@@ -197,4 +200,72 @@ test("the panel shows a held node's hold, with its reason", async ({ page }) => 
   await expect(card(page, g.d).locator('svg[data-state="held"]')).toBeVisible();
   // d has no comments, so there is no comments section at all.
   await expect(panel(page).getByTestId("node-comments")).toHaveCount(0);
+});
+
+test("hovering a card shows its summary after a pause, not on a quick pass", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  const popover = page.getByTestId("node-popover");
+  const box = await card(page, g.b).boundingBox();
+  if (!box) throw new Error("card b has no box");
+
+  // A quick pass: in and out well inside the 300ms delay.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 200);
+  await page.waitForTimeout(600);
+  await expect(popover).toHaveCount(0);
+
+  // Resting on it opens the summary.
+  await card(page, g.b).hover();
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText("node b");
+  await expect(popover.getByTestId("node-tags")).toContainText("p1");
+  await expect(popover.getByTestId("node-tags")).toContainText("graph-ui");
+  await expect(popover).toContainText("node b, for project-graph.spec.ts");
+});
+
+test("the popover's Open focuses the node", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await card(page, g.b).hover();
+  await page.getByTestId("node-popover-open").click();
+  await expect(page).toHaveURL(new RegExp(`focus=${g.b.number}`));
+  await expect(panel(page).getByTestId("node-detail")).toContainText("node b");
+});
+
+test("panning the canvas still works, and closes an open popover", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await card(page, g.b).hover();
+  await expect(page.getByTestId("node-popover")).toBeVisible();
+
+  const viewport = page.locator(".react-flow__viewport");
+  const before = await viewport.getAttribute("style");
+  // Drag on empty canvas, below the drawn graph.
+  const pane = await page.locator(".react-flow__pane").boundingBox();
+  if (!pane) throw new Error("no canvas pane");
+  const x = pane.x + pane.width / 2;
+  const y = pane.y + pane.height - 40;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 120, y - 60, { steps: 8 });
+  await page.mouse.up();
+
+  await expect(page.getByTestId("node-popover")).toHaveCount(0);
+  expect(await viewport.getAttribute("style")).not.toBe(before);
+});
+
+test("the popover marks a cut-off description, and only a cut-off one", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}?isolated=1`);
+  const popover = page.getByTestId("node-popover");
+
+  await card(page, g.e).hover();
+  await expect(popover).toContainText("Paragraph 1");
+  await expect(popover.getByTestId("node-popover-excerpt")).toHaveAttribute("data-cut", "true");
+  await expect(popover).toContainText("… more");
+
+  // b's short body fits: no mark, so a whole description reads as whole.
+  await page.mouse.move(0, 0);
+  await expect(popover).toHaveCount(0);
+  await card(page, g.b).hover();
+  await expect(popover).toContainText("node b, for project-graph.spec.ts");
+  await expect(popover.getByTestId("node-popover-excerpt")).toHaveAttribute("data-cut", "false");
+  await expect(popover).not.toContainText("… more");
 });

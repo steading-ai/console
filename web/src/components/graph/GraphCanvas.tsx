@@ -19,6 +19,8 @@ import { nodeState, openBlockers, type Grouping, type NodeState, type ProjectGra
 import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, type Positions } from "./layout";
 import { StateIcon, stateStyle } from "./state";
+import { NodeSummary } from "./NodeSummary";
+import { HoverCard } from "@/components/ui/HoverCard";
 
 // The width of the colored bar down a card's left edge, which is what tells
 // states apart once the graph is zoomed out too far to read the cards.
@@ -32,44 +34,56 @@ interface CardData extends Record<string, unknown> {
   onChain: boolean;
   // Open blockers outside the view.
   waiting: number;
+  // Focuses the node, for the popover's "Open".
+  onOpen: () => void;
+  // Changes whenever the canvas pans or zooms, closing any open popover.
+  moved: number;
 }
 
 const handle = "!h-1.5 !w-1.5 !border-0 !bg-border-strong";
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
-  const { node, state, parent, focused, onChain, waiting } = data;
+  const { node, state, parent, focused, onChain, waiting, onOpen, moved } = data;
   const style = stateStyle[state];
   const closed = state === "done" || state === "dropped";
   return (
-    <div
-      style={{ width: CARD_WIDTH, height: CARD_HEIGHT, paddingLeft: BAR_WIDTH + 8 }}
-      className={cn(
-        "relative isolate flex cursor-pointer flex-col justify-center gap-0.5 rounded-md border bg-surface py-1.5 pr-2.5 text-left",
-        focused ? "border-accent ring-2 ring-accent/40" : onChain ? "border-accent/60" : "border-border hover:border-border-strong",
-      )}
+    <HoverCard
+      className="block"
+      delay={300}
+      closeDelay={150}
+      closeKey={moved}
+      card={<NodeSummary node={node} state={state} onOpen={onOpen} />}
     >
-      {/* The state's color washed over the card, behind its text: what
-          carries the color once the graph is zoomed out past the bar. */}
-      <span className={cn("pointer-events-none absolute inset-0 -z-10 rounded-[5px]", style.tint)} />
-      <span
-        data-testid="state-bar"
-        data-state={state}
-        style={{ width: BAR_WIDTH }}
-        className={cn("absolute inset-y-0 left-0 rounded-l-[5px]", style.fill)}
-      />
-      <Handle type="target" position={Position.Left} className={handle} />
-      <div className="flex items-center gap-1.5 text-[11px]">
-        <StateIcon state={state} />
-        <span className="mono text-accent">{node.reference}</span>
-        <span className={cn("mono", style.label)}>{state}</span>
-        {waiting > 0 && <span className="mono text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
+      <div
+        style={{ width: CARD_WIDTH, height: CARD_HEIGHT, paddingLeft: BAR_WIDTH + 8 }}
+        className={cn(
+          "relative isolate flex cursor-pointer flex-col justify-center gap-0.5 rounded-md border bg-surface py-1.5 pr-2.5 text-left",
+          focused ? "border-accent ring-2 ring-accent/40" : onChain ? "border-accent/60" : "border-border hover:border-border-strong",
+        )}
+      >
+        {/* The state's color washed over the card, behind its text: what
+            carries the color once the graph is zoomed out past the bar. */}
+        <span className={cn("pointer-events-none absolute inset-0 -z-10 rounded-[5px]", style.tint)} />
+        <span
+          data-testid="state-bar"
+          data-state={state}
+          style={{ width: BAR_WIDTH }}
+          className={cn("absolute inset-y-0 left-0 rounded-l-[5px]", style.fill)}
+        />
+        <Handle type="target" position={Position.Left} className={handle} />
+        <div className="flex items-center gap-1.5 text-[11px]">
+          <StateIcon state={state} />
+          <span className="mono text-accent">{node.reference}</span>
+          <span className={cn("mono", style.label)}>{state}</span>
+          {waiting > 0 && <span className="mono text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
+        </div>
+        <div className={cn("line-clamp-2 text-[12px] leading-tight", closed ? "text-muted line-through decoration-faint" : "text-text")}>
+          {node.title}
+        </div>
+        {parent && <div className="truncate text-[10px] text-faint">in {parent}</div>}
+        <Handle type="source" position={Position.Right} className={handle} />
       </div>
-      <div className={cn("line-clamp-2 text-[12px] leading-tight", closed ? "text-muted line-through decoration-faint" : "text-text")}>
-        {node.title}
-      </div>
-      {parent && <div className="truncate text-[10px] text-faint">in {parent}</div>}
-      <Handle type="source" position={Position.Right} className={handle} />
-    </div>
+    </HoverCard>
   );
 }
 
@@ -129,6 +143,9 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasPro
   // Bumped on every new layout. ReactFlow is keyed on it, so each layout
   // mounts fresh and its fitView prop fits it once the cards are measured.
   const [layoutVersion, setLayoutVersion] = useState(0);
+  // Bumped when the canvas starts to pan or zoom; cards close their
+  // popovers on it, so none is left floating where its card used to be.
+  const [moved, setMoved] = useState(0);
 
   const drawn = grouping?.ids ?? ids;
   const boxes = grouping?.boxes;
@@ -216,13 +233,15 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasPro
           focused: id === focus,
           onChain: [...chain].some((k) => k.startsWith(`${id}>`) || k.endsWith(`>${id}`)),
           waiting: openBlockers(graph, id).filter((b) => !drawn.has(b)).length,
+          onOpen: () => onSelect(id),
+          moved,
         } satisfies CardData,
         draggable: false,
         connectable: false,
       });
     }
     return out;
-  }, [positions, drawn, graph, focus, chain, boxes, inBox]);
+  }, [positions, drawn, graph, focus, chain, boxes, inBox, onSelect, moved]);
 
   const flowEdges = useMemo<FlowEdge[]>(
     () =>
@@ -255,6 +274,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasPro
       nodesConnectable={false}
       elementsSelectable={false}
       onNodeClick={(_, n) => onSelect(n.id)}
+      onMoveStart={() => setMoved((m) => m + 1)}
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
     >

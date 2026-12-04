@@ -6,7 +6,26 @@ import { createPortal } from "react-dom";
 // It is rendered on a portal at a fixed position so no scroll container or
 // table cell can clip it, and it flips above the anchor when the viewport
 // below is too short.
-export function HoverCard({ children, card, delay = 120, className }: { children: ReactNode; card: ReactNode; delay?: number; className?: string }) {
+//
+// closeDelay keeps it open briefly after the pointer leaves the anchor, so
+// the pointer can cross into a card that holds something to click. A change
+// in closeKey closes it at once: a canvas that pans or zooms passes a value
+// that changes when it moves, so a card never floats where its anchor was.
+export function HoverCard({
+  children,
+  card,
+  delay = 120,
+  closeDelay = 0,
+  closeKey,
+  className,
+}: {
+  children: ReactNode;
+  card: ReactNode;
+  delay?: number;
+  closeDelay?: number;
+  closeKey?: unknown;
+  className?: string;
+}) {
   const anchor = useRef<HTMLSpanElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const [open, setOpen] = useState(false);
@@ -24,9 +43,14 @@ export function HoverCard({ children, card, delay = 120, className }: { children
   };
   const hide = () => {
     window.clearTimeout(timer.current);
-    setOpen(false);
+    if (closeDelay > 0) timer.current = window.setTimeout(() => setOpen(false), closeDelay);
+    else setOpen(false);
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    window.clearTimeout(timer.current);
+    setOpen(false);
+  }, [closeKey]);
 
   return (
     <span ref={anchor} className={className} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>

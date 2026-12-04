@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { Priority, type Node } from "@/gen/skift/v1/skift_pb";
+import type { Node } from "@/gen/skift/v1/skift_pb";
+import { NodeTags, Principal } from "@/components/graph/attributes";
 import { exactTime, timeAgo, toMs } from "@/domain/time";
 import { Markdown } from "@/components/ui/Markdown";
 import {
@@ -297,15 +298,7 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
           <button onClick={() => onFocus(undefined)} className="ml-auto text-faint hover:text-text">clear focus ✕</button>
         </div>
         <h2 className="mt-1 text-sm font-semibold leading-snug">{node.title}</h2>
-        <div className="mt-1.5 flex flex-wrap gap-1" data-testid="node-tags">
-          {full.kind && <Tag>{full.kind}</Tag>}
-          {full.priority !== Priority.UNSPECIFIED && <Tag strong={full.priority <= Priority.P1}>{priorityName(full.priority)}</Tag>}
-          {full.labels.map((l) => (
-            <Tag key={l} label>
-              {l}
-            </Tag>
-          ))}
-        </div>
+        <NodeTags node={full} className="mt-1.5" />
         <div className="mt-1.5 flex flex-wrap gap-x-2 text-[11px] text-faint">
           {created > 0 && <span title={exactTime(created)}>created {timeAgo(created, Date.now())}</span>}
           <span>{behind} open node{behind === 1 ? "" : "s"} wait on this, transitively</span>
@@ -419,32 +412,5 @@ function SummaryPanel({ graph, shown, onFocus }: { graph: ProjectGraph; shown: n
         )}
       </Section>
     </div>
-  );
-}
-
-function Tag({ children, strong, label }: { children: ReactNode; strong?: boolean; label?: boolean }) {
-  return (
-    <span
-      className={cn(
-        "mono rounded px-1.5 py-px text-[10px]",
-        label ? "border border-accent/40 text-accent" : "border border-border text-muted",
-        strong && "border-text/40 text-text",
-      )}
-    >
-      {children}
-    </span>
-  );
-}
-
-const priorityName = (p: Priority): string => (p === Priority.UNSPECIFIED ? "" : `p${p - 1}`);
-
-// A skift principal, by id: skift serves no display name for one yet, so the
-// id is shortened to its tail, with the whole of it on hover.
-function Principal({ id }: { id: string }) {
-  if (!id) return <span>someone</span>;
-  return (
-    <span className="mono" title={id}>
-      …{id.slice(-6)}
-    </span>
   );
 }
