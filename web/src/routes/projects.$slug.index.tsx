@@ -1,6 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import type { Node } from "@/gen/skift/v1/skift_pb";
+import { Priority, type Node } from "@/gen/skift/v1/skift_pb";
+import { exactTime, timeAgo, toMs } from "@/domain/time";
+import { Markdown } from "@/components/ui/Markdown";
 import {
   buildGraph,
   chainEdges,
@@ -277,9 +279,14 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
   const frees = unblocks(graph, node.id);
   const behind = [...downstream(graph, node.id).keys()].filter((d) => !isClosed(graph.nodes.get(d))).length;
   const children = graph.children.get(node.id) ?? [];
-  // The node in full (comments, hold, result), read for this node alone.
+  // The node in full (body, hold, result, comments), read for this node
+  // alone. The graph's own read already has the summary fields, so the
+  // header renders at once and the rest fills in.
   const detail = useNodeDetail(node.reference);
-  const comments = detail.data?.comments.length ?? 0;
+  const full = detail.data?.node ?? node;
+  const created = toMs(full.createdAt);
+  const result = state === "done" ? detail.data?.result?.body : undefined;
+  const comments = detail.data?.comments ?? [];
   return (
     <div>
       <div className="px-4 pt-3 pb-2" data-testid="node-detail" data-loaded={detail.isSuccess ? "true" : "false"}>
@@ -290,22 +297,53 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
           <button onClick={() => onFocus(undefined)} className="ml-auto text-faint hover:text-text">clear focus ✕</button>
         </div>
         <h2 className="mt-1 text-sm font-semibold leading-snug">{node.title}</h2>
-        <div className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-faint">
-          {node.kind && <span>{node.kind}</span>}
+        <div className="mt-1.5 flex flex-wrap gap-1" data-testid="node-tags">
+          {full.kind && <Tag>{full.kind}</Tag>}
+          {full.priority !== Priority.UNSPECIFIED && <Tag strong={full.priority <= Priority.P1}>{priorityName(full.priority)}</Tag>}
+          {full.labels.map((l) => (
+            <Tag key={l} label>
+              {l}
+            </Tag>
+          ))}
+        </div>
+        <div className="mt-1.5 flex flex-wrap gap-x-2 text-[11px] text-faint">
+          {created > 0 && <span title={exactTime(created)}>created {timeAgo(created, Date.now())}</span>}
           <span>{behind} open node{behind === 1 ? "" : "s"} wait on this, transitively</span>
           {detail.isPending && <span>loading details…</span>}
-          {comments > 0 && (
-            <span>
-              {comments} comment{comments === 1 ? "" : "s"}
-            </span>
-          )}
         </div>
         {parent && (
           <button onClick={() => onFocus(parent.id)} className="mt-1 text-left text-[11px] text-muted hover:text-text">
             part of <span className="mono text-accent">{parent.reference}</span> {parent.title}
           </button>
         )}
+        {full.hold && (
+          <div data-testid="node-hold" className="mt-2 rounded-md border border-state-held/40 bg-state-held/10 px-2.5 py-1.5 text-xs">
+            <div className="flex items-center gap-1.5 text-state-held">
+              <StateIcon state="held" />
+              <span className="font-semibold">Held</span>
+              <span className="text-faint">
+                by <Principal id={full.hold.by} />
+                {full.hold.at && <span title={exactTime(toMs(full.hold.at))}> · {timeAgo(toMs(full.hold.at), Date.now())}</span>}
+              </span>
+            </div>
+            {full.hold.reason && <p className="mt-0.5 text-text">{full.hold.reason}</p>}
+          </div>
+        )}
       </div>
+      {full.body && (
+        <Section title="Description">
+          <div data-testid="node-body" className="px-1.5 text-xs leading-relaxed text-text">
+            <Markdown text={full.body} />
+          </div>
+        </Section>
+      )}
+      {result && (
+        <Section title="Result">
+          <div data-testid="node-result" className="px-1.5 text-xs leading-relaxed text-text">
+            <Markdown text={result} />
+          </div>
+        </Section>
+      )}
       <Section title="Waits on" hint="open nodes that must finish first">
         <List graph={graph} ids={waitsOn} onFocus={onFocus} empty="Nothing open: no blocker stands in its way." />
       </Section>
@@ -323,6 +361,24 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
       {children.length > 0 && (
         <Section title={`Children · ${children.length}`}>
           <List graph={graph} ids={children} onFocus={onFocus} empty="" />
+        </Section>
+      )}
+      {comments.length > 0 && (
+        <Section title={`Comments · ${comments.length}`}>
+          <ol data-testid="node-comments" className="flex flex-col gap-2 px-1.5">
+            {comments.map((c) => (
+              <li key={c.id} className={cn("rounded-md border border-border px-2.5 py-1.5", c.resolvedAt && "opacity-70")}>
+                <div className="flex items-center gap-2 text-[11px] text-faint">
+                  <Principal id={c.author} />
+                  {c.revisions.length > 1 && <span>edited</span>}
+                  {c.resolvedAt && <span className="ml-auto text-state-done">resolved</span>}
+                </div>
+                <div className="mt-0.5 text-xs leading-relaxed text-text">
+                  <Markdown text={c.body} />
+                </div>
+              </li>
+            ))}
+          </ol>
         </Section>
       )}
     </div>
@@ -363,5 +419,32 @@ function SummaryPanel({ graph, shown, onFocus }: { graph: ProjectGraph; shown: n
         )}
       </Section>
     </div>
+  );
+}
+
+function Tag({ children, strong, label }: { children: ReactNode; strong?: boolean; label?: boolean }) {
+  return (
+    <span
+      className={cn(
+        "mono rounded px-1.5 py-px text-[10px]",
+        label ? "border border-accent/40 text-accent" : "border border-border text-muted",
+        strong && "border-text/40 text-text",
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+const priorityName = (p: Priority): string => (p === Priority.UNSPECIFIED ? "" : `p${p - 1}`);
+
+// A skift principal, by id: skift serves no display name for one yet, so the
+// id is shortened to its tail, with the whole of it on hover.
+function Principal({ id }: { id: string }) {
+  if (!id) return <span>someone</span>;
+  return (
+    <span className="mono" title={id}>
+      …{id.slice(-6)}
+    </span>
   );
 }

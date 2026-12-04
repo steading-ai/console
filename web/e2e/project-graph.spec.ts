@@ -49,6 +49,8 @@ test.beforeAll(() => {
   skift(["link", g.f.reference, g.d.reference, "-p", slug]);
   skift(["drop", g.f.reference, "--reason", "no_longer_relevant", "-p", slug]);
   skift(["comment", g.b.reference, "a note on b, for project-graph.spec.ts", "-p", slug]);
+  skift(["update", g.b.reference, "--priority", "p1", "--label", "graph-ui", "-p", slug]);
+  skift(["hold", g.d.reference, "--reason", "parked until the design settles", "-p", slug]);
 });
 
 const card = (page: Page, n: Filed): Locator => page.getByTestId(`rf__node-${n.id}`);
@@ -169,6 +171,30 @@ test("focusing a node reads that node in full, and no other", async ({ page }) =
 
   await card(page, g.b).click();
   await expect(panel(page).getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
-  await expect(panel(page)).toContainText("1 comment");
+  await expect(panel(page).getByTestId("node-comments")).toContainText("a note on b");
   expect(new Set(readInFull)).toEqual(new Set([g.b.reference]));
+});
+
+test("the panel shows a focused node's kind, priority, labels, body and comments", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+  const tags = panel(page).getByTestId("node-tags");
+  await expect(tags).toContainText("task");
+  await expect(tags).toContainText("p1");
+  await expect(tags).toContainText("graph-ui");
+  await expect(panel(page)).toContainText("created just now");
+  await expect(panel(page).getByTestId("node-body")).toContainText("node b, for project-graph.spec.ts");
+  await expect(panel(page).getByTestId("node-comments")).toContainText("a note on b");
+  // b is neither held nor done, so neither box is drawn, not even empty.
+  await expect(panel(page).getByTestId("node-hold")).toHaveCount(0);
+  await expect(panel(page).getByTestId("node-result")).toHaveCount(0);
+});
+
+test("the panel shows a held node's hold, with its reason", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.d.number}`);
+  const hold = panel(page).getByTestId("node-hold");
+  await expect(hold).toContainText("Held");
+  await expect(hold).toContainText("parked until the design settles");
+  await expect(card(page, g.d).locator('svg[data-state="held"]')).toBeVisible();
+  // d has no comments, so there is no comments section at all.
+  await expect(panel(page).getByTestId("node-comments")).toHaveCount(0);
 });
