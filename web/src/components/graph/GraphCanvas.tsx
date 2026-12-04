@@ -9,7 +9,10 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  BaseEdge,
+  getSmoothStepPath,
   type Edge as FlowEdge,
+  type EdgeProps,
   type Node as FlowNode,
   type NodeProps,
 } from "@xyflow/react";
@@ -17,7 +20,7 @@ import "@xyflow/react/dist/style.css";
 import type { Node } from "@/gen/skift/v1/skift_pb";
 import { nodeState, openBlockers, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
-import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, type Positions } from "./layout";
+import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layout, type Point } from "./layout";
 import { StateIcon, stateStyle } from "./state";
 import { NodeSummary } from "./NodeSummary";
 import { HoverCard } from "@/components/ui/HoverCard";
@@ -128,6 +131,25 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
 
 const nodeTypes = { card: Card, box: Box };
 
+interface RoutedData extends Record<string, unknown> {
+  // ELK's route around the nodes in the way, in canvas coordinates.
+  route?: Point[];
+}
+
+// An edge drawn along the route ELK planned for it, so it goes around the
+// cards between its ends rather than through them. Without a route (a
+// layout still in flight) it falls back to React Flow's own step path.
+function RoutedEdge({ data, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, style }: EdgeProps<FlowEdge<RoutedData>>) {
+  const route = data?.route;
+  const path =
+    route && route.length >= 2
+      ? routedPath(route)
+      : getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
+  return <BaseEdge path={path} markerEnd={markerEnd} style={style} />;
+}
+
+const edgeTypes = { routed: RoutedEdge };
+
 export interface GraphCanvasProps {
   graph: ProjectGraph;
   ids: Set<string>;
@@ -139,7 +161,8 @@ export interface GraphCanvasProps {
 }
 
 function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasProps) {
-  const [positions, setPositions] = useState<Positions | undefined>();
+  const [layout, setLayout] = useState<Layout | undefined>();
+  const positions = layout?.positions;
   // Bumped on every new layout. ReactFlow is keyed on it, so each layout
   // mounts fresh and its fitView prop fits it once the cards are measured.
   const [layoutVersion, setLayoutVersion] = useState(0);
@@ -170,9 +193,9 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasPro
   );
   useEffect(() => {
     let canceled = false;
-    void layoutGraph([...drawn], visibleEdges, inBox, boxes).then((p) => {
+    void layoutGraph([...drawn], visibleEdges, inBox, boxes).then((l) => {
       if (!canceled) {
-        setPositions(p);
+        setLayout(l);
         setLayoutVersion((v) => v + 1);
       }
     });
@@ -251,13 +274,14 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasPro
           id: `${from}>${to}`,
           source: from,
           target: to,
-          type: "smoothstep",
+          type: "routed",
+          data: { route: layout?.routes[`${from}>${to}`] } satisfies RoutedData,
           markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: hot ? "var(--color-accent)" : "var(--color-border-strong)" },
           style: { stroke: hot ? "var(--color-accent)" : "var(--color-border-strong)", strokeWidth: hot ? 2 : 1.25 },
           zIndex: hot ? 2 : 1,
         };
       }),
-    [visibleEdges, chain],
+    [visibleEdges, chain, layout],
   );
 
   return (
@@ -268,6 +292,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasPro
       nodes={flowNodes}
       edges={flowEdges}
       nodeTypes={nodeTypes}
+      edgeTypes={edgeTypes}
       forceColorMode="dark"
       minZoom={0.1}
       maxZoom={1.75}

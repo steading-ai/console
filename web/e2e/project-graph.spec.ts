@@ -14,6 +14,15 @@ import type { State } from "./global-setup";
 
 const state = JSON.parse(process.env.STEADING_E2E_STATE ?? "{}") as State;
 const slug = `graph-e2e-${Date.now().toString(36)}`;
+// A second project for the routing scenarios, with edges that must leave
+// and enter an epic box: epic E holds x, z and w; x blocks y, outside E,
+// and y blocks z, so E comes after y and x's edge runs back across the
+// box. h1 -> m1..m3 -> h3 with a skip edge h1 -> h3 adds an edge spanning
+// a column of cards. Small shapes like these lay out clean even with naive
+// edges (the crossings this guards against appeared at the scale of a real
+// project, measured on musaic: 9 with epics, 0 after routing), so the
+// scenarios assert the rule rather than reproduce the old failure.
+const skipSlug = `${slug}-skip`;
 
 interface Filed {
   id: string;
@@ -25,8 +34,8 @@ function skift(args: string[]): unknown {
   return JSON.parse(execFileSync("skift", [...args, "--socket", state.skiftSocket, "-o", "json"]).toString());
 }
 
-function create(title: string, parent?: Filed): Filed {
-  const args = ["create", title, "--body", `${title}, for project-graph.spec.ts`, "-p", slug, "--view", "summary"];
+function create(title: string, parent?: Filed, project = slug): Filed {
+  const args = ["create", title, "--body", `${title}, for project-graph.spec.ts`, "-p", project, "--view", "summary"];
   if (parent) args.push("--parent", parent.reference);
   const n = (skift(args) as { nodes: { id: string; reference: string; number: string }[] }).nodes[0];
   return { id: n.id, reference: n.reference, number: Number(n.number) };
@@ -54,6 +63,20 @@ test.beforeAll(() => {
   // A description too long for the hover popover's excerpt.
   const long = Array.from({ length: 12 }, (_, i) => `Paragraph ${i + 1} of node e's long description.`).join("\n\n");
   skift(["update", g.e.reference, "--body", long, "-p", slug]);
+
+  skift(["project", "create", skipSlug, "--slug", skipSlug]);
+  const epicE = create("E", undefined, skipSlug);
+  const [x, z, w] = ["x", "z", "w"].map((t) => create(t, epicE, skipSlug));
+  const y = create("y", undefined, skipSlug);
+  skift(["link", x.reference, y.reference, "-p", skipSlug]);
+  skift(["link", y.reference, z.reference, "-p", skipSlug]);
+  skift(["link", w.reference, z.reference, "-p", skipSlug]);
+  const [h1, h3] = ["h1", "h3"].map((t) => create(t, undefined, skipSlug));
+  for (const m of ["m1", "m2", "m3"].map((t) => create(t, undefined, skipSlug))) {
+    skift(["link", h1.reference, m.reference, "-p", skipSlug]);
+    skift(["link", m.reference, h3.reference, "-p", skipSlug]);
+  }
+  skift(["link", h1.reference, h3.reference, "-p", skipSlug]);
 });
 
 const card = (page: Page, n: Filed): Locator => page.getByTestId(`rf__node-${n.id}`);
@@ -69,7 +92,7 @@ async function within(inner: Locator, outer: Locator): Promise<boolean> {
 
 test("the projects page lists the project and leads to its graph", async ({ page }) => {
   await page.goto(`${state.baseURL}/projects`);
-  await page.getByRole("link", { name: new RegExp(slug) }).click();
+  await page.getByRole("link").filter({ has: page.getByText(slug, { exact: true }) }).first().click();
   await expect(page).toHaveURL(new RegExp(`/projects/${slug}`));
   await expect(card(page, g.a)).toBeVisible();
 });
@@ -269,3 +292,63 @@ test("the popover marks a cut-off description, and only a cut-off one", async ({
   await expect(popover.getByTestId("node-popover-excerpt")).toHaveAttribute("data-cut", "false");
   await expect(popover).not.toContainText("… more");
 });
+
+// For every drawn edge: whether its path passes through a card other than
+// its own two ends, and how far its ends are from the handles (the middle
+// of the source card's right side and the target card's left side). Read
+// from the rendered SVG in screen coordinates.
+async function edgeGeometry(page: Page) {
+  return page.evaluate(() => {
+    const cards = new Map(
+      [...document.querySelectorAll<HTMLElement>(".react-flow__node-card")].map((n) => [n.dataset.id!, n.getBoundingClientRect()]),
+    );
+    return [...document.querySelectorAll('[data-testid^="rf__edge-"]')].map((e) => {
+      const [src, dst] = e.getAttribute("data-testid")!.replace("rf__edge-", "").split(">");
+      const p = e.querySelector("path")!;
+      const ctm = p.getScreenCTM()!;
+      const at = (t: number) => {
+        const pt = p.getPointAtLength(t);
+        return { x: pt.x * ctm.a + ctm.e, y: pt.y * ctm.d + ctm.f };
+      };
+      const len = p.getTotalLength();
+      const through: string[] = [];
+      for (let t = 0; t <= len; t += 2) {
+        const { x, y } = at(t);
+        for (const [id, r] of cards) {
+          if (id === src || id === dst || through.includes(id)) continue;
+          if (x > r.left + 0.5 && x < r.right - 0.5 && y > r.top + 0.5 && y < r.bottom - 0.5) through.push(id);
+        }
+      }
+      const start = at(0);
+      const end = at(len);
+      const s = cards.get(src);
+      const d = cards.get(dst);
+      return {
+        edge: `${src}>${dst}`,
+        through,
+        startOff: s ? Math.hypot(start.x - s.right, start.y - (s.top + s.height / 2)) : 0,
+        endOff: d ? Math.hypot(end.x - d.left, end.y - (d.top + d.height / 2)) : 0,
+      };
+    });
+  });
+}
+
+for (const [project, view] of [
+  [skipSlug, ""],
+  [slug, ""],
+  [slug, "?closed=1"],
+  [slug, "?flat=1&closed=1&isolated=1"],
+] as const) {
+  test(`edges route around cards, from handle to handle (${project === skipSlug ? "skip edge" : `fixture${view}`})`, async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}${view}`);
+    await expect(page.locator('[data-testid^="rf__edge-"]').first()).toBeAttached();
+    await page.waitForTimeout(500);
+    const geometry = await edgeGeometry(page);
+    expect(geometry.length).toBeGreaterThan(0);
+    for (const e of geometry) {
+      expect(e.through, `${e.edge} passes through a card`).toEqual([]);
+      expect(e.startOff, `${e.edge} starts off its source handle`).toBeLessThan(3);
+      expect(e.endOff, `${e.edge} ends off its target handle`).toBeLessThan(3);
+    }
+  });
+}
