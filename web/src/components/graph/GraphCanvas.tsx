@@ -23,6 +23,7 @@ import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layout, type Point } from "./layout";
 import { StateIcon, stateStyle } from "./state";
 import { NodeSummary } from "./NodeSummary";
+import { PriorityTag } from "./attributes";
 import { HoverCard } from "@/components/ui/HoverCard";
 
 // The width of the colored bar down a card's left edge, which is what tells
@@ -79,6 +80,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
           <span className="mono text-accent">{node.reference}</span>
           <span className={cn("mono", style.label)}>{state}</span>
           {waiting > 0 && <span className="mono text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
+          <PriorityTag priority={node.priority} className="ml-auto" />
         </div>
         <div className={cn("line-clamp-2 text-[12px] leading-tight", closed ? "text-muted line-through decoration-faint" : "text-text")}>
           {node.title}
@@ -123,6 +125,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
         <span className="mono text-accent">{node.reference}</span>
         <span className="truncate font-semibold text-text">{node.title}</span>
         <span className={cn("mono shrink-0", style.label)}>{state}</span>
+        <PriorityTag priority={node.priority} />
       </div>
       <Handle type="source" position={Position.Right} className={handle} />
     </div>
