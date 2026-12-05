@@ -205,7 +205,9 @@ test("the panel shows a focused node's kind, priority, labels, body and comments
   await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
   const tags = panel(page).getByTestId("node-tags");
   await expect(tags).toContainText("task");
-  await expect(tags).toContainText("p1");
+  await expect(tags).toContainText("P1");
+  // Priority leads the row, ahead of kind and labels.
+  await expect(tags.locator(":scope > *").first()).toHaveText("P1");
   await expect(tags).toContainText("graph-ui");
   await expect(panel(page)).toContainText("created just now");
   await expect(panel(page).getByTestId("node-body")).toContainText("node b, for project-graph.spec.ts");
@@ -241,7 +243,7 @@ test("hovering a card shows its summary after a pause, not on a quick pass", asy
   await card(page, g.b).hover();
   await expect(popover).toBeVisible();
   await expect(popover).toContainText("node b");
-  await expect(popover.getByTestId("node-tags")).toContainText("p1");
+  await expect(popover.getByTestId("node-tags")).toContainText("P1");
   await expect(popover.getByTestId("node-tags")).toContainText("graph-ui");
   await expect(popover).toContainText("node b, for project-graph.spec.ts");
 });
@@ -352,3 +354,11 @@ for (const [project, view] of [
     }
   });
 }
+
+test("each card shows its priority", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await expect(card(page, g.b).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p1");
+  await expect(card(page, g.b).getByTestId("priority-tag")).toHaveText("P1");
+  // a was filed with skift's default priority.
+  await expect(card(page, g.a).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p2");
+});
