@@ -1,26 +1,19 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useLocation } from "@tanstack/react-router";
 import { Menu, MessageSquare } from "lucide-react";
 import { Sidebar } from "./Sidebar";
 import { ChatDrawer } from "./ChatDrawer";
 import { cn } from "@/components/ui/cn";
+import { usePref } from "@/components/ui/prefs";
 
 // Desktop: two rails whose collapse state is a per-device preference
 // (ADR-005). Phone (below md): content full-bleed, each rail a sheet over
 // it, opened for the moment and not remembered; the assistant from a
 // floating button, because on a phone the operator is here to dictate
 // to it. What either rail knows still comes from the URL.
-function usePref(key: string, initial: boolean): [boolean, (v: boolean | ((b: boolean) => boolean)) => void] {
-  const [v, set] = useState(() => {
-    try { const s = localStorage.getItem(key); return s === null ? initial : s === "1"; } catch { return initial; }
-  });
-  useEffect(() => { try { localStorage.setItem(key, v ? "1" : "0"); } catch { /* per-device only */ } }, [key, v]);
-  return [v, set];
-}
-
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const [collapsed, setCollapsed] = usePref("steading.sidebar", false);
-  const [chatOpen, setChatOpen] = usePref("steading.assistant", false);
+  const [collapsed, setCollapsed] = usePref<boolean>("steading.sidebar", false);
+  const [chatOpen, setChatOpen] = usePref<boolean>("steading.assistant", false);
   const [sheet, setSheet] = useState<"nav" | "chat" | null>(null);
   // An inbox item shows its thread inline, so the drawer would be the same
   // thread twice; the rail and the phone button step aside there.

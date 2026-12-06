@@ -44,7 +44,7 @@ cmd/steading/    the binary: embeds web/dist, serves it in tailnet or local mode
 
 - **Subscribe before you fetch.** The watch hook opens the stream and takes its position before the first query. Fetch first and the gap is lost. `docs/adrs/004`.
 - **No optimistic state.** A verb is a mutation; the screen shows the wait until the stream confirms it.
-- **State is the URL.** Filters, tabs, selection: search params. Not component state, not a store.
+- **State is the URL.** Filters, tabs, selection: search params. Not component state, not a store. The one exception is per-device view preferences (collapse, widths, display settings) through `usePref`; never a service's fact, never what a screen shows. ADR-005.
 - **No rate table.** Dollars are the services'. Show the figure and the rate they hand you.
 - **No fakes under the browser suite.** It runs against real services with mill's scripted harness. A mocked transport is allowed in exactly one place: the unit test of the watch hook's state machine.
 - **If a field is missing, bump the pin.** `make bump-protos` prints what moved. Do not hand-write the field.
