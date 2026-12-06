@@ -396,6 +396,33 @@ test("each card shows its priority", async ({ page }) => {
   await expect(card(page, g.a).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p2");
 });
 
+test("a body with a long inline path fits the panel, and its code block scrolls on its own", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${layoutSlug}?focus=${lay.code.number}`);
+  await expect(panel(page).getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+  const body = panel(page).getByTestId("node-body");
+  // The fixture's longest inline path is 75 characters, with no space to break at.
+  const path = body.locator(":not(pre) > code", { hasText: "LongComponentName.tsx" });
+  await expect(path).toBeVisible();
+
+  // The side panel does not scroll horizontally.
+  await expectNoHorizontalOverflow(panel(page), "side panel focused on the long-code node");
+  // The path wraps inside the panel: it spans more than one line box, and
+  // stays within the panel's left and right edges.
+  expect(await path.evaluate((el) => el.getClientRects().length), "line boxes of the long inline path").toBeGreaterThan(1);
+  const [p, b] = await Promise.all([path.boundingBox(), panel(page).boundingBox()]);
+  expect(p!.x).toBeGreaterThanOrEqual(b!.x);
+  expect(p!.x + p!.width).toBeLessThanOrEqual(b!.x + b!.width);
+
+  // The long command in the code block keeps its line whole and scrolls
+  // inside its own pre, which stays inside the panel.
+  const pre = body.locator("pre");
+  const { scrollWidth, clientWidth } = await pre.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+  // A pre whose line wrapped would have nothing to scroll.
+  expect(scrollWidth, "the code block scrolls inside its pre").toBeGreaterThan(clientWidth + 1);
+  const r = (await pre.boundingBox())!;
+  expect(r.x + r.width).toBeLessThanOrEqual(b!.x + b!.width);
+});
+
 // The layout sweep (console#32): every card, epic header, panel and
 // popover in the fixtures, checked with the helpers in e2e/lib/layout.ts
 // for text cut off silently, content wider than its box, line boxes too
@@ -430,9 +457,6 @@ const knownBugs: Record<string, string | undefined> = {
   // The first fit ignores the legend (top left) and minimap (bottom right).
   "overlays hard text, grouped": "console#35",
   "overlays hard text, flat": "console#35",
-  // Long inline code widens the panel and the popover excerpt.
-  "panel hard text": "console#33",
-  "popover hard text": "console#33",
 };
 
 for (const { project, view, label } of views) {
