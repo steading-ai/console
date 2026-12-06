@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
 import { firstRunId as pollFirstRunId, stopByPid } from "./services";
+import { waitForDone } from "./lib/run";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-feature");
@@ -164,9 +165,25 @@ async function counts(page: Page): Promise<{ closed: number; cards: number }> {
 
 test.describe("a run advances on screen", () => {
   let worker: ChildProcess | undefined;
+  let runId: string | undefined;
 
+  // The run is driven to done before its worker is stopped. Every worker
+  // this suite spawns shares one worker_ref (account@host, mill's own
+  // workerRef()), and a stopped worker leaves its run resumable under that
+  // ref. The next `mill work` to start, whatever its --label, reclaims it
+  // before claiming anything else (mill's reclaim is deliberately not
+  // label-filtered), so with --concurrency 1 it drives this run instead of
+  // the node it was started for. That stranded run-verbs.spec.ts's worker
+  // on this node and put a second run in workers.spec.ts's lane
+  // (steading-ai/console#40). workers.spec.ts waits for done for the same
+  // reason.
   test.afterAll(async () => {
-    if (worker?.pid) await stopByPid(worker.pid);
+    test.setTimeout(90000);
+    try {
+      if (runId) await waitForDone(state.millSocket, runId, 60000);
+    } finally {
+      if (worker?.pid) await stopByPid(worker.pid);
+    }
   });
 
   test("the run page updates as steps close, with no reload", async ({ page }) => {
@@ -203,6 +220,11 @@ test.describe("a run advances on screen", () => {
         state.skiftSocket,
         "--project",
         state.project,
+        // Only secondNodeRef carries this label, so this worker claims that
+        // node and nothing else in the shared project (State.secondNodeLabel
+        // says why that matters).
+        "--label",
+        state.secondNodeLabel,
         "--workflow",
         "scripted-feature",
         "--workflow-dir",
@@ -253,6 +275,7 @@ test.describe("a run advances on screen", () => {
         }),
       [state.nodeRef, state.regressedNodeRef],
     );
+    runId = href.split("/runs/")[1]?.split(/[?#]/)[0];
     await expect(page).toHaveURL(`${state.baseURL}${href}`);
 
     // More steps have closed, and more step-runs exist, than on load, with

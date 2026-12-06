@@ -146,11 +146,27 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
     // is one evaluate too. Rerun is clicked only once the stepper shows
     // implement running, the window the describe block's comment names.
     // By then the rerun button is enabled (rerunnableSteps offers every
-    // step up to implement); it is still checked, since a native .click()
-    // on a disabled button is a silent no-op.
+    // step up to implement); it and confirm are still checked, since a
+    // native .click() on a disabled button is a silent no-op, and confirm
+    // only enables once React has re-rendered with the chosen step.
+    //
+    // The evaluate gives up before the test's own timeout and names the
+    // phase it was stuck in, so a failure here says what never appeared
+    // instead of only "Test timeout of 60000ms exceeded".
     await page.evaluate(
-      ([nodeRef]) =>
-        new Promise<void>((resolveEval) => {
+      ([nodeRef, deadlineMs]) =>
+        new Promise<void>((resolveEval, rejectEval) => {
+          let phase = "waiting for the run's link on /runs/";
+          let done = false;
+          const runLinks = () =>
+            [...document.querySelectorAll<HTMLAnchorElement>("tbody a[href^='/runs/'], article a[href^='/runs/']")].map((a) => a.textContent);
+          const timer = setTimeout(() => {
+            done = true;
+            rejectEval(new Error(`gave up after ${deadlineMs}ms ${phase} (run links on the page: ${JSON.stringify(runLinks())})`));
+          }, deadlineMs);
+          const next = (fn: () => void) => {
+            if (!done) requestAnimationFrame(fn);
+          };
           const clickLink = () => {
             // The default `/runs/` view is the feed (steading#15), whose
             // rows are article cards rather than table rows; both
@@ -161,27 +177,30 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
             );
             if (link) {
               link.click();
+              phase = "waiting for the stepper to show implement running";
               waitForImplement();
             } else {
-              requestAnimationFrame(clickLink);
+              next(clickLink);
             }
           };
           // Stepper.tsx's ring.running class, on the desktop instance.
           const waitForImplement = () => {
             const pill = document.querySelectorAll<HTMLElement>('[data-testid="step-pill-implement"]')[0];
             if (pill?.classList.contains("text-live")) {
+              phase = "waiting for the rerun button to enable";
               clickRerun();
             } else {
-              requestAnimationFrame(waitForImplement);
+              next(waitForImplement);
             }
           };
           const clickRerun = () => {
             const btn = document.querySelectorAll<HTMLButtonElement>('[data-testid="verb-rerun"]')[0];
             if (btn && !btn.disabled) {
               btn.click();
+              phase = "waiting for the rerun step chooser";
               waitForSelect();
             } else {
-              requestAnimationFrame(clickRerun);
+              next(clickRerun);
             }
           };
           const waitForSelect = () => {
@@ -190,15 +209,26 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
               const option = select.querySelector<HTMLOptionElement>("option:not([value=''])")!;
               select.value = option.value;
               select.dispatchEvent(new Event("change", { bubbles: true }));
-              document.querySelectorAll<HTMLButtonElement>('[data-testid="verb-rerun-confirm"]')[0].click();
+              phase = "waiting for rerun's confirm button to enable";
+              clickConfirm();
+            } else {
+              next(waitForSelect);
+            }
+          };
+          const clickConfirm = () => {
+            const confirm = document.querySelectorAll<HTMLButtonElement>('[data-testid="verb-rerun-confirm"]')[0];
+            if (confirm && !confirm.disabled) {
+              confirm.click();
+              done = true;
+              clearTimeout(timer);
               resolveEval();
             } else {
-              requestAnimationFrame(waitForSelect);
+              next(clickConfirm);
             }
           };
           clickLink();
         }),
-      [freshNodeRef],
+      [freshNodeRef, 45000] as const,
     );
 
     // mill rerun --help: "A run a worker is still holding is refused naming

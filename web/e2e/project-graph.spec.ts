@@ -421,12 +421,6 @@ async function openGraph(page: Page, project: string, view: string): Promise<voi
 // this sweep's first run; a fix deletes its lines here, and the checks it
 // covers must then pass.
 const knownBugs: Record<string, string | undefined> = {
-  // Titles squeezed below their clamp by the fixed-height card.
-  "text fixture, flat": "console#34",
-  "text hard text, grouped": "console#34",
-  "text hard text, flat": "console#34",
-  "descenders fixture, flat": "console#34",
-  "descenders hard text, flat": "console#34",
   // Long inline code widens the panel and the popover excerpt.
   "panel hard text": "console#33",
   "popover hard text": "console#33",
@@ -530,3 +524,41 @@ for (const { project, nodes, label } of [
     }
   });
 }
+
+// console#34: a card's rows never shrink, and the title takes the lines the
+// card has room for: one beside an "in {epic}" line, two without.
+async function titleLines(title: Locator) {
+  return title.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      clamp: cs.getPropertyValue("-webkit-line-clamp"),
+      lines: el.clientHeight / parseFloat(cs.lineHeight),
+      cut: el.scrollHeight > el.clientHeight + 1,
+    };
+  });
+}
+
+test("a long title beside an epic line is one line ending in an ellipsis, and the epic line shows whole", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${layoutSlug}?flat=1`);
+  const c = card(page, lay.inEpic);
+  await expect(c.getByTestId("card-epic")).toBeVisible();
+  const t = await titleLines(c.getByTestId("card-title"));
+  expect(t.clamp).toBe("1");
+  expect(t.cut).toBe(true);
+  expect(t.lines).toBeCloseTo(1, 1);
+  await expectFullLineHeight(c.getByTestId("card-epic"), "epic line");
+  await expectWithin(c.getByTestId("card-epic"), "[data-card]", "epic line");
+  await expectNoOverlap(c.getByTestId("card-title"), c.getByTestId("card-epic"), "title and epic line");
+});
+
+test("a long title with no epic takes two lines ending in an ellipsis, and stays inside the card", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${layoutSlug}`);
+  const c = card(page, lay.loose);
+  await expect(c).toBeVisible();
+  await expect(c.getByTestId("card-epic")).toHaveCount(0);
+  const t = await titleLines(c.getByTestId("card-title"));
+  expect(t.clamp).toBe("2");
+  expect(t.cut).toBe(true);
+  expect(t.lines).toBeCloseTo(2, 1);
+  await expectWithin(c.getByTestId("card-title"), "[data-card]", "title");
+});
