@@ -8,7 +8,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { advanceTo, callMill, startRun, waitForDone } from "./run";
+import { NoRunError, advanceTo, callMill, startRun, waitForDone, waitForNotResumable } from "./run";
 
 let dir: string;
 let socketPath: string;
@@ -81,7 +81,16 @@ describe("startRun", () => {
 
   it("throws once the timeout elapses with no run", async () => {
     await serve(() => ({ status: 200, body: { runs: [] } }));
-    await expect(startRun(socketPath, "steading-e2e", "steading-e2e#1", 300)).rejects.toThrow(/within 300ms/);
+    const err = await startRun(socketPath, "steading-e2e", "steading-e2e#1", 300).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NoRunError);
+    expect((err as Error).message).toMatch(/within 300ms/);
+  });
+
+  it("lets a failing mill call through as itself, not as NoRunError", async () => {
+    await serve(() => ({ status: 500, body: { code: "internal", message: "boom" } }));
+    const err = await startRun(socketPath, "steading-e2e", "steading-e2e#1", 300).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(NoRunError);
   });
 
   it("treats an omitted runs field as none yet, not a crash", async () => {
@@ -155,5 +164,36 @@ describe("waitForDone", () => {
       body: { summary: { run: { status: "RUN_STATUS_FAILED" } }, steps: [] },
     }));
     await expect(waitForDone(socketPath, "run-1", 5000)).rejects.toThrow(/RUN_STATUS_FAILED/);
+  });
+});
+
+describe("waitForNotResumable", () => {
+  it("polls Inspect for the run and waits through every resumable status", async () => {
+    const statuses = ["RUN_STATUS_SELECTING", "RUN_STATUS_RUNNING", "RUN_STATUS_STOPPED", "RUN_STATUS_PARKED"];
+    const seen: { path: string; body: string }[] = [];
+    await serve((_method, path, body) => {
+      seen.push({ path, body });
+      const status = statuses[Math.min(seen.length - 1, statuses.length - 1)];
+      return { status: 200, body: { summary: { run: { status } }, steps: [] } };
+    });
+
+    await expect(waitForNotResumable(socketPath, "run-1", 5000)).resolves.toBe("RUN_STATUS_PARKED");
+    expect(seen).toHaveLength(4);
+    for (const call of seen) {
+      expect(call).toEqual({ path: "/mill.v1.StoreService/Inspect", body: JSON.stringify({ id: "run-1" }) });
+    }
+  });
+
+  it.each(["RUN_STATUS_DONE", "RUN_STATUS_FAILED", "RUN_STATUS_WAITING", "RUN_STATUS_ABANDONED"])(
+    "returns %s as it finds it, leaving the caller to decide whether that ending is acceptable",
+    async (status) => {
+      await serve(() => ({ status: 200, body: { summary: { run: { status } }, steps: [] } }));
+      await expect(waitForNotResumable(socketPath, "run-1", 5000)).resolves.toBe(status);
+    },
+  );
+
+  it("throws, naming the last status, when the run stays resumable past the timeout", async () => {
+    await serve(() => ({ status: 200, body: { summary: { run: { status: "RUN_STATUS_STOPPED" } }, steps: [] } }));
+    await expect(waitForNotResumable(socketPath, "run-1", 300)).rejects.toThrow(/still resumable after 300ms \(last: RUN_STATUS_STOPPED\)/);
   });
 });

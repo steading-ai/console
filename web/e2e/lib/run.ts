@@ -77,6 +77,13 @@ interface ListRunsResponse {
 // while a step is still executing must pass the live statuses (e.g.
 // ["RUN_STATUS_RUNNING"]) explicitly: there is no way to observe a run
 // mid-attempt through the terminal-only default.
+// NoRunError is what startRun throws when its timeout elapses with no run
+// for the node: the one failure a caller can read as "this node never got
+// a run", as distinct from mill being unreachable or answering an error.
+export class NoRunError extends Error {
+  override name = "NoRunError";
+}
+
 export async function startRun(
   millSocket: string,
   project: string,
@@ -97,7 +104,7 @@ export async function startRun(
     const runs = res.runs ?? [];
     if (runs.length > 0) return runs[0].run.id;
     if (Date.now() - start > timeoutMs) {
-      throw new Error(`startRun: no run for ${nodeRef} in ${project} within ${timeoutMs}ms`);
+      throw new NoRunError(`startRun: no run for ${nodeRef} in ${project} within ${timeoutMs}ms`);
     }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -113,7 +120,7 @@ interface StepRunDetail {
   stepRun: StepRun;
 }
 
-interface InspectResponse {
+export interface InspectResponse {
   summary: { run: { status: string } };
   steps: StepRunDetail[];
 }
@@ -157,6 +164,46 @@ export async function waitForDone(millSocket: string, runId: string, timeoutMs =
       throw new Error(`waitForDone: run ${runId} did not reach ${RUN_DONE} within ${timeoutMs}ms (last: ${status})`);
     }
     await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+// The statuses mill's Runner.Resumable picks from (internal/run/reclaim.go).
+// Resumable narrows further: the run's worker_ref must be the worker's own,
+// and its last step must have aborted or its lease be empty, so a `running`
+// run whose worker still holds the lease is not reclaimed. This list is the
+// superset, which is the safe side to err on: a run in none of these
+// statuses is never reclaimed, whatever else is true of it.
+export const RESUMABLE_RUN_STATUSES = ["RUN_STATUS_RUNNING", "RUN_STATUS_SELECTING", "RUN_STATUS_STOPPED"];
+
+// Every RunStatus but UNSPECIFIED, for a ListRuns that must find a run in
+// any state: ListRuns with no statuses returns terminal runs only.
+export const ANY_RUN_STATUS = [
+  ...RESUMABLE_RUN_STATUSES,
+  "RUN_STATUS_WAITING",
+  "RUN_STATUS_PARKED",
+  "RUN_STATUS_DONE",
+  "RUN_STATUS_FAILED",
+  "RUN_STATUS_ABANDONED",
+];
+
+// waitForNotResumable polls mill's Inspect until runId's run is in a status
+// outside RESUMABLE_RUN_STATUSES, and returns that status. Every worker the
+// e2e suite spawns shares one worker_ref (account@host), so a spec that
+// leaves its run resumable strands the next spec's `mill work` on it
+// (steading-ai/console#40). It decides nothing about which ending is
+// acceptable; the caller checks the status it returns, because what a
+// later spec can live with (a failed run, for one, counts as "died" in the
+// workflow funnel) depends on the suite, not on mill.
+export async function waitForNotResumable(millSocket: string, runId: string, timeoutMs = 30000): Promise<string> {
+  const start = Date.now();
+  for (;;) {
+    const res = await callMill<InspectResponse>(millSocket, "Inspect", { id: runId });
+    const status = res.summary.run.status;
+    if (!RESUMABLE_RUN_STATUSES.includes(status)) return status;
+    if (Date.now() - start > timeoutMs) {
+      throw new Error(`waitForNotResumable: run ${runId} was still resumable after ${timeoutMs}ms (last: ${status})`);
+    }
+    await new Promise((r) => setTimeout(r, 250));
   }
 }
 
