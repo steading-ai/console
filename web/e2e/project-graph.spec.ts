@@ -447,11 +447,7 @@ async function openGraph(page: Page, project: string, view: string): Promise<voi
 // Each known bug by check and view, and the node that fixes it. Found by
 // this sweep's first run; a fix deletes its lines here, and the checks it
 // covers must then pass.
-const knownBugs: Record<string, string | undefined> = {
-  // The first fit ignores the legend (top left) and minimap (bottom right).
-  "overlays hard text, grouped": "console#35",
-  "overlays hard text, flat": "console#35",
-};
+const knownBugs: Record<string, string | undefined> = {};
 
 for (const { project, view, label } of views) {
   const flat = view.includes("flat=1");
@@ -484,11 +480,44 @@ for (const { project, view, label } of views) {
   test(`layout: the canvas's overlays cover no card after the first fit (${label})`, async ({ page }) => {
     test.fail(!!knownBugs[`overlays ${label}`], `known bug, fixed by ${knownBugs[`overlays ${label}`]}`);
     await openGraph(page, project(), view);
-    const graph = page.locator(".react-flow__node");
-    await expectNoOverlap(page.getByTestId("graph-legend"), graph, "legend and graph", { soft: true });
-    await expectNoOverlap(page.locator(".react-flow__minimap"), graph, "minimap and graph", { soft: true });
-    await expectNoOverlap(page.locator(".react-flow__controls"), graph, "zoom controls and graph", { soft: true });
+    await expectOverlaysClear(page);
   });
+}
+
+// The legend, minimap and zoom controls are drawn over the canvas; the fit
+// keeps every card and epic box out from under them (console#35).
+async function expectOverlaysClear(page: Page, when = ""): Promise<void> {
+  const graph = page.locator(".react-flow__node");
+  await expectNoOverlap(page.getByTestId("graph-legend"), graph, `legend and graph${when}`, { soft: true });
+  await expectNoOverlap(page.locator(".react-flow__minimap"), graph, `minimap and graph${when}`, { soft: true });
+  await expectNoOverlap(page.locator(".react-flow__controls"), graph, `zoom controls and graph${when}`, { soft: true });
+}
+
+for (const size of [
+  { width: 1280, height: 800 },
+  { width: 1920, height: 1080 },
+]) {
+  for (const { project, label } of [
+    { project: () => slug, label: "fixture" },
+    { project: () => layoutSlug, label: "hard text" },
+  ]) {
+    test(`layout: no card is under the legend or minimap at ${size.width}×${size.height}, after load and after regrouping (${label})`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await openGraph(page, project(), "?closed=1&isolated=1");
+      await expectOverlaysClear(page, ", after load");
+
+      // Each toggle lays the graph out again, and the new layout is fit afresh.
+      await page.getByLabel("group by epic").uncheck();
+      await expect(page).toHaveURL(/[?&]flat=/);
+      await page.waitForTimeout(500);
+      await expectOverlaysClear(page, ", flat");
+
+      await page.getByLabel("group by epic").check();
+      await expect(page).not.toHaveURL(/[?&]flat=/);
+      await page.waitForTimeout(500);
+      await expectOverlaysClear(page, ", grouped again");
+    });
+  }
 }
 
 for (const { project, nodes, label } of [

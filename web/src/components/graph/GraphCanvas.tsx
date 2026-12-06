@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -11,6 +11,7 @@ import {
   ReactFlowProvider,
   BaseEdge,
   getSmoothStepPath,
+  useReactFlow,
   type Edge as FlowEdge,
   type EdgeProps,
   type Node as FlowNode,
@@ -25,6 +26,7 @@ import { StateIcon, stateStyle } from "./state";
 import { NodeSummary } from "./NodeSummary";
 import { PriorityTag } from "./attributes";
 import { HoverCard } from "@/components/ui/HoverCard";
+import { fitPadding } from "./fit";
 
 // The width of the colored bar down a card's left edge, which is what tells
 // states apart once the graph is zoomed out too far to read the cards.
@@ -167,6 +169,28 @@ function RoutedEdge({ data, sourceX, sourceY, targetX, targetY, sourcePosition, 
 
 const edgeTypes = { routed: RoutedEdge };
 
+// Fits the layout once its cards are measured, with padding that keeps
+// whatever is drawn over the canvas clear: its own panels (the minimap and
+// the zoom controls) and the caller's overlays (the legend). Rendered
+// inside ReactFlow, which is keyed on the layout, so it fits each layout
+// once, measuring the overlays as they are when that layout lands.
+function FitClear({ canvas, overlays }: { canvas: RefObject<HTMLDivElement | null>; overlays?: RefObject<HTMLElement | null>[] }) {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    const domNode = canvas.current;
+    if (!domNode) return;
+    const rects = [
+      ...domNode.querySelectorAll(".react-flow__panel"),
+      ...(overlays ?? []).flatMap((r) => (r.current ? [r.current] : [])),
+    ].map((e) => e.getBoundingClientRect());
+    // fitView waits for the cards to be measured before it fits.
+    void fitView({ padding: fitPadding(domNode.getBoundingClientRect(), rects), maxZoom: 1 });
+    // Once per layout: refitting on a later render would undo the user's pan.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return null;
+}
+
 export interface GraphCanvasProps {
   graph: ProjectGraph;
   ids: Set<string>;
@@ -175,17 +199,22 @@ export interface GraphCanvasProps {
   focus?: string;
   chain: Set<string>;
   onSelect: (id: string) => void;
+  // Elements drawn over the canvas, such as the legend, that a fit keeps
+  // clear of the graph.
+  overlays?: RefObject<HTMLElement | null>[];
 }
 
-function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasProps) {
+function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays }: GraphCanvasProps) {
   const [layout, setLayout] = useState<Layout | undefined>();
   const positions = layout?.positions;
   // Bumped on every new layout. ReactFlow is keyed on it, so each layout
-  // mounts fresh and its fitView prop fits it once the cards are measured.
+  // mounts fresh and FitClear fits it once the cards are measured.
   const [layoutVersion, setLayoutVersion] = useState(0);
   // Bumped when the canvas starts to pan or zoom; cards close their
   // popovers on it, so none is left floating where its card used to be.
   const [moved, setMoved] = useState(0);
+  // ReactFlow's own wrapper: the box the fit fills.
+  const canvasRef = useRef<HTMLDivElement>(null);
 
   const drawn = grouping?.ids ?? ids;
   const boxes = grouping?.boxes;
@@ -304,8 +333,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasPro
   return (
     <ReactFlow
       key={layoutVersion}
-      fitView
-      fitViewOptions={{ padding: 0.12, maxZoom: 1 }}
+      ref={canvasRef}
       nodes={flowNodes}
       edges={flowEdges}
       nodeTypes={nodeTypes}
@@ -320,6 +348,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect }: GraphCanvasPro
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
     >
+      {positions && <FitClear canvas={canvasRef} overlays={overlays} />}
       <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--color-border)" />
       <Controls showInteractive={false} position="bottom-left" />
       <MiniMap
