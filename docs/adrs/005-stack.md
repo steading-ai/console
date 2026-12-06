@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-09-13
+date: 2026-12-05
 ---
 
 # Stack: React, Vite, Tailwind, shadcn on Base UI, TanStack Router and Query, Connect-ES, React Flow, Playwright, and a Go binary
@@ -49,7 +49,7 @@ Chosen option: **the table**, because each row is the layer that owns one concer
 Two rows carry decisions rather than taste:
 
 - **Derivations live in one package.** Attention, rounds, waterfall, position, progress, and spend are pure functions over generated types in `web/src/domain`, unit-tested against hand-written workloads. Screens call them and never recompute them. This is where `docs/domain-model.md` §Derived becomes code.
-- **State that is not server state is URL state.** Filters, tabs, selection, and the palette are search parameters or route segments. The remaining UI state, the sidebar's collapse and the theme, is per-device preference in local storage and nothing else.
+- **State that is not server state is URL state, except per-device view preferences.** Filters, tabs, selection, and the palette are search parameters or route segments: anything a link must reproduce. How this device prefers to see things (the rails' collapse, the theme, panel widths and collapsed sections, canvas display settings) is per-device preference in browser local storage, read and written through one hook, `usePref` in `web/src/components/ui/prefs.ts`. A preference never holds a fact from a service or a copy of one, never changes *what* a screen shows (only how it is laid out), and is always safe to lose: clearing storage resets to defaults and nothing else.
 
 ### Consequences
 
@@ -78,3 +78,5 @@ Two rows carry decisions rather than taste:
 ## More Information
 
 Revisit the graph layout engine if elkjs proves too slow for a thousand-node project; dagre is the fallback the prototype used.
+
+Revised 2026-12-05: the URL-state rule's exception widened from "the sidebar's collapse and the theme ... and nothing else" to per-device view preferences in general, with the limits above. The original restriction kept the console stateless for simplicity early on and was not a hard requirement (Ivy); the project graph's side panel width and collapse, its collapsible sections, and the canvas display settings are the same kind of preference as the sidebar's collapse. Filters stay URL state.
