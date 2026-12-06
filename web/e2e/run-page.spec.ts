@@ -220,6 +220,11 @@ test.describe("a run advances on screen", () => {
         state.skiftSocket,
         "--project",
         state.project,
+        // Only secondNodeRef carries this label, so this worker claims that
+        // node and nothing else in the shared project (State.secondNodeLabel
+        // says why that matters).
+        "--label",
+        state.secondNodeLabel,
         "--workflow",
         "scripted-feature",
         "--workflow-dir",

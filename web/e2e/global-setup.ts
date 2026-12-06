@@ -54,6 +54,12 @@ export interface State {
   // A second node, left unclaimed: no worker is spawned for it here, so a
   // spec can claim it with a worker of its own at the moment it needs one.
   secondNodeRef: string;
+  // The label secondNodeRef carries. The worker that claims it is scoped to
+  // this label, so it can claim nothing else in the shared project: not
+  // before secondNodeRef, and not after its run is done but before the
+  // worker is stopped, which would leave a run resumable for the next
+  // worker to reclaim (steading-ai/console#40).
+  secondNodeLabel: string;
   project: string;
   millSocket: string;
   skiftSocket: string;
@@ -112,6 +118,9 @@ function createNode(services: Services, title: string, body: string, labels: str
 // nodeRef to SEED_WORKER_LABEL keeps secondNodeRef genuinely unclaimed.
 const SEED_WORKER_LABEL = "global-setup-seed-worker";
 
+// secondNodeRef's label, handed to specs as State.secondNodeLabel.
+const SECOND_NODE_LABEL = "run-page-worker";
+
 export default async function globalSetup(): Promise<void> {
   const services: Services = await startServices();
   let worker: ChildProcess | undefined;
@@ -156,6 +165,7 @@ export default async function globalSetup(): Promise<void> {
       services,
       "a second, unclaimed node for the run page's own worker",
       "Left unclaimed by global-setup.ts; a spec spawns its own worker against it.",
+      [SECOND_NODE_LABEL],
     );
 
     worker = spawn(
@@ -309,6 +319,7 @@ export default async function globalSetup(): Promise<void> {
       baseURL: `http://${addr}`,
       nodeRef,
       secondNodeRef,
+      secondNodeLabel: SECOND_NODE_LABEL,
       project: PROJECT,
       millSocket: services.millSocket,
       skiftSocket: services.skiftSocket,
