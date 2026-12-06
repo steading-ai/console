@@ -89,7 +89,10 @@ export function stopByPid(pid: number, graceMs = 5000): Promise<void> {
   });
 }
 
-async function stopProcess(child: ChildProcess | undefined, graceMs = 5000): Promise<void> {
+// stopProcess is stopByPid for a handle this process spawned, and a no-op
+// once the child has exited: signalling the pid of a process that is gone
+// could reach whatever the OS gave that pid to next.
+export async function stopProcess(child: ChildProcess | undefined, graceMs = 5000): Promise<void> {
   if (!child || child.exitCode !== null || child.signalCode !== null || !child.pid) return;
   await stopByPid(child.pid, graceMs);
 }

@@ -11,14 +11,18 @@
 // own doc comment says why ("a span superseded on a run no claim can take
 // over would strand the node"). The run's status stays RUN_STATUS_DONE.
 // The "rerun" scenario below asserts exactly that, not a live "attempt N+1".
-import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { spawn, execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, writeFileSync, chmodSync, copyFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
-import { firstRunId as pollFirstRunId, stopByPid, waitForSocket } from "./services";
+import { firstRunId as pollFirstRunId, stopByPid, stopProcess, waitForSocket } from "./services";
+import { ANY_RUN_STATUS, NoRunError, RESUMABLE_RUN_STATUSES, callMill, startRun, waitForNotResumable, type InspectResponse } from "./lib/run";
+
+const execFileAsync = promisify(execFile);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-feature");
@@ -36,6 +40,36 @@ async function firstRunId(request: APIRequestContext, timeoutMs = 10000): Promis
 
 async function inspect(request: APIRequestContext, runId: string) {
   return (await request.post(`${state.baseURL}/mill/mill.v1.StoreService/Inspect`, { data: { id: runId } })).json();
+}
+
+// millRunArgs drives one node with scripted-feature, the same way
+// global-setup.ts's own one-shot `mill run` does: claim it, walk the
+// workflow, and exit, never claiming anything else.
+function millRunArgs(node: string, extra: string[] = []): string[] {
+  return [
+    "run",
+    node,
+    "--workflow",
+    "scripted-feature",
+    "--workflow-dir",
+    FIXTURE_DIR,
+    "--socket",
+    state.millSocket,
+    "--skift-socket",
+    state.skiftSocket,
+    "--project",
+    state.project,
+    "--origin",
+    join(state.servicesDir, "repo.git"),
+    "--workspace",
+    "local",
+    "--workspace-dir",
+    join(state.servicesDir, "workspaces"),
+    "--log-dir",
+    join(state.servicesDir, "logs"),
+    "--no-ask",
+    ...extra,
+  ];
 }
 
 // RunHeader.tsx mounts <Verbs/> twice — once for desktop, once for the
@@ -59,20 +93,105 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
   // that interrupts the worker's own store writes between sessions (the
   // earlier steps are almost nothing else) releases the lease as a crash
   // and leaves the run `running`, so the next claim resumes it.
+  //
+  // The worker is a one-shot `mill run <node>`, not `mill work`. A cancel
+  // releases the node back to skift's ready set and leaves the run
+  // resumable, so a `mill work` loop claims the same node again at once and
+  // resumes the run (SetRunLease puts it back to `running` and clears
+  // cancel_requested). If that lands before the page's watch refetch, the
+  // page never sees the run leave RUNNING and Cancel stays enabled
+  // (steading-ai/console#46). `mill run` drives the one node it is given
+  // and exits once the cancel releases it, so the run stays `stopped`.
   let worker: ChildProcess | undefined;
+  let nodeRef: string | undefined;
+  let runId: string | undefined;
+  let workerLog = "";
 
-  // Stops the worker whether the test passed or failed, so a failure never
-  // leaves it running against the next test's own fresh services.
-  test.afterEach(async () => {
-    if (worker?.pid) await stopByPid(worker.pid);
+  // Stops the worker whether the test passed or failed, then settles the
+  // test's run somewhere no worker will resume it. Every worker the suite
+  // spawns shares one worker_ref (account@host), and mill's reclaim resumes
+  // a resumable run under that ref before a new `mill work` claims
+  // anything else, so a run left stopped here would strand the next spec's
+  // worker on it (steading-ai/console#40).
+  //
+  // The settling is a second `mill run`, which resumes the run, and is
+  // skipped when the run has already settled. It is a fresh process, so
+  // the scripted harness replays the script from its first turn (its turn
+  // cursor lives in the process), and the run typically parks within a few
+  // seconds rather than reaching done. Only parked and done are accepted.
+  // Parked is what CI has observed, with every later spec passing beside
+  // it; done is what an uncancelled run reaches. Anything else is unproven
+  // against the specs that follow: a failed run, for one, would count as
+  // "died" in the original version's funnel, which workflows.spec.ts
+  // asserts is clean. It is far better caught here, naming the status,
+  // than as a puzzling failure in a later spec.
+  //
+  // A node that never got a run is left as it is: nothing on it is
+  // resumable. Any other failure to look the run up fails the hook rather
+  // than being mistaken for that.
+  //
+  // The hook sets Playwright's after-hooks slot to 90s, a budget it shares
+  // with the test's fixture teardown (closing the page among them). Every
+  // step is asynchronous, so that timeout can still interrupt it. Stopping
+  // the worker and the cleanup `mill run` have time limits of their own;
+  // the calls to mill serve have none, and only the slot bounds them.
+  // Both mill runs' output is attached whenever the body or this hook
+  // fails.
+  test.afterEach(async ({}, testInfo) => {
+    testInfo.setTimeout(90000);
+    await stopProcess(worker);
     worker = undefined;
+    const logs = workerLog ? [`--- the test's mill run ---\n${workerLog}`] : [];
+    let hookFailed = false;
+    try {
+      if (!nodeRef) return;
+      if (!runId) {
+        try {
+          runId = await startRun(state.millSocket, state.project, nodeRef, 2000, ANY_RUN_STATUS);
+        } catch (err) {
+          // startRun's own timeout: the node never got a run.
+          if (err instanceof NoRunError) return;
+          throw err;
+        }
+      }
+      const current = await callMill<InspectResponse>(state.millSocket, "Inspect", { id: runId });
+      if (RESUMABLE_RUN_STATUSES.includes(current.summary.run.status)) {
+        try {
+          const { stdout, stderr } = await execFileAsync("mill", millRunArgs(nodeRef), {
+            env: { ...process.env, MILL_ACCEPTANCE: "1" },
+            timeout: 45000,
+            killSignal: "SIGKILL",
+            maxBuffer: 16 * 1024 * 1024,
+          });
+          logs.push(`--- the cleanup mill run ---\n${stdout}${stderr}`);
+        } catch (err) {
+          // A resume that errors or overruns: the status check below is what
+          // decides, and this output is what explains it.
+          const e = err as { stdout?: string; stderr?: string; message?: string };
+          logs.push(`--- the cleanup mill run (did not exit cleanly) ---\n${e.stdout ?? ""}${e.stderr ?? ""}\n${e.message ?? ""}`);
+        }
+      }
+      const status = await waitForNotResumable(state.millSocket, runId, 20000);
+      expect(["RUN_STATUS_PARKED", "RUN_STATUS_DONE"], `run ${runId} settled in ${status}`).toContain(status);
+    } catch (err) {
+      hookFailed = true;
+      throw err;
+    } finally {
+      if ((hookFailed || testInfo.status !== testInfo.expectedStatus) && logs.length) {
+        const body = logs.join("\n\n");
+        await testInfo.attach("mill run output", { body, contentType: "text/plain" });
+        console.log(`mill run output for the failed test:\n${body}`);
+      }
+      nodeRef = undefined;
+      runId = undefined;
+      workerLog = "";
+    }
   });
 
-  test("rerun refuses a run its own worker still holds; cancel then stops it", async ({ page }, testInfo) => {
+  test("rerun refuses a run its own worker still holds; cancel then stops it", async ({ page }) => {
     // A fresh node of its own, not global-setup.ts's own unclaimed
     // secondNodeRef: that node is a one-shot resource another spec already
-    // claims. --label scopes this test's worker to only this node.
-    const label = `run-verbs-cancel-${testInfo.workerIndex}-${Date.now()}`;
+    // claims.
     const created = JSON.parse(
       execFileSync("skift", [
         "create",
@@ -83,11 +202,10 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
         state.skiftSocket,
         "-p",
         state.project,
-        "-l",
-        label,
       ]).toString(),
     ) as { nodes: { reference: string }[] };
     const freshNodeRef = created.nodes[0].reference;
+    nodeRef = freshNodeRef;
 
     // Land on the runs index before the worker exists, exactly as
     // run-page.spec.ts's own worker-catching test does: the scripted
@@ -98,44 +216,20 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
     // client-side route change, not a load.
     await page.goto(`${state.baseURL}/runs/`);
 
-    worker = spawn(
-      "mill",
-      [
-        "work",
-        "--config",
-        "/dev/null",
-        "--socket",
-        state.millSocket,
-        "--skift-socket",
-        state.skiftSocket,
-        "--project",
-        state.project,
-        "--label",
-        label,
-        "--workflow",
-        "scripted-feature",
-        "--workflow-dir",
-        FIXTURE_DIR,
-        "--origin",
-        join(state.servicesDir, "repo.git"),
-        "--workspace",
-        "local",
-        "--workspace-dir",
-        join(state.servicesDir, "workspaces"),
-        "--log-dir",
-        join(state.servicesDir, "logs"),
-        "--concurrency",
-        "1",
-        // Mill only notices cancel_requested at its next heartbeat (default
-        // a third of a 15-minute TTL); far too slow for a test's patience.
-        // 150ms leaves comfortable margin against this scripted fixture's
-        // own total run time, so cancellation lands well before the worker
-        // would otherwise finish the run normally.
-        "--heartbeat",
-        "150ms",
-      ],
-      { env: { ...process.env, MILL_ACCEPTANCE: "1" }, stdio: ["ignore", "pipe", "pipe"] },
-    );
+    // Mill only notices cancel_requested at its next heartbeat (default a
+    // third of a 15-minute TTL); far too slow for a test's patience. 150ms
+    // leaves comfortable margin against this scripted fixture's own total
+    // run time, so cancellation lands well before the worker would
+    // otherwise finish the run normally.
+    worker = spawn("mill", millRunArgs(freshNodeRef, ["--heartbeat", "150ms"]), {
+      env: { ...process.env, MILL_ACCEPTANCE: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    // Read, so a full pipe never blocks the worker, and kept, so a failure
+    // carries what the worker said.
+    workerLog = "";
+    worker.stdout?.on("data", (b: Buffer) => (workerLog += b.toString()));
+    worker.stderr?.on("data", (b: Buffer) => (workerLog += b.toString()));
 
     // Catching the run, opening the chooser, picking a step, and
     // confirming all happen inside one evaluate: the scripted fixture's
@@ -230,6 +324,7 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
         }),
       [freshNodeRef, 45000] as const,
     );
+    runId = new URL(page.url()).pathname.split("/runs/")[1]?.split("/")[0] || undefined;
 
     // mill rerun --help: "A run a worker is still holding is refused naming
     // the holder: cancel it first." Confirmed verbatim against the real
