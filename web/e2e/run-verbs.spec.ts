@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
 import { firstRunId as pollFirstRunId, stopByPid, waitForSocket } from "./services";
-import { waitForDone } from "./lib/run";
+import { waitForNotResumable } from "./lib/run";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-feature");
@@ -105,14 +105,17 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
   let workerLog = "";
 
   // Stops the worker whether the test passed or failed, then drives the
-  // cancelled run to done. Every worker the suite spawns shares one
-  // worker_ref (account@host), and mill's reclaim resumes any resumable
-  // run under that ref before a new `mill work` claims anything else, so a
-  // run left stopped here would strand the next spec's worker on it
-  // (steading-ai/console#40). Finishing it is what the `mill work` loop
-  // used to do by accident; this does it on purpose. A node that is
-  // already closed makes `mill run` exit nonzero, which is fine: the run
-  // is then already done and waitForDone returns at once.
+  // cancelled run out of every resumable status. Every worker the suite
+  // spawns shares one worker_ref (account@host), and mill's reclaim resumes
+  // any resumable run under that ref before a new `mill work` claims
+  // anything else, so a run left stopped here would strand the next spec's
+  // worker on it (steading-ai/console#40). The resume is a fresh `mill run`
+  // process, so the scripted harness replays the script from its first
+  // turn (its turn cursor lives in the process) and the run parks within a
+  // few seconds rather than reaching done. Parked is enough: mill never
+  // reclaims a parked run. `mill run` exits nonzero for a node it cannot
+  // claim or a run that parks, which is fine: waitForNotResumable is the
+  // check, and it names the status if the run is somehow still resumable.
   test.afterEach(async ({ request }, testInfo) => {
     test.setTimeout(120000);
     if (worker?.pid) await stopByPid(worker.pid);
@@ -127,9 +130,9 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
     try {
       execFileSync("mill", millRunArgs(nodeRef), { env: { ...process.env, MILL_ACCEPTANCE: "1" }, stdio: "ignore", timeout: 60000 });
     } catch {
-      // closed already, or the resume failed: waitForDone says which
+      // parked, closed already, or failed to resume: the check below decides
     }
-    await waitForDone(state.millSocket, runId, 30000);
+    await waitForNotResumable(state.millSocket, runId, 30000);
     nodeRef = undefined;
     runId = undefined;
   });

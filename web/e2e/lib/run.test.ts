@@ -8,7 +8,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { advanceTo, callMill, startRun, waitForDone } from "./run";
+import { advanceTo, callMill, startRun, waitForDone, waitForNotResumable } from "./run";
 
 let dir: string;
 let socketPath: string;
@@ -155,5 +155,29 @@ describe("waitForDone", () => {
       body: { summary: { run: { status: "RUN_STATUS_FAILED" } }, steps: [] },
     }));
     await expect(waitForDone(socketPath, "run-1", 5000)).rejects.toThrow(/RUN_STATUS_FAILED/);
+  });
+});
+
+describe("waitForNotResumable", () => {
+  it("waits through running and stopped, and returns the first status no worker would reclaim", async () => {
+    const statuses = ["RUN_STATUS_RUNNING", "RUN_STATUS_STOPPED", "RUN_STATUS_PARKED"];
+    let calls = 0;
+    await serve(() => {
+      const status = statuses[Math.min(calls++, statuses.length - 1)];
+      return { status: 200, body: { summary: { run: { status } }, steps: [] } };
+    });
+
+    await expect(waitForNotResumable(socketPath, "run-1", 5000)).resolves.toBe("RUN_STATUS_PARKED");
+    expect(calls).toBe(3);
+  });
+
+  it.each(["RUN_STATUS_DONE", "RUN_STATUS_FAILED"])("accepts %s as well as parked", async (status) => {
+    await serve(() => ({ status: 200, body: { summary: { run: { status } }, steps: [] } }));
+    await expect(waitForNotResumable(socketPath, "run-1", 5000)).resolves.toBe(status);
+  });
+
+  it("throws, naming the last status, when the run stays resumable past the timeout", async () => {
+    await serve(() => ({ status: 200, body: { summary: { run: { status: "RUN_STATUS_STOPPED" } }, steps: [] } }));
+    await expect(waitForNotResumable(socketPath, "run-1", 300)).rejects.toThrow(/still resumable after 300ms \(last: RUN_STATUS_STOPPED\)/);
   });
 });
