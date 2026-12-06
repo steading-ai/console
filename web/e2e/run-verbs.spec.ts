@@ -21,10 +21,7 @@ import type { State } from "./global-setup";
 import { firstRunId as pollFirstRunId, stopByPid, waitForSocket } from "./services";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-// The rerun-refusal test's own fixture: scripted-feature with implement's
-// round-1 hold lasting until cancel (its workflow.yaml header says why).
-const HELD_WORKFLOW = "scripted-feature-held";
-const HELD_FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", HELD_WORKFLOW);
+const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-feature");
 
 const state = JSON.parse(process.env.STEADING_E2E_STATE ?? "{}") as State;
 
@@ -52,13 +49,12 @@ function verb(page: Page, id: string) {
 
 test.describe("cancel, and the one reachable non-role refusal", () => {
   // Provoking the refusal needs the worker below to still hold the run's
-  // lease at the exact moment Rerun reaches mill. This test's own fixture,
-  // scripted-feature-held, holds implement's round-1 attempt open until
-  // the test cancels it (`after: 10m`, which cancel cuts short), so the
-  // click sequence below has a window that does not close on its own.
-  // scripted-feature's shared 8s hold was a race the browser lost about
-  // one CI run in four (steading-ai/console#40). Both clicks wait for that
-  // window: mill stops a
+  // lease at the exact moment Rerun reaches mill. The scripted fixture's
+  // implement step (round 1) holds its attempt open for a real window
+  // (scripted-feature/scripts/implement.yaml's `after: 8s`) precisely so
+  // this test's click sequence has a deterministic window to land Rerun
+  // and Cancel in, rather than racing a turn that would otherwise close in
+  // a couple hundred ms. Both clicks wait for that window: mill stops a
   // run on cancel only when its heartbeat interrupts a step's session; one
   // that interrupts the worker's own store writes between sessions (the
   // earlier steps are almost nothing else) releases the lease as a crash
@@ -117,9 +113,9 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
         "--label",
         label,
         "--workflow",
-        HELD_WORKFLOW,
+        "scripted-feature",
         "--workflow-dir",
-        HELD_FIXTURE_DIR,
+        FIXTURE_DIR,
         "--origin",
         join(state.servicesDir, "repo.git"),
         "--workspace",
@@ -160,9 +156,11 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
         new Promise<void>((resolveEval, rejectEval) => {
           let phase = "waiting for the run's link on /runs/";
           let done = false;
+          const runLinks = () =>
+            [...document.querySelectorAll<HTMLAnchorElement>("tbody a[href^='/runs/'], article a[href^='/runs/']")].map((a) => a.textContent);
           const timer = setTimeout(() => {
             done = true;
-            rejectEval(new Error(`gave up after ${deadlineMs}ms ${phase}`));
+            rejectEval(new Error(`gave up after ${deadlineMs}ms ${phase} (run links on the page: ${JSON.stringify(runLinks())})`));
           }, deadlineMs);
           const next = (fn: () => void) => {
             if (!done) requestAnimationFrame(fn);
