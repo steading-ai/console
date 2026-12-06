@@ -272,11 +272,27 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // still there, the user hasn't moved it, whatever input they might have
   // used (drag, wheel, the zoom buttons, the minimap).
   const lastFit = useRef<Viewport | undefined>(undefined);
+  // A fit asked for and not yet run: the camera can't have been moved by
+  // the user in between, so it still counts as untouched.
+  const fitting = useRef(false);
   const autoFit = useCallback(() => {
+    fitting.current = true;
     void fitClear().then(() => {
       lastFit.current = getViewport();
+      fitting.current = false;
     });
   }, [fitClear, getViewport]);
+  // Set when a layout lands that should be fitted. The fit itself waits for
+  // the render that hands React Flow the layout's nodes: React Flow runs a
+  // queued fit as soon as the nodes in its store are measured, so asking
+  // before the new nodes reach it fits the old ones (seen on CI, where the
+  // race went the other way from a fast laptop).
+  const fitPending = useRef(false);
+  useEffect(() => {
+    if (!laid || !fitPending.current) return;
+    fitPending.current = false;
+    autoFit();
+  }, [laid, autoFit]);
   // The layout on screen and the focus, as of the moment a new one lands.
   const laidRef = useRef(laid);
   laidRef.current = laid;
@@ -290,13 +306,17 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       if (canceled) return;
       const prev = laidRef.current;
       const next: Laid = { layout: l, view: forView, inBox };
-      setLaid(next);
-      // A new view, or a camera still where the last fit left it: fit.
+      // A new view, or a camera still where the last fit left it (or a fit
+      // still on its way there): fit, once this layout's nodes are rendered.
+      // The flag is set before the state, so the render it triggers sees it.
       const viewport = getViewport();
-      if (!prev || prev.view !== forView || (lastFit.current && sameViewport(viewport, lastFit.current))) {
-        autoFit();
+      const untouched = fitting.current || fitPending.current || (lastFit.current && sameViewport(viewport, lastFit.current));
+      if (!prev || prev.view !== forView || untouched) {
+        fitPending.current = true;
+        setLaid(next);
         return;
       }
+      setLaid(next);
       // The user has moved the camera: keep one card where it is on screen.
       const before = absolutePositions(prev.layout.positions, prev.inBox);
       const after = absolutePositions(l.positions, inBox);
