@@ -642,3 +642,163 @@ test("the popover says who may complete the hovered node, and still opens on a g
   await expect(assignee(popover)).toHaveAttribute("data-assignee-kind", "agent");
   await expect(assignee(popover).locator("svg")).toHaveClass(/lucide-bot/);
 });
+
+// console#63: a refresh that changes the drawn shape must not throw away
+// the user's place. If they haven't moved the camera since the last
+// automatic fit, the canvas fits again; if they have, the card nearest the
+// middle of the view stays where it is on screen. Changing the view refits.
+// Each scenario files its own small project, so the change it makes
+// mid-test disturbs no other scenario's fixture.
+async function cameraProject(tag: string, titles: string[], links: [number, number][]): Promise<{ project: string; n: Filed[] }> {
+  const project = `${slug}-cam-${tag}`;
+  skift(["project", "create", project, "--slug", project]);
+  const n = titles.map((t) => create(t, undefined, project));
+  for (const [a, b] of links) skift(["link", n[a].reference, n[b].reference, "-p", project]);
+  return { project, n };
+}
+
+function unlink(project: string, from: Filed, to: Filed): void {
+  execFileSync("skift", ["patch", "apply", "-", "--socket", state.skiftSocket, "-o", "json"], {
+    input: JSON.stringify({ project, ops: [{ remove_edge: { from: from.reference, to: to.reference } }] }),
+  });
+}
+
+// Pan by dragging empty canvas, then zoom with the wheel.
+async function panAndZoom(page: Page): Promise<void> {
+  const viewport = page.locator(".react-flow__viewport");
+  const before = await viewport.getAttribute("style");
+  const pane = await page.locator(".react-flow__pane").boundingBox();
+  if (!pane) throw new Error("no canvas pane");
+  const x = pane.x + pane.width / 2;
+  const y = pane.y + pane.height - 40;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 140, y - 70, { steps: 8 });
+  await page.mouse.up();
+  await page.mouse.wheel(0, -300);
+  await expect.poll(() => viewport.getAttribute("style")).not.toBe(before);
+  await page.waitForTimeout(400);
+}
+
+// Drag empty canvas so `target`'s card sits in the middle of the canvas,
+// then zoom in around that point: the user settling on one card.
+async function bringToMiddle(page: Page, target: Filed): Promise<void> {
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  const box = (await card(page, target).boundingBox())!;
+  const cx = pane.x + pane.width / 2;
+  const cy = pane.y + pane.height / 2;
+  // Bottom center: below the graph (the fit leaves a margin there) and
+  // clear of the zoom controls (bottom left) and minimap (bottom right).
+  const from = { x: cx, y: pane.y + pane.height - 12 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + cx - (box.x + box.width / 2), from.y + cy - (box.y + box.height / 2), { steps: 10 });
+  await page.mouse.up();
+  await page.mouse.move(cx, cy);
+  await page.mouse.wheel(0, -200);
+  await page.waitForTimeout(400);
+}
+
+// Where a card is on the canvas (its own transform), as opposed to on
+// screen: what the layout decided, before the camera.
+const canvasPosition = (page: Page, n: Filed) => card(page, n).evaluate((el) => (el as HTMLElement).style.transform);
+
+// The card nearest the middle of the canvas, and where it is on screen.
+async function middleCard(page: Page): Promise<{ id: string; x: number; y: number }> {
+  return page.evaluate(() => {
+    const pane = document.querySelector(".react-flow__pane")!.getBoundingClientRect();
+    const cx = pane.left + pane.width / 2;
+    const cy = pane.top + pane.height / 2;
+    let best = { id: "", x: 0, y: 0, d: Infinity };
+    for (const el of document.querySelectorAll<HTMLElement>(".react-flow__node-card")) {
+      const r = el.getBoundingClientRect();
+      const d = Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy);
+      if (d < best.d) best = { id: el.dataset.id!, x: r.left, y: r.top, d };
+    }
+    return { id: best.id, x: best.x, y: best.y };
+  });
+}
+
+// Ask TanStack Query to refetch now rather than wait out the poll: its
+// focus manager listens for visibilitychange on window and refetches
+// stale queries.
+const refetch = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+
+async function openCamera(page: Page, project: string, first: Filed): Promise<void> {
+  await page.goto(`${state.baseURL}/projects/${project}`);
+  await expect(card(page, first)).toBeVisible();
+  await page.waitForTimeout(500);
+}
+
+test("after the user moves the camera, a refresh that adds a node keeps the middle card in place", async ({ page }) => {
+  const { project, n } = await cameraProject("add", ["cam a", "cam b", "cam c"], [[0, 1], [1, 2]]);
+  await openCamera(page, project, n[0]);
+  await panAndZoom(page);
+  const anchor = await middleCard(page);
+  const laidBefore = await page.locator(`[data-id="${anchor.id}"]`).evaluate((el) => (el as HTMLElement).style.transform);
+
+  const added = create("cam added, arriving on a refresh", undefined, project);
+  skift(["link", added.reference, n[0].reference, "-p", project]);
+  await refetch(page);
+  await expect(card(page, added)).toBeAttached({ timeout: 20000 });
+  await page.waitForTimeout(800);
+  // A node ahead of the chain shifts every card in it a column right.
+  expect(
+    await page.locator(`[data-id="${anchor.id}"]`).evaluate((el) => (el as HTMLElement).style.transform),
+    "the new node did not move the middle card on the canvas",
+  ).not.toBe(laidBefore);
+  const box = await page.locator(`[data-id="${anchor.id}"]`).boundingBox();
+  expect(Math.abs(box!.x - anchor.x), "the middle card moved sideways").toBeLessThan(1);
+  expect(Math.abs(box!.y - anchor.y), "the middle card moved up or down").toBeLessThan(1);
+});
+
+test("after the user moves the camera, removing an edge keeps the middle card in place", async ({ page }) => {
+  // A chain of four and a separate pair. Cutting the chain's middle edge
+  // splits one connected component into two, which repacks every
+  // component on the canvas: the case that moved everything.
+  // The user settles on "cut 4", at the end of the chain; cutting the
+  // chain moves it a row down and two columns left.
+  const { project, n } = await cameraProject("cut", ["cut 1", "cut 2", "cut 3", "cut 4", "pair 1", "pair 2"], [[0, 1], [1, 2], [2, 3], [4, 5]]);
+  await openCamera(page, project, n[0]);
+  await bringToMiddle(page, n[3]);
+  const anchor = await middleCard(page);
+  expect(anchor.id, "cut 4 is not the card nearest the middle").toBe(n[3].id);
+  const laidBefore = await canvasPosition(page, n[3]);
+
+  unlink(project, n[1], n[2]);
+  await refetch(page);
+  await expect(edge(page, n[1], n[2])).toHaveCount(0, { timeout: 20000 });
+  await page.waitForTimeout(800);
+  // The layout did move it, so keeping it in place on screen is the fix's
+  // doing and not the fixture's.
+  expect(await canvasPosition(page, n[3]), "the cut did not move cut 4 on the canvas").not.toBe(laidBefore);
+  const box = await page.locator(`[data-id="${anchor.id}"]`).boundingBox();
+  expect(Math.abs(box!.x - anchor.x), "the middle card moved sideways").toBeLessThan(1);
+  expect(Math.abs(box!.y - anchor.y), "the middle card moved up or down").toBeLessThan(1);
+});
+
+test("an untouched camera fits again after a refresh changes the graph", async ({ page }) => {
+  const { project, n } = await cameraProject("untouched", ["still a", "still b"], [[0, 1]]);
+  await openCamera(page, project, n[0]);
+  const added = [1, 2, 3, 4].map((i) => create(`still added ${i}`, undefined, project));
+  for (const a of added) skift(["link", n[1].reference, a.reference, "-p", project]);
+  await refetch(page);
+  await expect(card(page, added[3])).toBeAttached({ timeout: 20000 });
+  await page.waitForTimeout(800);
+  // Refit: every card, old and new, inside the canvas.
+  const pane = page.locator(".react-flow__pane");
+  for (const c of [...n, ...added]) expect(await within(card(page, c), pane), `${c.reference} is outside the canvas`).toBe(true);
+});
+
+test("changing the view refits the canvas", async ({ page }) => {
+  const { project, n } = await cameraProject("view", ["view x", "view y"], [[0, 1]]);
+  await openCamera(page, project, n[0]);
+  await panAndZoom(page);
+  const left = await page.locator(".react-flow__viewport").getAttribute("style");
+
+  await page.getByLabel("group by epic").uncheck();
+  await expect(page).toHaveURL(/flat=/);
+  await expect.poll(() => page.locator(".react-flow__viewport").getAttribute("style")).not.toBe(left);
+  const pane = page.locator(".react-flow__pane");
+  for (const c of n) expect(await within(card(page, c), pane)).toBe(true);
+});

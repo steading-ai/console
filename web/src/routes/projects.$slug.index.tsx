@@ -97,6 +97,9 @@ function ProjectPage() {
   const chainKeys = useMemo(() => chainEdges(chain), [chain]);
   // The legend is drawn over the canvas; the canvas fits clear of it.
   const legendRef = useRef<HTMLDivElement>(null);
+  // What the user chose to draw. The canvas refits when it changes, and
+  // only then: a refresh that adds a node keeps the user's pan and zoom.
+  const view = [slug, search.focus, search.up, search.down, search.closed, search.isolated, search.flat].join("|");
 
   const set = (patch: Partial<Search>) => void navigate({ search: (s) => ({ ...s, ...patch }) });
   const focusOn = (id: string | undefined) => {
@@ -155,6 +158,7 @@ function ProjectPage() {
               chain={chainKeys}
               onSelect={(id) => focusOn(id === focus ? undefined : id)}
               overlays={[legendRef]}
+              view={view}
             />
           )}
           <Legend ref={legendRef} />

@@ -37,3 +37,89 @@ export function fitPadding(canvas: Rect, overlays: Rect[]): FitPadding {
   const px = (n: number): Px => `${Math.ceil(n)}px`;
   return { top: px(top), right: px(FIT_MARGIN), bottom: px(bottom), left: px(FIT_MARGIN) };
 }
+
+// Keeping the user's place across a relayout (console#63). A refresh that
+// changes the graph's shape (a node added, an edge removed) can move every
+// card: ELK lays the whole graph out again, and splitting one connected
+// component repacks them all. If the camera is where the last automatic
+// fit left it, the canvas simply fits again. If the user has moved it, one
+// card is kept where it is on screen: the focused node, or else the card
+// nearest the middle of the view. The rest may move; that one does not.
+
+export interface Viewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface Point2 {
+  x: number;
+  y: number;
+}
+
+// A placed node: position relative to its box (or the canvas) and size.
+export interface PlacedNode {
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+}
+
+// Whether two viewports are the same camera, to within half a pixel and a
+// hair of zoom: how "the user hasn't touched it since the last fit" is told.
+export function sameViewport(a: Viewport, b: Viewport): boolean {
+  return Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.zoom - b.zoom) < 1e-3;
+}
+
+// Each node's position on the canvas, adding up the boxes it sits in.
+export function absolutePositions(positions: Record<string, PlacedNode>, inBox?: Map<string, string>): Map<string, Point2> {
+  const out = new Map<string, Point2>();
+  const at = (id: string, seen: Set<string>): Point2 | undefined => {
+    const known = out.get(id);
+    if (known) return known;
+    const p = positions[id];
+    if (!p || seen.has(id)) return undefined;
+    seen.add(id);
+    const parent = inBox?.get(id);
+    const base = parent ? at(parent, seen) : undefined;
+    const abs = { x: p.x + (base?.x ?? 0), y: p.y + (base?.y ?? 0) };
+    out.set(id, abs);
+    return abs;
+  };
+  for (const id of Object.keys(positions)) at(id, new Set());
+  return out;
+}
+
+// The node to keep in place: the focus when it is drawn before and after,
+// else the candidate drawn before and after whose old center is nearest
+// `center` (canvas coordinates). `size` gives a node's width and height.
+export function chooseAnchor(
+  before: Map<string, Point2>,
+  after: Map<string, Point2>,
+  candidates: Iterable<string>,
+  center: Point2,
+  size: (id: string) => { width: number; height: number },
+  focus?: string,
+): string | undefined {
+  if (focus && before.has(focus) && after.has(focus)) return focus;
+  let best: string | undefined;
+  let bestDistance = Infinity;
+  for (const id of candidates) {
+    const p = before.get(id);
+    if (!p || !after.has(id)) continue;
+    const { width, height } = size(id);
+    const d = Math.hypot(p.x + width / 2 - center.x, p.y + height / 2 - center.y);
+    if (d < bestDistance) [best, bestDistance] = [id, d];
+  }
+  return best;
+}
+
+// The viewport that keeps `anchor` at the same place on screen after it
+// moves from `before` to `after` on the canvas. Zoom is unchanged.
+export function anchoredViewport(viewport: Viewport, before: Point2, after: Point2): Viewport {
+  return {
+    x: viewport.x - (after.x - before.x) * viewport.zoom,
+    y: viewport.y - (after.y - before.y) * viewport.zoom,
+    zoom: viewport.zoom,
+  };
+}

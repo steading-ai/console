@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -26,7 +26,7 @@ import { StateIcon, stateStyle } from "./state";
 import { NodeSummary } from "./NodeSummary";
 import { AssigneeIcon, PriorityTag } from "./attributes";
 import { HoverCard } from "@/components/ui/HoverCard";
-import { fitPadding } from "./fit";
+import { absolutePositions, anchoredViewport, chooseAnchor, fitPadding, sameViewport, type Viewport } from "./fit";
 
 // The width of the colored bar down a card's left edge, which is what tells
 // states apart once the graph is zoomed out too far to read the cards.
@@ -173,26 +173,44 @@ function RoutedEdge({ data, sourceX, sourceY, targetX, targetY, sourcePosition, 
 
 const edgeTypes = { routed: RoutedEdge };
 
-// Fits the layout once its cards are measured, with padding that keeps
-// whatever is drawn over the canvas clear: its own panels (the minimap and
-// the zoom controls) and the caller's overlays (the legend). Rendered
-// inside ReactFlow, which is keyed on the layout, so it fits each layout
-// once, measuring the overlays as they are when that layout lands.
-function FitClear({ canvas, overlays }: { canvas: RefObject<HTMLDivElement | null>; overlays?: RefObject<HTMLElement | null>[] }) {
+export interface FitOptions {
+  // Fit these nodes rather than the whole drawn graph.
+  nodes?: { id: string }[];
+  // Animate the move, in milliseconds.
+  duration?: number;
+}
+
+// A fit with padding that keeps whatever is drawn over the canvas clear:
+// its own panels (the minimap and the zoom controls) and the caller's
+// overlays (the legend), measured as they are at the moment of the fit.
+// The canvas uses it when the view changes; a filter camera can use it to
+// fit a set of hits (console#65). React Flow queues a fit until the nodes
+// it covers are measured, so calling it as a new layout lands is safe; the
+// promise settles once the fit has run.
+export function useFitClear(canvas: RefObject<HTMLDivElement | null>, overlays?: RefObject<HTMLElement | null>[]) {
   const { fitView } = useReactFlow();
-  useEffect(() => {
-    const domNode = canvas.current;
-    if (!domNode) return;
-    const rects = [
-      ...domNode.querySelectorAll(".react-flow__panel"),
-      ...(overlays ?? []).flatMap((r) => (r.current ? [r.current] : [])),
-    ].map((e) => e.getBoundingClientRect());
-    // fitView waits for the cards to be measured before it fits.
-    void fitView({ padding: fitPadding(domNode.getBoundingClientRect(), rects), maxZoom: 1 });
-    // Once per layout: refitting on a later render would undo the user's pan.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  return null;
+  // The caller passes a fresh array each render; read it at fit time.
+  const overlaysRef = useRef(overlays);
+  overlaysRef.current = overlays;
+  return useCallback(
+    (options: FitOptions = {}) => {
+      const domNode = canvas.current;
+      if (!domNode) return Promise.resolve(false);
+      const rects = [
+        ...domNode.querySelectorAll(".react-flow__panel"),
+        ...(overlaysRef.current ?? []).flatMap((r) => (r.current ? [r.current] : [])),
+      ].map((e) => e.getBoundingClientRect());
+      return fitView({ padding: fitPadding(domNode.getBoundingClientRect(), rects), maxZoom: 1, ...options });
+    },
+    [fitView, canvas],
+  );
+}
+
+// A layout, the view it was computed for, and the boxes its nodes sit in.
+interface Laid {
+  layout: Layout;
+  view: string;
+  inBox?: Map<string, string>;
 }
 
 export interface GraphCanvasProps {
@@ -206,14 +224,21 @@ export interface GraphCanvasProps {
   // Elements drawn over the canvas, such as the legend, that a fit keeps
   // clear of the graph.
   overlays?: RefObject<HTMLElement | null>[];
+  // What the user chose to draw (project, focus, depths, toggles), as one
+  // string. A change refits the canvas once its new layout lands. A new
+  // layout for the same view (a refresh that added a node or removed an
+  // edge) refits only if the camera is where the last fit left it;
+  // otherwise it keeps one card in place on screen (see fit.ts).
+  view?: string;
 }
 
-function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays }: GraphCanvasProps) {
-  const [layout, setLayout] = useState<Layout | undefined>();
+function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "" }: GraphCanvasProps) {
+  // The latest layout and the view it was computed for. ReactFlow stays
+  // mounted across layouts, so its viewport, wherever the user (or a filter
+  // camera) left it, survives a relayout.
+  const [laid, setLaid] = useState<Laid | undefined>();
+  const layout = laid?.layout;
   const positions = layout?.positions;
-  // Bumped on every new layout. ReactFlow is keyed on it, so each layout
-  // mounts fresh and FitClear fits it once the cards are measured.
-  const [layoutVersion, setLayoutVersion] = useState(0);
   // Bumped when the canvas starts to pan or zoom; cards close their
   // popovers on it, so none is left floating where its card used to be.
   const [moved, setMoved] = useState(0);
@@ -241,19 +266,72 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays }: Grap
       [...(inBox ?? [])].map(([c, p]) => `${c}<${p}`).sort().join(","),
     [drawn, visibleEdges, inBox],
   );
+  const { getViewport, setViewport } = useReactFlow();
+  const fitClear = useFitClear(canvasRef, overlays);
+  // Where the last automatic fit left the camera: while the viewport is
+  // still there, the user hasn't moved it, whatever input they might have
+  // used (drag, wheel, the zoom buttons, the minimap).
+  const lastFit = useRef<Viewport | undefined>(undefined);
+  // A fit asked for and not yet run: the camera can't have been moved by
+  // the user in between, so it still counts as untouched.
+  const fitting = useRef(false);
+  const autoFit = useCallback(() => {
+    fitting.current = true;
+    void fitClear().then(() => {
+      lastFit.current = getViewport();
+      fitting.current = false;
+    });
+  }, [fitClear, getViewport]);
+  // Set when a layout lands that should be fitted. The fit itself waits for
+  // the render that hands React Flow the layout's nodes: React Flow runs a
+  // queued fit as soon as the nodes in its store are measured, so asking
+  // before the new nodes reach it fits the old ones (seen on CI, where the
+  // race went the other way from a fast laptop).
+  const fitPending = useRef(false);
+  useEffect(() => {
+    if (!laid || !fitPending.current) return;
+    fitPending.current = false;
+    autoFit();
+  }, [laid, autoFit]);
+  // The layout on screen and the focus, as of the moment a new one lands.
+  const laidRef = useRef(laid);
+  laidRef.current = laid;
+  const focusRef = useRef(focus);
+  focusRef.current = focus;
+
   useEffect(() => {
     let canceled = false;
+    const forView = view;
     void layoutGraph([...drawn], visibleEdges, inBox, boxes).then((l) => {
-      if (!canceled) {
-        setLayout(l);
-        setLayoutVersion((v) => v + 1);
+      if (canceled) return;
+      const prev = laidRef.current;
+      const next: Laid = { layout: l, view: forView, inBox };
+      // A new view, or a camera still where the last fit left it (or a fit
+      // still on its way there): fit, once this layout's nodes are rendered.
+      // The flag is set before the state, so the render it triggers sees it.
+      const viewport = getViewport();
+      const untouched = fitting.current || fitPending.current || (lastFit.current && sameViewport(viewport, lastFit.current));
+      if (!prev || prev.view !== forView || untouched) {
+        fitPending.current = true;
+        setLaid(next);
+        return;
       }
+      setLaid(next);
+      // The user has moved the camera: keep one card where it is on screen.
+      const before = absolutePositions(prev.layout.positions, prev.inBox);
+      const after = absolutePositions(l.positions, inBox);
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const center = { x: (rect.width / 2 - viewport.x) / viewport.zoom, y: (rect.height / 2 - viewport.y) / viewport.zoom };
+      const cards = [...after.keys()].filter((id) => !boxes?.has(id) && !prev.layout.positions[id]?.width);
+      const anchor = chooseAnchor(before, after, cards, center, () => ({ width: CARD_WIDTH, height: CARD_HEIGHT }), focusRef.current);
+      if (anchor) void setViewport(anchoredViewport(viewport, before.get(anchor)!, after.get(anchor)!));
     });
     return () => {
       canceled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shapeKey]);
+  }, [shapeKey, view]);
 
   const flowNodes = useMemo<FlowNode[]>(() => {
     if (!positions) return [];
@@ -336,7 +414,6 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays }: Grap
 
   return (
     <ReactFlow
-      key={layoutVersion}
       ref={canvasRef}
       nodes={flowNodes}
       edges={flowEdges}
@@ -352,7 +429,6 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays }: Grap
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
     >
-      {positions && <FitClear canvas={canvasRef} overlays={overlays} />}
       <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--color-border)" />
       <Controls showInteractive={false} position="bottom-left" />
       <MiniMap
