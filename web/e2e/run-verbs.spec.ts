@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
 import { firstRunId as pollFirstRunId, stopByPid, waitForSocket } from "./services";
+import { waitForDone } from "./lib/run";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-feature");
@@ -36,6 +37,36 @@ async function firstRunId(request: APIRequestContext, timeoutMs = 10000): Promis
 
 async function inspect(request: APIRequestContext, runId: string) {
   return (await request.post(`${state.baseURL}/mill/mill.v1.StoreService/Inspect`, { data: { id: runId } })).json();
+}
+
+// millRunArgs drives one node with scripted-feature, the same way
+// global-setup.ts's own one-shot `mill run` does: claim it, walk the
+// workflow, and exit, never claiming anything else.
+function millRunArgs(node: string, extra: string[] = []): string[] {
+  return [
+    "run",
+    node,
+    "--workflow",
+    "scripted-feature",
+    "--workflow-dir",
+    FIXTURE_DIR,
+    "--socket",
+    state.millSocket,
+    "--skift-socket",
+    state.skiftSocket,
+    "--project",
+    state.project,
+    "--origin",
+    join(state.servicesDir, "repo.git"),
+    "--workspace",
+    "local",
+    "--workspace-dir",
+    join(state.servicesDir, "workspaces"),
+    "--log-dir",
+    join(state.servicesDir, "logs"),
+    "--no-ask",
+    ...extra,
+  ];
 }
 
 // RunHeader.tsx mounts <Verbs/> twice — once for desktop, once for the
@@ -59,20 +90,54 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
   // that interrupts the worker's own store writes between sessions (the
   // earlier steps are almost nothing else) releases the lease as a crash
   // and leaves the run `running`, so the next claim resumes it.
+  //
+  // The worker is a one-shot `mill run <node>`, not `mill work`. A cancel
+  // releases the node back to skift's ready set and leaves the run
+  // resumable, so a `mill work` loop claims the same node again at once and
+  // resumes the run (SetRunLease puts it back to `running` and clears
+  // cancel_requested). If that lands before the page's watch refetch, the
+  // page never sees the run leave RUNNING and Cancel stays enabled
+  // (steading-ai/console#46). `mill run` drives the one node it is given
+  // and exits once the cancel releases it, so the run stays `stopped`.
   let worker: ChildProcess | undefined;
+  let nodeRef: string | undefined;
+  let runId: string | undefined;
+  let workerLog = "";
 
-  // Stops the worker whether the test passed or failed, so a failure never
-  // leaves it running against the next test's own fresh services.
-  test.afterEach(async () => {
+  // Stops the worker whether the test passed or failed, then drives the
+  // cancelled run to done. Every worker the suite spawns shares one
+  // worker_ref (account@host), and mill's reclaim resumes any resumable
+  // run under that ref before a new `mill work` claims anything else, so a
+  // run left stopped here would strand the next spec's worker on it
+  // (steading-ai/console#40). Finishing it is what the `mill work` loop
+  // used to do by accident; this does it on purpose. A node that is
+  // already closed makes `mill run` exit nonzero, which is fine: the run
+  // is then already done and waitForDone returns at once.
+  test.afterEach(async ({ request }, testInfo) => {
+    test.setTimeout(120000);
     if (worker?.pid) await stopByPid(worker.pid);
     worker = undefined;
+    if (testInfo.status !== testInfo.expectedStatus && workerLog) {
+      await testInfo.attach("mill run output", { body: workerLog, contentType: "text/plain" });
+      console.log(`mill run output for the failed test:\n${workerLog}`);
+    }
+    if (!nodeRef) return;
+    runId ??= await pollFirstRunId(request, state.baseURL, state.project, nodeRef, 2000).catch(() => undefined);
+    if (!runId) return;
+    try {
+      execFileSync("mill", millRunArgs(nodeRef), { env: { ...process.env, MILL_ACCEPTANCE: "1" }, stdio: "ignore", timeout: 60000 });
+    } catch {
+      // closed already, or the resume failed: waitForDone says which
+    }
+    await waitForDone(state.millSocket, runId, 30000);
+    nodeRef = undefined;
+    runId = undefined;
   });
 
-  test("rerun refuses a run its own worker still holds; cancel then stops it", async ({ page }, testInfo) => {
+  test("rerun refuses a run its own worker still holds; cancel then stops it", async ({ page }) => {
     // A fresh node of its own, not global-setup.ts's own unclaimed
     // secondNodeRef: that node is a one-shot resource another spec already
-    // claims. --label scopes this test's worker to only this node.
-    const label = `run-verbs-cancel-${testInfo.workerIndex}-${Date.now()}`;
+    // claims.
     const created = JSON.parse(
       execFileSync("skift", [
         "create",
@@ -83,11 +148,10 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
         state.skiftSocket,
         "-p",
         state.project,
-        "-l",
-        label,
       ]).toString(),
     ) as { nodes: { reference: string }[] };
     const freshNodeRef = created.nodes[0].reference;
+    nodeRef = freshNodeRef;
 
     // Land on the runs index before the worker exists, exactly as
     // run-page.spec.ts's own worker-catching test does: the scripted
@@ -98,44 +162,20 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
     // client-side route change, not a load.
     await page.goto(`${state.baseURL}/runs/`);
 
-    worker = spawn(
-      "mill",
-      [
-        "work",
-        "--config",
-        "/dev/null",
-        "--socket",
-        state.millSocket,
-        "--skift-socket",
-        state.skiftSocket,
-        "--project",
-        state.project,
-        "--label",
-        label,
-        "--workflow",
-        "scripted-feature",
-        "--workflow-dir",
-        FIXTURE_DIR,
-        "--origin",
-        join(state.servicesDir, "repo.git"),
-        "--workspace",
-        "local",
-        "--workspace-dir",
-        join(state.servicesDir, "workspaces"),
-        "--log-dir",
-        join(state.servicesDir, "logs"),
-        "--concurrency",
-        "1",
-        // Mill only notices cancel_requested at its next heartbeat (default
-        // a third of a 15-minute TTL); far too slow for a test's patience.
-        // 150ms leaves comfortable margin against this scripted fixture's
-        // own total run time, so cancellation lands well before the worker
-        // would otherwise finish the run normally.
-        "--heartbeat",
-        "150ms",
-      ],
-      { env: { ...process.env, MILL_ACCEPTANCE: "1" }, stdio: ["ignore", "pipe", "pipe"] },
-    );
+    // Mill only notices cancel_requested at its next heartbeat (default a
+    // third of a 15-minute TTL); far too slow for a test's patience. 150ms
+    // leaves comfortable margin against this scripted fixture's own total
+    // run time, so cancellation lands well before the worker would
+    // otherwise finish the run normally.
+    worker = spawn("mill", millRunArgs(freshNodeRef, ["--heartbeat", "150ms"]), {
+      env: { ...process.env, MILL_ACCEPTANCE: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    // Read, so a full pipe never blocks the worker, and kept, so a failure
+    // carries what the worker said.
+    workerLog = "";
+    worker.stdout?.on("data", (b: Buffer) => (workerLog += b.toString()));
+    worker.stderr?.on("data", (b: Buffer) => (workerLog += b.toString()));
 
     // Catching the run, opening the chooser, picking a step, and
     // confirming all happen inside one evaluate: the scripted fixture's
@@ -230,6 +270,7 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
         }),
       [freshNodeRef, 45000] as const,
     );
+    runId = new URL(page.url()).pathname.split("/runs/")[1]?.split("/")[0] || undefined;
 
     // mill rerun --help: "A run a worker is still holding is refused naming
     // the holder: cancel it first." Confirmed verbatim against the real
