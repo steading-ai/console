@@ -20,7 +20,7 @@ import { promisify } from "node:util";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
 import { firstRunId as pollFirstRunId, stopByPid, stopProcess, waitForSocket } from "./services";
-import { ANY_RUN_STATUS, RESUMABLE_RUN_STATUSES, callMill, startRun, waitForNotResumable } from "./lib/run";
+import { ANY_RUN_STATUS, NoRunError, RESUMABLE_RUN_STATUSES, callMill, startRun, waitForNotResumable, type InspectResponse } from "./lib/run";
 
 const execFileAsync = promisify(execFile);
 
@@ -130,10 +130,13 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
   // resumable. Any other failure to look the run up fails the hook rather
   // than being mistaken for that.
   //
-  // The hook runs in Playwright's own after-hooks slot, given 90s here.
-  // Every step is asynchronous and bounded, so that timeout can still
-  // interrupt it. Both mill runs' output is attached whenever the body or
-  // this hook fails.
+  // The hook sets Playwright's after-hooks slot to 90s, a budget it shares
+  // with the test's fixture teardown (closing the page among them). Every
+  // step is asynchronous, so that timeout can still interrupt it. Stopping
+  // the worker and the cleanup `mill run` have time limits of their own;
+  // the calls to mill serve have none, and only the slot bounds them.
+  // Both mill runs' output is attached whenever the body or this hook
+  // fails.
   test.afterEach(async ({}, testInfo) => {
     testInfo.setTimeout(90000);
     await stopProcess(worker);
@@ -147,11 +150,11 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
           runId = await startRun(state.millSocket, state.project, nodeRef, 2000, ANY_RUN_STATUS);
         } catch (err) {
           // startRun's own timeout: the node never got a run.
-          if (err instanceof Error && err.message.startsWith(`startRun: no run for ${nodeRef}`)) return;
+          if (err instanceof NoRunError) return;
           throw err;
         }
       }
-      const current = await callMill<{ summary: { run: { status: string } } }>(state.millSocket, "Inspect", { id: runId });
+      const current = await callMill<InspectResponse>(state.millSocket, "Inspect", { id: runId });
       if (RESUMABLE_RUN_STATUSES.includes(current.summary.run.status)) {
         try {
           const { stdout, stderr } = await execFileAsync("mill", millRunArgs(nodeRef), {

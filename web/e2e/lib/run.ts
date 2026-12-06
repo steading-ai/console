@@ -77,6 +77,13 @@ interface ListRunsResponse {
 // while a step is still executing must pass the live statuses (e.g.
 // ["RUN_STATUS_RUNNING"]) explicitly: there is no way to observe a run
 // mid-attempt through the terminal-only default.
+// NoRunError is what startRun throws when its timeout elapses with no run
+// for the node: the one failure a caller can read as "this node never got
+// a run", as distinct from mill being unreachable or answering an error.
+export class NoRunError extends Error {
+  override name = "NoRunError";
+}
+
 export async function startRun(
   millSocket: string,
   project: string,
@@ -97,7 +104,7 @@ export async function startRun(
     const runs = res.runs ?? [];
     if (runs.length > 0) return runs[0].run.id;
     if (Date.now() - start > timeoutMs) {
-      throw new Error(`startRun: no run for ${nodeRef} in ${project} within ${timeoutMs}ms`);
+      throw new NoRunError(`startRun: no run for ${nodeRef} in ${project} within ${timeoutMs}ms`);
     }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -113,7 +120,7 @@ interface StepRunDetail {
   stepRun: StepRun;
 }
 
-interface InspectResponse {
+export interface InspectResponse {
   summary: { run: { status: string } };
   steps: StepRunDetail[];
 }

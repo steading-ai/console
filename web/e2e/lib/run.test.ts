@@ -8,7 +8,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { advanceTo, callMill, startRun, waitForDone, waitForNotResumable } from "./run";
+import { NoRunError, advanceTo, callMill, startRun, waitForDone, waitForNotResumable } from "./run";
 
 let dir: string;
 let socketPath: string;
@@ -81,7 +81,16 @@ describe("startRun", () => {
 
   it("throws once the timeout elapses with no run", async () => {
     await serve(() => ({ status: 200, body: { runs: [] } }));
-    await expect(startRun(socketPath, "steading-e2e", "steading-e2e#1", 300)).rejects.toThrow(/within 300ms/);
+    const err = await startRun(socketPath, "steading-e2e", "steading-e2e#1", 300).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NoRunError);
+    expect((err as Error).message).toMatch(/within 300ms/);
+  });
+
+  it("lets a failing mill call through as itself, not as NoRunError", async () => {
+    await serve(() => ({ status: 500, body: { code: "internal", message: "boom" } }));
+    const err = await startRun(socketPath, "steading-e2e", "steading-e2e#1", 300).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(NoRunError);
   });
 
   it("treats an omitted runs field as none yet, not a crash", async () => {
