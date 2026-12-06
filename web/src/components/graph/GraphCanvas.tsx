@@ -19,12 +19,12 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { Node } from "@/gen/skift/v1/skift_pb";
-import { nodeState, openBlockers, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
+import { isGate, nodeState, openBlockers, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layout, type Point } from "./layout";
 import { StateIcon, stateStyle } from "./state";
 import { NodeSummary } from "./NodeSummary";
-import { PriorityTag } from "./attributes";
+import { AssigneeIcon, PriorityTag } from "./attributes";
 import { HoverCard } from "@/components/ui/HoverCard";
 import { fitPadding } from "./fit";
 
@@ -89,7 +89,10 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
           <span className="mono text-accent">{node.reference}</span>
           <span className={cn("mono", style.label)}>{state}</span>
           {waiting > 0 && <span className="mono text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
-          <PriorityTag priority={node.priority} className="ml-auto" />
+          {/* Only gates are marked on the canvas: agent work is the default,
+              and an icon on nearly every card would say nothing. */}
+          {isGate(node) && <AssigneeIcon node={node} className="ml-auto" />}
+          <PriorityTag priority={node.priority} className={isGate(node) ? undefined : "ml-auto"} />
         </div>
         <div
           data-testid="card-title"
@@ -141,6 +144,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
         <span className="mono text-accent">{node.reference}</span>
         <span data-testid="box-title" className="truncate font-semibold text-text">{node.title}</span>
         <span className={cn("mono shrink-0", style.label)}>{state}</span>
+        {isGate(node) && <AssigneeIcon node={node} />}
         <PriorityTag priority={node.priority} />
       </div>
       <Handle type="source" position={Position.Right} className={handle} />

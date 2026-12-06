@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
+import { Bot, UserRound } from "lucide-react";
 import { Priority, type Node } from "@/gen/skift/v1/skift_pb";
+import { assigneeKindOf } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
 
 // Small pieces for showing a skift node's attributes, shared by the graph's
@@ -39,11 +41,30 @@ const priorityStyle: Record<Priority, string> = {
 
 // A skift principal, by id: skift serves no display name for one yet, so the
 // id is shortened to its tail, with the whole of it on hover.
+export const shortPrincipal = (id: string): string => `…${id.slice(-6)}`;
+
 export function Principal({ id }: { id: string }) {
   if (!id) return <span>someone</span>;
   return (
     <span className="mono" title={id}>
-      …{id.slice(-6)}
+      {shortPrincipal(id)}
+    </span>
+  );
+}
+
+// Who may complete a node: a robot for agent work (unset included), a
+// person for a gate. Neither glyph is a state icon, so it never reads as a
+// state. The explanation is the accessible name only, with no tooltip: on
+// a card the hover popover is already open, and a tooltip over it is
+// clutter (the user's call).
+export function AssigneeIcon({ node, className }: { node: Node; className?: string }) {
+  const kind = assigneeKindOf(node);
+  const Icon = kind === "user" ? UserRound : Bot;
+  let text = kind === "user" ? "Gate: only a person can complete this" : "Agent: any agent may take this";
+  if (node.assignee) text += ` (assigned to ${shortPrincipal(node.assignee)})`;
+  return (
+    <span role="img" aria-label={text} data-testid="assignee-icon" data-assignee-kind={kind} className={cn("inline-flex shrink-0", className)}>
+      <Icon aria-hidden strokeWidth={2.5} className={cn("h-3 w-3", kind === "user" ? "text-text" : "text-faint")} />
     </span>
   );
 }
