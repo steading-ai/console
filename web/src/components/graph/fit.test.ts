@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIT_MARGIN, fitPadding } from "./fit";
+import { FIT_MARGIN, absolutePositions, anchoredViewport, chooseAnchor, fitPadding, sameViewport } from "./fit";
 
 const canvas = { top: 100, bottom: 900 };
 
@@ -28,5 +28,62 @@ describe("fitPadding", () => {
 
   it("rounds a fractional measurement up to whole pixels", () => {
     expect(fitPadding(canvas, [{ top: 112, bottom: 140.4 }]).top).toBe(`${41 + FIT_MARGIN}px`);
+  });
+});
+
+describe("keeping the user's place across a relayout", () => {
+  const size = () => ({ width: 100, height: 50 });
+
+  it("tells an untouched camera from a moved one", () => {
+    expect(sameViewport({ x: 10, y: 20, zoom: 1 }, { x: 10.2, y: 19.9, zoom: 1 })).toBe(true);
+    expect(sameViewport({ x: 10, y: 20, zoom: 1 }, { x: 14, y: 20, zoom: 1 })).toBe(false);
+    expect(sameViewport({ x: 10, y: 20, zoom: 1 }, { x: 10, y: 20, zoom: 1.2 })).toBe(false);
+  });
+
+  it("adds up the boxes a node sits in", () => {
+    const abs = absolutePositions(
+      { epic: { x: 100, y: 50, width: 400, height: 300 }, inner: { x: 20, y: 40, width: 200, height: 150 }, card: { x: 5, y: 7 }, loose: { x: 1, y: 2 } },
+      new Map([
+        ["inner", "epic"],
+        ["card", "inner"],
+      ]),
+    );
+    expect(abs.get("card")).toEqual({ x: 125, y: 97 });
+    expect(abs.get("inner")).toEqual({ x: 120, y: 90 });
+    expect(abs.get("loose")).toEqual({ x: 1, y: 2 });
+  });
+
+  it("anchors on the focus when it is drawn before and after", () => {
+    const before = new Map([["f", { x: 900, y: 900 }], ["near", { x: 0, y: 0 }]]);
+    const after = new Map([["f", { x: 0, y: 0 }], ["near", { x: 0, y: 0 }]]);
+    expect(chooseAnchor(before, after, ["f", "near"], { x: 50, y: 25 }, size, "f")).toBe("f");
+  });
+
+  it("otherwise anchors on the card nearest the middle of the view, drawn before and after", () => {
+    const before = new Map([
+      ["far", { x: 1000, y: 1000 }],
+      ["near", { x: 0, y: 0 }],
+      ["gone", { x: 10, y: 10 }],
+    ]);
+    const after = new Map([
+      ["far", { x: 0, y: 0 }],
+      ["near", { x: 500, y: 500 }],
+    ]);
+    // "gone" is nearest, but it isn't drawn after the relayout.
+    expect(chooseAnchor(before, after, ["far", "near", "gone"], { x: 60, y: 35 }, size)).toBe("near");
+    // A focus that isn't drawn after falls back to the nearest card.
+    expect(chooseAnchor(before, after, ["far", "near"], { x: 60, y: 35 }, size, "gone")).toBe("near");
+    expect(chooseAnchor(before, new Map(), ["far", "near"], { x: 60, y: 35 }, size)).toBeUndefined();
+  });
+
+  it("moves the camera with the anchor, so it stays put on screen", () => {
+    const viewport = { x: 30, y: -40, zoom: 2 };
+    const before = { x: 100, y: 100 };
+    const after = { x: 160, y: 70 };
+    const next = anchoredViewport(viewport, before, after);
+    // Screen position = canvas position × zoom + viewport offset.
+    expect(after.x * next.zoom + next.x).toBe(before.x * viewport.zoom + viewport.x);
+    expect(after.y * next.zoom + next.y).toBe(before.y * viewport.zoom + viewport.y);
+    expect(next.zoom).toBe(2);
   });
 });
