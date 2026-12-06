@@ -160,25 +160,39 @@ export async function waitForDone(millSocket: string, runId: string, timeoutMs =
   }
 }
 
-// The statuses mill's Runner.Resumable lists (internal/run/reclaim.go): a
-// run in one of them, under a worker's own worker_ref, is resumed by that
-// worker's next `mill work` before it claims anything else.
-const RESUMABLE = ["RUN_STATUS_RUNNING", "RUN_STATUS_SELECTING", "RUN_STATUS_STOPPED"];
+// The statuses mill's Runner.Resumable picks from (internal/run/reclaim.go).
+// Resumable narrows further: the run's worker_ref must be the worker's own,
+// and its last step must have aborted or its lease be empty, so a `running`
+// run whose worker still holds the lease is not reclaimed. This list is the
+// superset, which is the safe side to err on: a run in none of these
+// statuses is never reclaimed, whatever else is true of it.
+export const RESUMABLE_RUN_STATUSES = ["RUN_STATUS_RUNNING", "RUN_STATUS_SELECTING", "RUN_STATUS_STOPPED"];
+
+// Every RunStatus but UNSPECIFIED, for a ListRuns that must find a run in
+// any state: ListRuns with no statuses returns terminal runs only.
+export const ANY_RUN_STATUS = [
+  ...RESUMABLE_RUN_STATUSES,
+  "RUN_STATUS_WAITING",
+  "RUN_STATUS_PARKED",
+  "RUN_STATUS_DONE",
+  "RUN_STATUS_FAILED",
+  "RUN_STATUS_ABANDONED",
+];
 
 // waitForNotResumable polls mill's Inspect until runId's run is in a status
-// no worker will reclaim (done, failed, parked, abandoned, ...), and returns
-// that status. Every worker the e2e suite spawns shares one worker_ref
-// (account@host), so a spec that leaves its run resumable strands the next
-// spec's `mill work` on it (steading-ai/console#40). Unlike waitForDone it
-// accepts any such ending: a scripted run resumed in a fresh process
-// replays its script from the first turn (the harness's turn cursor lives
-// in the process), so it parks rather than reaching done.
+// outside RESUMABLE_RUN_STATUSES, and returns that status. Every worker the
+// e2e suite spawns shares one worker_ref (account@host), so a spec that
+// leaves its run resumable strands the next spec's `mill work` on it
+// (steading-ai/console#40). It decides nothing about which ending is
+// acceptable; the caller checks the status it returns, because what a
+// later spec can live with (a failed run counts as "died" in the workflow
+// funnel, a waiting one files a gate) depends on the suite, not on mill.
 export async function waitForNotResumable(millSocket: string, runId: string, timeoutMs = 30000): Promise<string> {
   const start = Date.now();
   for (;;) {
     const res = await callMill<InspectResponse>(millSocket, "Inspect", { id: runId });
     const status = res.summary.run.status;
-    if (!RESUMABLE.includes(status)) return status;
+    if (!RESUMABLE_RUN_STATUSES.includes(status)) return status;
     if (Date.now() - start > timeoutMs) {
       throw new Error(`waitForNotResumable: run ${runId} was still resumable after ${timeoutMs}ms (last: ${status})`);
     }

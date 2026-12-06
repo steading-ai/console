@@ -11,15 +11,18 @@
 // own doc comment says why ("a span superseded on a run no claim can take
 // over would strand the node"). The run's status stays RUN_STATUS_DONE.
 // The "rerun" scenario below asserts exactly that, not a live "attempt N+1".
-import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { spawn, execFile, execFileSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, writeFileSync, chmodSync, copyFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
-import { firstRunId as pollFirstRunId, stopByPid, waitForSocket } from "./services";
-import { waitForNotResumable } from "./lib/run";
+import { firstRunId as pollFirstRunId, stopByPid, stopProcess, waitForSocket } from "./services";
+import { ANY_RUN_STATUS, startRun, waitForNotResumable } from "./lib/run";
+
+const execFileAsync = promisify(execFile);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-feature");
@@ -104,37 +107,68 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
   let runId: string | undefined;
   let workerLog = "";
 
-  // Stops the worker whether the test passed or failed, then drives the
-  // cancelled run out of every resumable status. Every worker the suite
+  // Stops the worker whether the test passed or failed, then settles the
+  // test's run somewhere no worker will resume it. Every worker the suite
   // spawns shares one worker_ref (account@host), and mill's reclaim resumes
-  // any resumable run under that ref before a new `mill work` claims
+  // a resumable run under that ref before a new `mill work` claims
   // anything else, so a run left stopped here would strand the next spec's
-  // worker on it (steading-ai/console#40). The resume is a fresh `mill run`
-  // process, so the scripted harness replays the script from its first
-  // turn (its turn cursor lives in the process) and the run parks within a
-  // few seconds rather than reaching done. Parked is enough: mill never
-  // reclaims a parked run. `mill run` exits nonzero for a node it cannot
-  // claim or a run that parks, which is fine: waitForNotResumable is the
-  // check, and it names the status if the run is somehow still resumable.
-  test.afterEach(async ({ request }, testInfo) => {
-    test.setTimeout(120000);
-    if (worker?.pid) await stopByPid(worker.pid);
+  // worker on it (steading-ai/console#40).
+  //
+  // The settling is a second `mill run`, which resumes the run. It is a
+  // fresh process, so the scripted harness replays the script from its
+  // first turn (its turn cursor lives in the process), and the run
+  // typically parks within a few seconds rather than reaching done. Only
+  // parked and done are accepted. A failed run would count as "died" in
+  // the original version's funnel, which workflows.spec.ts asserts is
+  // clean, and a waiting one would leave a gate in the shared project;
+  // either is far better caught here, naming the status, than as a
+  // puzzling failure in a later spec. A node that never got a run is
+  // dropped instead, so no later unlabeled worker claims it.
+  //
+  // Each step is bounded and asynchronous, so Playwright's own timeout can
+  // still interrupt it, and the hook's budget is added to whatever the
+  // test body left. Both mill runs' output is attached whenever the body
+  // or this hook fails.
+  test.afterEach(async ({}, testInfo) => {
+    testInfo.setTimeout(testInfo.timeout + 90000);
+    await stopProcess(worker);
     worker = undefined;
-    if (testInfo.status !== testInfo.expectedStatus && workerLog) {
-      await testInfo.attach("mill run output", { body: workerLog, contentType: "text/plain" });
-      console.log(`mill run output for the failed test:\n${workerLog}`);
-    }
-    if (!nodeRef) return;
-    runId ??= await pollFirstRunId(request, state.baseURL, state.project, nodeRef, 2000).catch(() => undefined);
-    if (!runId) return;
+    const logs = workerLog ? [`--- the test's mill run ---\n${workerLog}`] : [];
+    let hookFailed = false;
     try {
-      execFileSync("mill", millRunArgs(nodeRef), { env: { ...process.env, MILL_ACCEPTANCE: "1" }, stdio: "ignore", timeout: 60000 });
-    } catch {
-      // parked, closed already, or failed to resume: the check below decides
+      if (!nodeRef) return;
+      runId ??= await startRun(state.millSocket, state.project, nodeRef, 2000, ANY_RUN_STATUS).catch(() => undefined);
+      if (!runId) {
+        execFileSync("skift", ["drop", nodeRef, "--socket", state.skiftSocket], { stdio: "ignore" });
+        return;
+      }
+      try {
+        const { stdout, stderr } = await execFileAsync("mill", millRunArgs(nodeRef), {
+          env: { ...process.env, MILL_ACCEPTANCE: "1" },
+          timeout: 45000,
+        });
+        logs.push(`--- the cleanup mill run ---\n${stdout}${stderr}`);
+      } catch (err) {
+        // A node it cannot claim, or a resume that errors: the status check
+        // below is what decides, and this output is what explains it.
+        const e = err as { stdout?: string; stderr?: string; message?: string };
+        logs.push(`--- the cleanup mill run (exited nonzero) ---\n${e.stdout ?? ""}${e.stderr ?? ""}\n${e.message ?? ""}`);
+      }
+      const status = await waitForNotResumable(state.millSocket, runId, 20000);
+      expect(["RUN_STATUS_PARKED", "RUN_STATUS_DONE"], `run ${runId} settled in ${status}`).toContain(status);
+    } catch (err) {
+      hookFailed = true;
+      throw err;
+    } finally {
+      if ((hookFailed || testInfo.status !== testInfo.expectedStatus) && logs.length) {
+        const body = logs.join("\n\n");
+        await testInfo.attach("mill run output", { body, contentType: "text/plain" });
+        console.log(`mill run output for the failed test:\n${body}`);
+      }
+      nodeRef = undefined;
+      runId = undefined;
+      workerLog = "";
     }
-    await waitForNotResumable(state.millSocket, runId, 30000);
-    nodeRef = undefined;
-    runId = undefined;
   });
 
   test("rerun refuses a run its own worker still holds; cancel then stops it", async ({ page }) => {

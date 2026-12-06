@@ -159,22 +159,29 @@ describe("waitForDone", () => {
 });
 
 describe("waitForNotResumable", () => {
-  it("waits through running and stopped, and returns the first status no worker would reclaim", async () => {
-    const statuses = ["RUN_STATUS_RUNNING", "RUN_STATUS_STOPPED", "RUN_STATUS_PARKED"];
-    let calls = 0;
-    await serve(() => {
-      const status = statuses[Math.min(calls++, statuses.length - 1)];
+  it("polls Inspect for the run and waits through every resumable status", async () => {
+    const statuses = ["RUN_STATUS_SELECTING", "RUN_STATUS_RUNNING", "RUN_STATUS_STOPPED", "RUN_STATUS_PARKED"];
+    const seen: { path: string; body: string }[] = [];
+    await serve((_method, path, body) => {
+      seen.push({ path, body });
+      const status = statuses[Math.min(seen.length - 1, statuses.length - 1)];
       return { status: 200, body: { summary: { run: { status } }, steps: [] } };
     });
 
     await expect(waitForNotResumable(socketPath, "run-1", 5000)).resolves.toBe("RUN_STATUS_PARKED");
-    expect(calls).toBe(3);
+    expect(seen).toHaveLength(4);
+    for (const call of seen) {
+      expect(call).toEqual({ path: "/mill.v1.StoreService/Inspect", body: JSON.stringify({ id: "run-1" }) });
+    }
   });
 
-  it.each(["RUN_STATUS_DONE", "RUN_STATUS_FAILED"])("accepts %s as well as parked", async (status) => {
-    await serve(() => ({ status: 200, body: { summary: { run: { status } }, steps: [] } }));
-    await expect(waitForNotResumable(socketPath, "run-1", 5000)).resolves.toBe(status);
-  });
+  it.each(["RUN_STATUS_DONE", "RUN_STATUS_FAILED", "RUN_STATUS_WAITING", "RUN_STATUS_ABANDONED"])(
+    "returns %s as it finds it, leaving the caller to decide whether that ending is acceptable",
+    async (status) => {
+      await serve(() => ({ status: 200, body: { summary: { run: { status } }, steps: [] } }));
+      await expect(waitForNotResumable(socketPath, "run-1", 5000)).resolves.toBe(status);
+    },
+  );
 
   it("throws, naming the last status, when the run stays resumable past the timeout", async () => {
     await serve(() => ({ status: 200, body: { summary: { run: { status: "RUN_STATUS_STOPPED" } }, steps: [] } }));
