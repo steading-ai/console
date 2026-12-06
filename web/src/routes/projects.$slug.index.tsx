@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import type { Node } from "@/gen/skift/v1/skift_pb";
 import { NodeTags, Principal } from "@/components/graph/attributes";
@@ -95,6 +95,8 @@ function ProjectPage() {
   const grouping = useMemo(() => (graph && !search.flat ? groupByParent(graph, ids) : undefined), [graph, ids, search.flat]);
   const chain = useMemo(() => (graph && focus ? longestOpenChain(graph, focus) : []), [graph, focus]);
   const chainKeys = useMemo(() => chainEdges(chain), [chain]);
+  // The legend is drawn over the canvas; the canvas fits clear of it.
+  const legendRef = useRef<HTMLDivElement>(null);
 
   const set = (patch: Partial<Search>) => void navigate({ search: (s) => ({ ...s, ...patch }) });
   const focusOn = (id: string | undefined) => {
@@ -152,9 +154,10 @@ function ProjectPage() {
               focus={focus}
               chain={chainKeys}
               onSelect={(id) => focusOn(id === focus ? undefined : id)}
+              overlays={[legendRef]}
             />
           )}
-          <Legend />
+          <Legend ref={legendRef} />
         </div>
         {graph && (
           <aside data-testid="graph-panel" className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
@@ -219,9 +222,9 @@ function DepthPicker({ label, value, onChange }: { label: string; value: Depth; 
 
 const legendOrder: NodeState[] = ["ready", "claimed", "held", "blocked", "open", "done", "dropped"];
 
-function Legend() {
+function Legend({ ref }: { ref?: Ref<HTMLDivElement> }) {
   return (
-    <div data-testid="graph-legend" className="pointer-events-none absolute top-3 left-3 flex gap-3 rounded-md border border-border bg-surface/90 px-2.5 py-1.5 text-[11px]">
+    <div ref={ref} data-testid="graph-legend" className="pointer-events-none absolute top-3 left-3 flex gap-3 rounded-md border border-border bg-surface/90 px-2.5 py-1.5 text-[11px]">
       {legendOrder.map((s) => (
         <span key={s} className="flex items-center gap-1.5">
           <StateIcon state={s} />
