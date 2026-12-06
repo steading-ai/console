@@ -59,6 +59,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       card={<NodeSummary node={node} state={state} onOpen={onOpen} />}
     >
       <div
+        data-card
         style={{ width: CARD_WIDTH, height: CARD_HEIGHT, paddingLeft: BAR_WIDTH + 8 }}
         className={cn(
           "relative isolate flex cursor-pointer flex-col justify-center gap-0.5 rounded-md border bg-surface py-1.5 pr-2.5 text-left",
@@ -82,10 +83,10 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
           {waiting > 0 && <span className="mono text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
           <PriorityTag priority={node.priority} className="ml-auto" />
         </div>
-        <div className={cn("line-clamp-2 text-[12px] leading-tight", closed ? "text-muted line-through decoration-faint" : "text-text")}>
+        <div data-testid="card-title" className={cn("line-clamp-2 text-[12px] leading-tight", closed ? "text-muted line-through decoration-faint" : "text-text")}>
           {node.title}
         </div>
-        {parent && <div className="truncate text-[10px] text-faint">in {parent}</div>}
+        {parent && <div data-testid="card-epic" className="truncate text-[10px] text-faint">in {parent}</div>}
         <Handle type="source" position={Position.Right} className={handle} />
       </div>
     </HoverCard>
@@ -123,7 +124,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
       >
         <StateIcon state={state} />
         <span className="mono text-accent">{node.reference}</span>
-        <span className="truncate font-semibold text-text">{node.title}</span>
+        <span data-testid="box-title" className="truncate font-semibold text-text">{node.title}</span>
         <span className={cn("mono shrink-0", style.label)}>{state}</span>
         <PriorityTag priority={node.priority} />
       </div>

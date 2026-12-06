@@ -221,7 +221,7 @@ const legendOrder: NodeState[] = ["ready", "claimed", "held", "blocked", "open",
 
 function Legend() {
   return (
-    <div className="pointer-events-none absolute top-3 left-3 flex gap-3 rounded-md border border-border bg-surface/90 px-2.5 py-1.5 text-[11px]">
+    <div data-testid="graph-legend" className="pointer-events-none absolute top-3 left-3 flex gap-3 rounded-md border border-border bg-surface/90 px-2.5 py-1.5 text-[11px]">
       {legendOrder.map((s) => (
         <span key={s} className="flex items-center gap-1.5">
           <StateIcon state={s} />
