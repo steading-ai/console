@@ -21,7 +21,10 @@ import type { State } from "./global-setup";
 import { firstRunId as pollFirstRunId, stopByPid, waitForSocket } from "./services";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-feature");
+// The rerun-refusal test's own fixture: scripted-feature with implement's
+// round-1 hold lasting until cancel (its workflow.yaml header says why).
+const HELD_WORKFLOW = "scripted-feature-held";
+const HELD_FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", HELD_WORKFLOW);
 
 const state = JSON.parse(process.env.STEADING_E2E_STATE ?? "{}") as State;
 
@@ -49,12 +52,13 @@ function verb(page: Page, id: string) {
 
 test.describe("cancel, and the one reachable non-role refusal", () => {
   // Provoking the refusal needs the worker below to still hold the run's
-  // lease at the exact moment Rerun reaches mill. The scripted fixture's
-  // implement step (round 1) holds its attempt open for a real window
-  // (scripted-feature/scripts/implement.yaml's `after: 8s`) precisely so
-  // this test's click sequence has a deterministic window to land Rerun
-  // and Cancel in, rather than racing a turn that would otherwise close in
-  // a couple hundred ms. Both clicks wait for that window: mill stops a
+  // lease at the exact moment Rerun reaches mill. This test's own fixture,
+  // scripted-feature-held, holds implement's round-1 attempt open until
+  // the test cancels it (`after: 10m`, which cancel cuts short), so the
+  // click sequence below has a window that does not close on its own.
+  // scripted-feature's shared 8s hold was a race the browser lost about
+  // one CI run in four (steading-ai/console#40). Both clicks wait for that
+  // window: mill stops a
   // run on cancel only when its heartbeat interrupts a step's session; one
   // that interrupts the worker's own store writes between sessions (the
   // earlier steps are almost nothing else) releases the lease as a crash
@@ -113,9 +117,9 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
         "--label",
         label,
         "--workflow",
-        "scripted-feature",
+        HELD_WORKFLOW,
         "--workflow-dir",
-        FIXTURE_DIR,
+        HELD_FIXTURE_DIR,
         "--origin",
         join(state.servicesDir, "repo.git"),
         "--workspace",
@@ -138,19 +142,31 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
     );
 
     // Catching the run, opening the chooser, picking a step, and
-    // confirming all happen inside one evaluate: the scripted fixture's
-    // whole run finishes in well under even one Playwright
-    // actionability-wait round trip, so every step here is awaited via
-    // requestAnimationFrame instead of a separate round trip back to
-    // Node — the same reason run-page.spec.ts's own worker-catching click
-    // is one evaluate too. Rerun is clicked only once the stepper shows
-    // implement running, the window the describe block's comment names.
-    // By then the rerun button is enabled (rerunnableSteps offers every
-    // step up to implement); it is still checked, since a native .click()
-    // on a disabled button is a silent no-op.
+    // confirming all happen inside one evaluate, each step awaited via
+    // requestAnimationFrame rather than a Playwright round trip, the same
+    // shape as run-page.spec.ts's own worker-catching click. Rerun is
+    // clicked only once the stepper shows implement running, the window
+    // the describe block's comment names. By then the rerun button is
+    // enabled (rerunnableSteps offers every step up to implement); it and
+    // confirm are still checked, since a native .click() on a disabled
+    // button is a silent no-op, and confirm only enables once React has
+    // re-rendered with the chosen step.
+    //
+    // The evaluate gives up before the test's own timeout and names the
+    // phase it was stuck in, so a failure here says what never appeared
+    // instead of only "Test timeout of 60000ms exceeded".
     await page.evaluate(
-      ([nodeRef]) =>
-        new Promise<void>((resolveEval) => {
+      ([nodeRef, deadlineMs]) =>
+        new Promise<void>((resolveEval, rejectEval) => {
+          let phase = "waiting for the run's link on /runs/";
+          let done = false;
+          const timer = setTimeout(() => {
+            done = true;
+            rejectEval(new Error(`gave up after ${deadlineMs}ms ${phase}`));
+          }, deadlineMs);
+          const next = (fn: () => void) => {
+            if (!done) requestAnimationFrame(fn);
+          };
           const clickLink = () => {
             // The default `/runs/` view is the feed (steading#15), whose
             // rows are article cards rather than table rows; both
@@ -161,27 +177,30 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
             );
             if (link) {
               link.click();
+              phase = "waiting for the stepper to show implement running";
               waitForImplement();
             } else {
-              requestAnimationFrame(clickLink);
+              next(clickLink);
             }
           };
           // Stepper.tsx's ring.running class, on the desktop instance.
           const waitForImplement = () => {
             const pill = document.querySelectorAll<HTMLElement>('[data-testid="step-pill-implement"]')[0];
             if (pill?.classList.contains("text-live")) {
+              phase = "waiting for the rerun button to enable";
               clickRerun();
             } else {
-              requestAnimationFrame(waitForImplement);
+              next(waitForImplement);
             }
           };
           const clickRerun = () => {
             const btn = document.querySelectorAll<HTMLButtonElement>('[data-testid="verb-rerun"]')[0];
             if (btn && !btn.disabled) {
               btn.click();
+              phase = "waiting for the rerun step chooser";
               waitForSelect();
             } else {
-              requestAnimationFrame(clickRerun);
+              next(clickRerun);
             }
           };
           const waitForSelect = () => {
@@ -190,15 +209,26 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
               const option = select.querySelector<HTMLOptionElement>("option:not([value=''])")!;
               select.value = option.value;
               select.dispatchEvent(new Event("change", { bubbles: true }));
-              document.querySelectorAll<HTMLButtonElement>('[data-testid="verb-rerun-confirm"]')[0].click();
+              phase = "waiting for rerun's confirm button to enable";
+              clickConfirm();
+            } else {
+              next(waitForSelect);
+            }
+          };
+          const clickConfirm = () => {
+            const confirm = document.querySelectorAll<HTMLButtonElement>('[data-testid="verb-rerun-confirm"]')[0];
+            if (confirm && !confirm.disabled) {
+              confirm.click();
+              done = true;
+              clearTimeout(timer);
               resolveEval();
             } else {
-              requestAnimationFrame(waitForSelect);
+              next(clickConfirm);
             }
           };
           clickLink();
         }),
-      [freshNodeRef],
+      [freshNodeRef, 45000] as const,
     );
 
     // mill rerun --help: "A run a worker is still holding is refused naming
