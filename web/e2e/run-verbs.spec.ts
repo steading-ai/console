@@ -20,7 +20,7 @@ import { promisify } from "node:util";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
 import { firstRunId as pollFirstRunId, stopByPid, stopProcess, waitForSocket } from "./services";
-import { ANY_RUN_STATUS, startRun, waitForNotResumable } from "./lib/run";
+import { ANY_RUN_STATUS, RESUMABLE_RUN_STATUSES, callMill, startRun, waitForNotResumable } from "./lib/run";
 
 const execFileAsync = promisify(execFile);
 
@@ -114,45 +114,59 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
   // anything else, so a run left stopped here would strand the next spec's
   // worker on it (steading-ai/console#40).
   //
-  // The settling is a second `mill run`, which resumes the run. It is a
-  // fresh process, so the scripted harness replays the script from its
-  // first turn (its turn cursor lives in the process), and the run
-  // typically parks within a few seconds rather than reaching done. Only
-  // parked and done are accepted. A failed run would count as "died" in
-  // the original version's funnel, which workflows.spec.ts asserts is
-  // clean, and a waiting one would leave a gate in the shared project;
-  // either is far better caught here, naming the status, than as a
-  // puzzling failure in a later spec. A node that never got a run is
-  // dropped instead, so no later unlabeled worker claims it.
+  // The settling is a second `mill run`, which resumes the run, and is
+  // skipped when the run has already settled. It is a fresh process, so
+  // the scripted harness replays the script from its first turn (its turn
+  // cursor lives in the process), and the run typically parks within a few
+  // seconds rather than reaching done. Only parked and done are accepted.
+  // Parked is what CI has observed, with every later spec passing beside
+  // it; done is what an uncancelled run reaches. Anything else is unproven
+  // against the specs that follow: a failed run, for one, would count as
+  // "died" in the original version's funnel, which workflows.spec.ts
+  // asserts is clean. It is far better caught here, naming the status,
+  // than as a puzzling failure in a later spec.
   //
-  // Each step is bounded and asynchronous, so Playwright's own timeout can
-  // still interrupt it, and the hook's budget is added to whatever the
-  // test body left. Both mill runs' output is attached whenever the body
-  // or this hook fails.
+  // A node that never got a run is left as it is: nothing on it is
+  // resumable. Any other failure to look the run up fails the hook rather
+  // than being mistaken for that.
+  //
+  // The hook runs in Playwright's own after-hooks slot, given 90s here.
+  // Every step is asynchronous and bounded, so that timeout can still
+  // interrupt it. Both mill runs' output is attached whenever the body or
+  // this hook fails.
   test.afterEach(async ({}, testInfo) => {
-    testInfo.setTimeout(testInfo.timeout + 90000);
+    testInfo.setTimeout(90000);
     await stopProcess(worker);
     worker = undefined;
     const logs = workerLog ? [`--- the test's mill run ---\n${workerLog}`] : [];
     let hookFailed = false;
     try {
       if (!nodeRef) return;
-      runId ??= await startRun(state.millSocket, state.project, nodeRef, 2000, ANY_RUN_STATUS).catch(() => undefined);
       if (!runId) {
-        execFileSync("skift", ["drop", nodeRef, "--socket", state.skiftSocket], { stdio: "ignore" });
-        return;
+        try {
+          runId = await startRun(state.millSocket, state.project, nodeRef, 2000, ANY_RUN_STATUS);
+        } catch (err) {
+          // startRun's own timeout: the node never got a run.
+          if (err instanceof Error && err.message.startsWith(`startRun: no run for ${nodeRef}`)) return;
+          throw err;
+        }
       }
-      try {
-        const { stdout, stderr } = await execFileAsync("mill", millRunArgs(nodeRef), {
-          env: { ...process.env, MILL_ACCEPTANCE: "1" },
-          timeout: 45000,
-        });
-        logs.push(`--- the cleanup mill run ---\n${stdout}${stderr}`);
-      } catch (err) {
-        // A node it cannot claim, or a resume that errors: the status check
-        // below is what decides, and this output is what explains it.
-        const e = err as { stdout?: string; stderr?: string; message?: string };
-        logs.push(`--- the cleanup mill run (exited nonzero) ---\n${e.stdout ?? ""}${e.stderr ?? ""}\n${e.message ?? ""}`);
+      const current = await callMill<{ summary: { run: { status: string } } }>(state.millSocket, "Inspect", { id: runId });
+      if (RESUMABLE_RUN_STATUSES.includes(current.summary.run.status)) {
+        try {
+          const { stdout, stderr } = await execFileAsync("mill", millRunArgs(nodeRef), {
+            env: { ...process.env, MILL_ACCEPTANCE: "1" },
+            timeout: 45000,
+            killSignal: "SIGKILL",
+            maxBuffer: 16 * 1024 * 1024,
+          });
+          logs.push(`--- the cleanup mill run ---\n${stdout}${stderr}`);
+        } catch (err) {
+          // A resume that errors or overruns: the status check below is what
+          // decides, and this output is what explains it.
+          const e = err as { stdout?: string; stderr?: string; message?: string };
+          logs.push(`--- the cleanup mill run (did not exit cleanly) ---\n${e.stdout ?? ""}${e.stderr ?? ""}\n${e.message ?? ""}`);
+        }
       }
       const status = await waitForNotResumable(state.millSocket, runId, 20000);
       expect(["RUN_STATUS_PARKED", "RUN_STATUS_DONE"], `run ${runId} settled in ${status}`).toContain(status);

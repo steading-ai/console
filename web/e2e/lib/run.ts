@@ -185,8 +185,8 @@ export const ANY_RUN_STATUS = [
 // leaves its run resumable strands the next spec's `mill work` on it
 // (steading-ai/console#40). It decides nothing about which ending is
 // acceptable; the caller checks the status it returns, because what a
-// later spec can live with (a failed run counts as "died" in the workflow
-// funnel, a waiting one files a gate) depends on the suite, not on mill.
+// later spec can live with (a failed run, for one, counts as "died" in the
+// workflow funnel) depends on the suite, not on mill.
 export async function waitForNotResumable(millSocket: string, runId: string, timeoutMs = 30000): Promise<string> {
   const start = Date.now();
   for (;;) {
