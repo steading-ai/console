@@ -11,6 +11,7 @@ import { fromBinary } from "@bufbuild/protobuf";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { GetNodeRequestSchema, View } from "../src/gen/skift/v1/service_pb";
 import type { State } from "./global-setup";
+import { expectFullLineHeight, expectNoHorizontalOverflow, expectNoOverlap, expectNotClipped, expectWithin } from "./lib/layout";
 
 const state = JSON.parse(process.env.STEADING_E2E_STATE ?? "{}") as State;
 const slug = `graph-e2e-${Date.now().toString(36)}`;
@@ -23,6 +24,26 @@ const slug = `graph-e2e-${Date.now().toString(36)}`;
 // project, measured on musaic: 9 with epics, 0 after routing), so the
 // scenarios assert the rule rather than reproduce the old failure.
 const skipSlug = `${slug}-skip`;
+// A third project for the layout sweep: text that is hard to lay out.
+// A parent whose title has descenders holds a child with a title far too
+// long for a card; another such title stands without a parent; one body
+// carries long unbreakable code paths and a URL. A fan of ten makes the
+// graph taller than wide, so the first fit is limited by height and the
+// top row sits as close to the canvas's top edge as the fit allows.
+//   parent ⊃ { inEpic }
+//   inEpic ─► loose ─► code
+//   fan ─► leaf 1..10
+const layoutSlug = `${slug}-layout`;
+const longTitle = (who: string) =>
+  `${who}: a title long enough to need more than two lines on a card, so whatever the card does with the rest has to show that it cut something rather than slicing a line in half`;
+const codeBody = [
+  "The graph lives in `web/src/components/graph/GraphCanvas.tsx` and `web/src/routes/projects.$slug.index.tsx`.",
+  "A longer one: `web/src/components/graph/some/deeply/nested/directory/LongComponentName.tsx`.",
+  "A link: https://github.com/steading-ai/console/blob/prototype/project-graph/web/src/components/graph/layout.ts",
+  "```",
+  "TMPDIR=/tmp/sd PATH=\"$PWD/.e2e-bin:$PATH\" pnpm --dir web exec playwright test project-graph --reporter=list",
+  "```",
+].join("\n\n");
 
 interface Filed {
   id: string;
@@ -42,6 +63,7 @@ function create(title: string, parent?: Filed, project = slug): Filed {
 }
 
 const g = {} as Record<"epic" | "a" | "b" | "c" | "d" | "e" | "f", Filed>;
+const lay = {} as Record<"parent" | "inEpic" | "loose" | "code", Filed>;
 
 test.beforeAll(() => {
   skift(["project", "create", slug, "--slug", slug]);
@@ -77,6 +99,17 @@ test.beforeAll(() => {
     skift(["link", m.reference, h3.reference, "-p", skipSlug]);
   }
   skift(["link", h1.reference, h3.reference, "-p", skipSlug]);
+
+  skift(["project", "create", layoutSlug, "--slug", layoutSlug]);
+  lay.parent = create("Gypsy jugs, quirky typography: a parent whose title has descenders", undefined, layoutSlug);
+  lay.inEpic = create(longTitle("Inside an epic"), lay.parent, layoutSlug);
+  lay.loose = create(longTitle("No parent"), undefined, layoutSlug);
+  lay.code = create("a body with long unbreakable code", undefined, layoutSlug);
+  skift(["update", lay.code.reference, "--body", codeBody, "-p", layoutSlug]);
+  skift(["link", lay.inEpic.reference, lay.loose.reference, "-p", layoutSlug]);
+  skift(["link", lay.loose.reference, lay.code.reference, "-p", layoutSlug]);
+  const fan = create("fan", undefined, layoutSlug);
+  for (let i = 1; i <= 10; i++) skift(["link", fan.reference, create(`leaf ${i}`, undefined, layoutSlug).reference, "-p", layoutSlug]);
 });
 
 const card = (page: Page, n: Filed): Locator => page.getByTestId(`rf__node-${n.id}`);
@@ -362,3 +395,108 @@ test("each card shows its priority", async ({ page }) => {
   // a was filed with skift's default priority.
   await expect(card(page, g.a).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p2");
 });
+
+// The layout sweep (console#32): every card, epic header, panel and
+// popover in the fixtures, checked with the helpers in e2e/lib/layout.ts
+// for text cut off silently, content wider than its box, line boxes too
+// short for their glyphs, and the legend drawn over the graph. A known bug
+// is marked with test.fail() and the node that fixes it; that node removes
+// the marker, so a fix that stops short fails the suite. Every check is
+// soft, so a test reports all its problems, not just the first.
+const views = [
+  { project: () => slug, view: "?closed=1&isolated=1", label: "fixture, grouped" },
+  { project: () => slug, view: "?flat=1&closed=1&isolated=1", label: "fixture, flat" },
+  { project: () => layoutSlug, view: "", label: "hard text, grouped" },
+  { project: () => layoutSlug, view: "?flat=1", label: "hard text, flat" },
+];
+
+async function openGraph(page: Page, project: string, view: string): Promise<void> {
+  await page.goto(`${state.baseURL}/projects/${project}${view}`);
+  await expect(page.locator(".react-flow__node").first()).toBeVisible();
+  // The first fit runs once the cards are measured.
+  await page.waitForTimeout(500);
+}
+
+// Each known bug by check and view, and the node that fixes it. Found by
+// this sweep's first run; a fix deletes its lines here, and the checks it
+// covers must then pass.
+const knownBugs: Record<string, string | undefined> = {
+  // Titles squeezed below their clamp by the fixed-height card.
+  "text fixture, flat": "console#34",
+  "text hard text, grouped": "console#34",
+  "text hard text, flat": "console#34",
+  "descenders fixture, flat": "console#34",
+  "descenders hard text, flat": "console#34",
+  // The first fit ignores the legend (top left) and minimap (bottom right).
+  "overlays hard text, grouped": "console#35",
+  "overlays hard text, flat": "console#35",
+  // Long inline code widens the panel and the popover excerpt.
+  "panel hard text": "console#33",
+  "popover hard text": "console#33",
+};
+
+for (const { project, view, label } of views) {
+  const flat = view.includes("flat=1");
+
+  test(`layout: card and epic text is never cut off silently (${label})`, async ({ page }) => {
+    test.fail(!!knownBugs[`text ${label}`], `known bug, fixed by ${knownBugs[`text ${label}`]}`);
+    await openGraph(page, project(), view);
+    await expectNotClipped(page.getByTestId("card-title"), "card title", { soft: true });
+    if (flat) {
+      await expectNotClipped(page.getByTestId("card-epic"), "card's epic line", { soft: true });
+      await expectNoOverlap(page.getByTestId("card-title"), page.getByTestId("card-epic"), "card title and epic line", { soft: true });
+    } else {
+      await expectNotClipped(page.getByTestId("box-title"), "epic box title", { soft: true });
+    }
+  });
+
+  test(`layout: card text has room for its descenders (${label})`, async ({ page }) => {
+    test.fail(!!knownBugs[`descenders ${label}`], `known bug, fixed by ${knownBugs[`descenders ${label}`]}`);
+    await openGraph(page, project(), view);
+    await expectFullLineHeight(page.getByTestId("card-title"), "card title", { soft: true });
+    await expectWithin(page.getByTestId("card-title"), "[data-card]", "card title", { soft: true });
+    if (flat) {
+      await expectFullLineHeight(page.getByTestId("card-epic"), "card's epic line", { soft: true });
+      await expectWithin(page.getByTestId("card-epic"), "[data-card]", "card's epic line", { soft: true });
+    } else {
+      await expectFullLineHeight(page.getByTestId("box-title"), "epic box title", { soft: true });
+    }
+  });
+
+  test(`layout: the canvas's overlays cover no card after the first fit (${label})`, async ({ page }) => {
+    test.fail(!!knownBugs[`overlays ${label}`], `known bug, fixed by ${knownBugs[`overlays ${label}`]}`);
+    await openGraph(page, project(), view);
+    const graph = page.locator(".react-flow__node");
+    await expectNoOverlap(page.getByTestId("graph-legend"), graph, "legend and graph", { soft: true });
+    await expectNoOverlap(page.locator(".react-flow__minimap"), graph, "minimap and graph", { soft: true });
+    await expectNoOverlap(page.locator(".react-flow__controls"), graph, "zoom controls and graph", { soft: true });
+  });
+}
+
+for (const { project, nodes, label } of [
+  { project: () => slug, nodes: () => Object.values(g), label: "fixture" },
+  { project: () => layoutSlug, nodes: () => Object.values(lay), label: "hard text" },
+]) {
+  test(`layout: the side panel never scrolls sideways, for any focused node (${label})`, async ({ page }) => {
+    test.fail(!!knownBugs[`panel ${label}`], `known bug, fixed by ${knownBugs[`panel ${label}`]}`);
+    for (const n of nodes()) {
+      await page.goto(`${state.baseURL}/projects/${project()}?focus=${n.number}&closed=1&isolated=1`);
+      await expect(panel(page).getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+      await expectNoHorizontalOverflow(panel(page), `side panel focused on ${n.reference}`, { soft: true });
+    }
+  });
+
+  test(`layout: the hover popover's content fits (${label})`, async ({ page }) => {
+    test.fail(!!knownBugs[`popover ${label}`], `known bug, fixed by ${knownBugs[`popover ${label}`]}`);
+    for (const n of nodes()) {
+      // Each node in its own focused view: a small graph that fits whole,
+      // so no overlay sits on the card being hovered.
+      await openGraph(page, project(), `?focus=${n.number}&flat=1&closed=1&isolated=1`);
+      await card(page, n).hover();
+      const popover = page.getByTestId("node-popover");
+      await expect(popover).toBeVisible();
+      await expectNoHorizontalOverflow(popover, `popover for ${n.reference}`, { soft: true });
+      await expectNoHorizontalOverflow(popover.getByTestId("node-popover-excerpt"), `popover excerpt for ${n.reference}`, { soft: true });
+    }
+  });
+}
