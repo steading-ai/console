@@ -76,17 +76,30 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
           className={cn("absolute inset-y-0 left-0 rounded-l-[5px]", style.fill)}
         />
         <Handle type="target" position={Position.Left} className={handle} />
-        <div className="flex items-center gap-1.5 text-[11px]">
+        {/* Three rows in a fixed height (the layout depends on CARD_HEIGHT):
+            header, title, and the epic line when there is one. None may
+            shrink: the title and epic line clip their overflow, so a row
+            allowed to shrink is cut through mid-line rather than truncated.
+            The title takes one line beside an epic line and two without,
+            which is what fits. */}
+        <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
           <StateIcon state={state} />
           <span className="mono text-accent">{node.reference}</span>
           <span className={cn("mono", style.label)}>{state}</span>
           {waiting > 0 && <span className="mono text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
           <PriorityTag priority={node.priority} className="ml-auto" />
         </div>
-        <div data-testid="card-title" className={cn("line-clamp-2 text-[12px] leading-tight", closed ? "text-muted line-through decoration-faint" : "text-text")}>
+        <div
+          data-testid="card-title"
+          className={cn(
+            "shrink-0 text-[12px] leading-tight",
+            parent ? "line-clamp-1" : "line-clamp-2",
+            closed ? "text-muted line-through decoration-faint" : "text-text",
+          )}
+        >
           {node.title}
         </div>
-        {parent && <div data-testid="card-epic" className="truncate text-[10px] text-faint">in {parent}</div>}
+        {parent && <div data-testid="card-epic" className="shrink-0 truncate text-[10px] text-faint">in {parent}</div>}
         <Handle type="source" position={Position.Right} className={handle} />
       </div>
     </HoverCard>
