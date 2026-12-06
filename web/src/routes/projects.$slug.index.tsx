@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import type { Node } from "@/gen/skift/v1/skift_pb";
-import { NodeTags, Principal } from "@/components/graph/attributes";
+import { AssigneeIcon, NodeTags, Principal } from "@/components/graph/attributes";
 import { exactTime, timeAgo, toMs } from "@/domain/time";
 import { Markdown } from "@/components/ui/Markdown";
 import {
@@ -298,6 +298,7 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
           <span className="mono text-accent">{node.reference}</span>
           <StateIcon state={state} />
           <span className={cn("mono", stateStyle[state].label)}>{state}</span>
+          <AssigneeIcon node={full} />
           <button onClick={() => onFocus(undefined)} className="ml-auto text-faint hover:text-text">clear focus ✕</button>
         </div>
         <h2 className="mt-1 text-sm font-semibold leading-snug">{node.title}</h2>

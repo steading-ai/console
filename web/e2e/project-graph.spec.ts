@@ -6,6 +6,8 @@
 //   epic ⊃ { b, c }
 //   a ─► b ─► c          e stands alone
 //   a ─► d ◄─ f(dropped)
+// e is a gate (assignee_kind user), c is explicitly an agent's, the rest
+// are unset (agent-eligible).
 import { execFileSync } from "node:child_process";
 import { fromBinary } from "@bufbuild/protobuf";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -85,6 +87,8 @@ test.beforeAll(() => {
   // A description too long for the hover popover's excerpt.
   const long = Array.from({ length: 12 }, (_, i) => `Paragraph ${i + 1} of node e's long description.`).join("\n\n");
   skift(["update", g.e.reference, "--body", long, "-p", slug]);
+  skift(["update", g.e.reference, "--assignee-kind", "user", "-p", slug]);
+  skift(["update", g.c.reference, "--assignee-kind", "agent", "-p", slug]);
 
   skift(["project", "create", skipSlug, "--slug", skipSlug]);
   const epicE = create("E", undefined, skipSlug);
@@ -102,6 +106,8 @@ test.beforeAll(() => {
 
   skift(["project", "create", layoutSlug, "--slug", layoutSlug]);
   lay.parent = create("Gypsy jugs, quirky typography: a parent whose title has descenders", undefined, layoutSlug);
+  // An epic that is itself a gate, for its box header's mark.
+  skift(["update", lay.parent.reference, "--assignee-kind", "user", "-p", layoutSlug]);
   lay.inEpic = create(longTitle("Inside an epic"), lay.parent, layoutSlug);
   lay.loose = create(longTitle("No parent"), undefined, layoutSlug);
   lay.code = create("a body with long unbreakable code", undefined, layoutSlug);
@@ -584,4 +590,55 @@ test("a long title with no epic takes two lines ending in an ellipsis, and stays
   expect(t.cut).toBe(true);
   expect(t.lines).toBeCloseTo(2, 1);
   await expectWithin(c.getByTestId("card-title"), "[data-card]", "title");
+});
+
+// console#30: who may complete a node. A gate (assignee_kind user) is marked
+// on the canvas; agent work, the default, is not. The panel and popover
+// say it for every node.
+const assignee = (scope: Locator): Locator => scope.getByTestId("assignee-icon");
+
+test("a gate's card shows the person icon; agent and unset cards show none", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}?isolated=1`);
+  const gate = assignee(card(page, g.e));
+  await expect(gate).toBeVisible();
+  await expect(gate).toHaveAttribute("data-assignee-kind", "user");
+  await expect(gate).toHaveAccessibleName("Gate: only a person can complete this");
+  // No tooltip: the explanation is the accessible name alone.
+  await expect(gate).not.toHaveAttribute("title");
+  // Not a state glyph: lucide names its icons in the class.
+  await expect(gate.locator("svg")).toHaveClass(/lucide-user-round/);
+  await expect(assignee(card(page, g.c))).toHaveCount(0); // agent
+  await expect(assignee(card(page, g.a))).toHaveCount(0); // unset
+});
+
+test("an epic that is itself a gate is marked on its box header", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${layoutSlug}`);
+  await expect(assignee(card(page, lay.parent))).toHaveAttribute("data-assignee-kind", "user");
+});
+
+test("the panel says who may complete the focused node", async ({ page }) => {
+  for (const [n, kind, name] of [
+    [g.e, "user", "Gate: only a person can complete this"],
+    [g.c, "agent", "Agent: any agent may take this"],
+    [g.a, "agent", "Agent: any agent may take this"],
+  ] as const) {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${n.number}`);
+    const icon = assignee(panel(page).getByTestId("node-detail"));
+    await expect(icon).toHaveAttribute("data-assignee-kind", kind);
+    await expect(icon).toHaveAccessibleName(name);
+  }
+});
+
+test("the popover says who may complete the hovered node, and still opens on a gate", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}?isolated=1`);
+  const popover = page.getByTestId("node-popover");
+  await card(page, g.e).hover();
+  await expect(assignee(popover)).toHaveAttribute("data-assignee-kind", "user");
+  await expect(assignee(popover).locator("svg")).toHaveClass(/lucide-user-round/);
+
+  await page.mouse.move(0, 0);
+  await expect(popover).toHaveCount(0);
+  await card(page, g.b).hover();
+  await expect(assignee(popover)).toHaveAttribute("data-assignee-kind", "agent");
+  await expect(assignee(popover).locator("svg")).toHaveClass(/lucide-bot/);
 });

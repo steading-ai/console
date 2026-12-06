@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { EdgeKind, EdgeSchema, NodeSchema, Status } from "@/gen/skift/v1/skift_pb";
+import { AssigneeKind, EdgeKind, EdgeSchema, NodeSchema, Status } from "@/gen/skift/v1/skift_pb";
 import {
+  assigneeKindOf,
   buildGraph,
   chainEdges,
   downstream,
   groupByParent,
+  isGate,
   longestOpenChain,
   mostBlocking,
   nodeState,
@@ -167,5 +169,18 @@ describe("nodeState", () => {
     expect(nodeState(node("2", { held: true, ready: true }))).toBe("held");
     expect(nodeState(node("3", { ready: true }))).toBe("ready");
     expect(nodeState(node("4", { blocked: true }))).toBe("blocked");
+  });
+});
+
+describe("assigneeKindOf and isGate", () => {
+  it.each([
+    [AssigneeKind.AGENT, "agent", false],
+    [AssigneeKind.USER, "user", true],
+    // Unset is agent-eligible, not nobody's.
+    [AssigneeKind.UNSPECIFIED, "agent", false],
+  ] as const)("assignee kind %s is %s, gate %s", (kind, name, gate) => {
+    const n = create(NodeSchema, { id: "n", assigneeKind: kind });
+    expect(assigneeKindOf(n)).toBe(name);
+    expect(isGate(n)).toBe(gate);
   });
 });

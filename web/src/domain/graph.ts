@@ -1,4 +1,4 @@
-import { EdgeKind, Status, type Edge, type Node } from "@/gen/skift/v1/skift_pb";
+import { AssigneeKind, EdgeKind, Status, type Edge, type Node } from "@/gen/skift/v1/skift_pb";
 
 // A project's blocking graph, for the project page's graph view
 // (docs/domain-model.md §Addresses: /projects/{slug}?view=graph). Nodes and
@@ -232,4 +232,20 @@ export function chainEdges(chain: string[]): Set<string> {
   const keys = new Set<string>();
   for (let i = 1; i < chain.length; i++) keys.add(`${chain[i - 1]}>${chain[i]}`);
   return keys;
+}
+
+// Who may complete a node, from skift's assignee_kind. Unset means
+// agent-eligible, never nobody's (skift docs/domain-model.md §Node), so
+// only USER is a person's.
+export type AssigneeKindName = "agent" | "user";
+
+export function assigneeKindOf(n: Node): AssigneeKindName {
+  return n.assigneeKind === AssigneeKind.USER ? "user" : "agent";
+}
+
+// A gate: work only a person can complete. Dropping one never satisfies
+// the edge out of it, so a dropped gate keeps its dependents blocked
+// (skift docs/domain-model.md §Gates).
+export function isGate(n: Node): boolean {
+  return assigneeKindOf(n) === "user";
 }
