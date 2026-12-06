@@ -138,15 +138,17 @@ test.describe("cancel, and the one reachable non-role refusal", () => {
     );
 
     // Catching the run, opening the chooser, picking a step, and
-    // confirming all happen inside one evaluate, each step awaited via
-    // requestAnimationFrame rather than a Playwright round trip, the same
-    // shape as run-page.spec.ts's own worker-catching click. Rerun is
-    // clicked only once the stepper shows implement running, the window
-    // the describe block's comment names. By then the rerun button is
-    // enabled (rerunnableSteps offers every step up to implement); it and
-    // confirm are still checked, since a native .click() on a disabled
-    // button is a silent no-op, and confirm only enables once React has
-    // re-rendered with the chosen step.
+    // confirming all happen inside one evaluate: the scripted fixture's
+    // whole run finishes in well under even one Playwright
+    // actionability-wait round trip, so every step here is awaited via
+    // requestAnimationFrame instead of a separate round trip back to
+    // Node — the same reason run-page.spec.ts's own worker-catching click
+    // is one evaluate too. Rerun is clicked only once the stepper shows
+    // implement running, the window the describe block's comment names.
+    // By then the rerun button is enabled (rerunnableSteps offers every
+    // step up to implement); it and confirm are still checked, since a
+    // native .click() on a disabled button is a silent no-op, and confirm
+    // only enables once React has re-rendered with the chosen step.
     //
     // The evaluate gives up before the test's own timeout and names the
     // phase it was stuck in, so a failure here says what never appeared
