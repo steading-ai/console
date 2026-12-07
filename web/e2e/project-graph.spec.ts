@@ -649,8 +649,11 @@ test("the popover says who may complete the hovered node, and still opens on a g
 // middle of the view stays where it is on screen. Changing the view refits.
 // Each scenario files its own small project, so the change it makes
 // mid-test disturbs no other scenario's fixture.
+let cameraProjects = 0;
 async function cameraProject(tag: string, titles: string[], links: [number, number][]): Promise<{ project: string; n: Filed[] }> {
-  const project = `${slug}-cam-${tag}`;
+  // Unique per call: scenarios that share a tag (or run repeated) each get
+  // a fresh project, never one already holding another run's cards.
+  const project = `${slug}-cam-${tag}-${(cameraProjects++).toString(36)}`;
   skift(["project", "create", project, "--slug", project]);
   const n = titles.map((t) => create(t, undefined, project));
   for (const [a, b] of links) skift(["link", n[a].reference, n[b].reference, "-p", project]);
@@ -682,7 +685,7 @@ async function panAndZoom(page: Page): Promise<void> {
 
 // Drag empty canvas so `target`'s card sits in the middle of the canvas,
 // then zoom in around that point: the user settling on one card.
-async function bringToMiddle(page: Page, target: Filed): Promise<void> {
+async function bringToMiddle(page: Page, target: Filed, zoom = true): Promise<void> {
   const pane = (await page.locator(".react-flow__pane").boundingBox())!;
   const box = (await card(page, target).boundingBox())!;
   const cx = pane.x + pane.width / 2;
@@ -694,8 +697,10 @@ async function bringToMiddle(page: Page, target: Filed): Promise<void> {
   await page.mouse.down();
   await page.mouse.move(from.x + cx - (box.x + box.width / 2), from.y + cy - (box.y + box.height / 2), { steps: 10 });
   await page.mouse.up();
-  await page.mouse.move(cx, cy);
-  await page.mouse.wheel(0, -200);
+  if (zoom) {
+    await page.mouse.move(cx, cy);
+    await page.mouse.wheel(0, -200);
+  }
   await page.waitForTimeout(400);
 }
 
@@ -723,6 +728,22 @@ async function middleCard(page: Page): Promise<{ id: string; x: number; y: numbe
 // focus manager listens for visibilitychange on window and refetches
 // stale queries.
 const refetch = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+
+// Wait until nothing on the canvas is mid-transition: every card and the
+// viewport rendered at their targets (console#68 and #73 animate both).
+async function settled(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>(".react-flow__node, .react-flow__viewport")].every((el) => {
+          const now = new DOMMatrix(getComputedStyle(el).transform);
+          const target = new DOMMatrix(el.style.transform || "none");
+          return Math.abs(now.m41 - target.m41) < 0.5 && Math.abs(now.m42 - target.m42) < 0.5 && Math.abs(now.a - target.a) < 1e-3;
+        }),
+      ),
+    )
+    .toBe(true);
+}
 
 async function openCamera(page: Page, project: string, first: Filed): Promise<void> {
   await page.goto(`${state.baseURL}/projects/${project}`);
@@ -799,6 +820,8 @@ test("changing the view refits the canvas", async ({ page }) => {
   await page.getByLabel("group by epic").uncheck();
   await expect(page).toHaveURL(/flat=/);
   await expect.poll(() => page.locator(".react-flow__viewport").getAttribute("style")).not.toBe(left);
+  // The refit eases there (console#73); check where it lands.
+  await settled(page);
   const pane = page.locator(".react-flow__pane");
   for (const c of n) expect(await within(card(page, c), pane)).toBe(true);
 });
@@ -1010,6 +1033,10 @@ interface Sample {
   sx: number;
   sy: number;
   edges: number;
+  // The viewport's rendered transform: translate and zoom.
+  vx: number;
+  vy: number;
+  vz: number;
 }
 
 async function recordMove(page: Page, n: Filed): Promise<void> {
@@ -1018,6 +1045,7 @@ async function recordMove(page: Page, n: Filed): Promise<void> {
     w.__move = undefined;
     const start = (el as HTMLElement).style.transform;
     const edges = document.querySelector(".react-flow__edges");
+    const viewport = document.querySelector(".react-flow__viewport")!;
     const obs = new MutationObserver(() => {
       const target = (el as HTMLElement).style.transform;
       if (target === start) return;
@@ -1027,7 +1055,8 @@ async function recordMove(page: Page, n: Filed): Promise<void> {
       const tick = () => {
         const m = new DOMMatrix(getComputedStyle(el).transform);
         const r = el.getBoundingClientRect();
-        samples.push({ t: performance.now() - t0, x: m.m41, y: m.m42, sx: r.x, sy: r.y, edges: edges ? Number(getComputedStyle(edges).opacity) : 1 });
+        const v = new DOMMatrix(getComputedStyle(viewport).transform);
+        samples.push({ t: performance.now() - t0, x: m.m41, y: m.m42, sx: r.x, sy: r.y, edges: edges ? Number(getComputedStyle(edges).opacity) : 1, vx: v.m41, vy: v.m42, vz: v.a });
         if (performance.now() - t0 < 600) requestAnimationFrame(tick);
         else w.__move = { from: start, to: target, samples };
       };
@@ -1093,4 +1122,432 @@ test("with reduced motion, a relayout cuts straight to the new positions", async
   const { to, samples } = await cutAndRecord(page, "reduced");
   expect(Math.hypot(samples[0].x - to.x, samples[0].y - to.y), "the first frame was not at the new position").toBeLessThan(0.5);
   expect(samples[0].edges).toBe(1);
+});
+
+// console#73: view changes glide too: a toggle or a focus change moves the
+// cards that stay, the refit's camera with them, and fades in the cards
+// that arrive.
+
+// A frame strictly between a card's old and new canvas positions, and the
+// card ending at the new one.
+function expectGlide(from: { x: number; y: number }, to: { x: number; y: number }, samples: Sample[]): void {
+  const span = Math.hypot(to.x - from.x, to.y - from.y);
+  expect(span, "the view change did not move the card").toBeGreaterThan(20);
+  const between = samples.filter(
+    (s) => Math.hypot(s.x - from.x, s.y - from.y) > span * 0.1 && Math.hypot(s.x - to.x, s.y - to.y) > span * 0.1,
+  );
+  expect(between.length, "no frame between the old and new positions").toBeGreaterThan(0);
+  const last = samples[samples.length - 1];
+  expect(Math.hypot(last.x - to.x, last.y - to.y), "the card did not end at its new position").toBeLessThan(0.5);
+}
+
+test("ungrouping epics glides a card out of its epic box", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await expect(card(page, g.b)).toBeVisible();
+  await page.waitForTimeout(500);
+  await recordMove(page, g.b);
+  await page.getByLabel("group by epic").uncheck();
+  const { from, to, samples } = await recordedMove(page);
+  expectGlide(from, to, samples);
+  // Edges are hidden while cards move, and back once they've arrived.
+  expect(samples.some((s) => s.edges === 0), "edges were drawn throughout the move").toBe(true);
+  expect(samples[samples.length - 1].edges, "edges did not come back").toBe(1);
+});
+
+test("focusing a node glides its neighborhood and the camera to the new fit", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await expect(card(page, g.b)).toBeVisible();
+  await page.waitForTimeout(500);
+  await recordMove(page, g.b);
+  await card(page, g.b).click();
+  await expect(page).toHaveURL(new RegExp(`focus=${g.b.number}`));
+  const { from, to, samples } = await recordedMove(page);
+  expectGlide(from, to, samples);
+  // The camera eases to the fit rather than jumping: some frame's zoom or
+  // offset lies strictly between where it started and where it ends.
+  const first = samples[0];
+  const last = samples[samples.length - 1];
+  const strictlyBetween = (v: number, a: number, b: number) => Math.min(a, b) + 0.5 < v && v < Math.max(a, b) - 0.5;
+  const easing = samples.some((s) => strictlyBetween(s.vx, first.vx, last.vx) || strictlyBetween(s.vy, first.vy, last.vy));
+  expect(easing, "the camera jumped to the fit").toBe(true);
+});
+
+// Wait for `arriving`'s card to be added, then sample every frame for
+// 500ms: its opacity, the opacity of `staying` (drawn before and after),
+// and how many cards are mid-transition (rendered transform not yet the
+// target).
+async function recordArrival(page: Page, arriving: Filed, staying: Filed): Promise<void> {
+  await page.evaluate(
+    ([arrivingId, stayingId]) => {
+      const w = window as unknown as { __arrival?: unknown };
+      w.__arrival = undefined;
+      const nodes = document.querySelector(".react-flow__nodes")!;
+      const sample = (el: Element) => {
+        const samples: { t: number; arriving: number; staying: number; moving: number }[] = [];
+        const t0 = performance.now();
+        const tick = () => {
+          const stay = document.querySelector(`.react-flow__node[data-id="${stayingId}"]`);
+          let moving = 0;
+          for (const n of document.querySelectorAll<HTMLElement>(".react-flow__node")) {
+            const now = new DOMMatrix(getComputedStyle(n).transform);
+            const target = new DOMMatrix(n.style.transform || "none");
+            if (Math.abs(now.m41 - target.m41) > 0.5 || Math.abs(now.m42 - target.m42) > 0.5) moving++;
+          }
+          samples.push({
+            t: performance.now() - t0,
+            arriving: Number(getComputedStyle(el).opacity),
+            staying: stay ? Number(getComputedStyle(stay).opacity) : -1,
+            moving,
+          });
+          if (performance.now() - t0 < 500) requestAnimationFrame(tick);
+          else w.__arrival = samples;
+        };
+        tick();
+      };
+      const obs = new MutationObserver(() => {
+        const el = nodes.querySelector(`.react-flow__node[data-id="${arrivingId}"]`);
+        if (!el) return;
+        obs.disconnect();
+        sample(el);
+      });
+      obs.observe(nodes, { childList: true });
+    },
+    [arriving.id, staying.id],
+  );
+}
+
+async function recordedArrival(page: Page) {
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as { __arrival?: unknown }).__arrival), { timeout: 20000 }).toBe(true);
+  return page.evaluate(() => (window as unknown as { __arrival: { t: number; arriving: number; staying: number; moving: number }[] }).__arrival);
+}
+
+test("showing done nodes fades the arriving cards in, and only those", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await expect(card(page, g.a)).toBeVisible();
+  await page.waitForTimeout(500);
+  await recordArrival(page, g.f, g.a);
+  await page.getByLabel("show done").check();
+  const samples = await recordedArrival(page);
+  expect(samples[0].arriving, "the arriving card was not transparent at first").toBeLessThan(0.5);
+  expect(samples[samples.length - 1].arriving, "the arriving card did not reach full opacity").toBe(1);
+  expect(samples.every((s) => s.staying === 1), "a card already drawn faded").toBe(true);
+});
+
+test("with reduced motion, a toggle cuts straight to the new view", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await expect(card(page, g.a)).toBeVisible();
+  await page.waitForTimeout(500);
+  await recordArrival(page, g.f, g.a);
+  await page.getByLabel("show done").check();
+  const samples = await recordedArrival(page);
+  expect(samples[0].arriving, "the arriving card faded in").toBe(1);
+  expect(samples[0].moving, "cards were mid-transition on the first frame").toBe(0);
+});
+
+// Any movement of a card clears its popover. A card gliding under a resting
+// pointer fires no mouseleave, and a real browser updates hover as cards
+// slide under the pointer, firing mouseenter on whatever arrives there (a
+// headless one does so only when the mouse moves). So each scenario nudges
+// the mouse a pixel back and forth through the glide, as those hover
+// updates would, and the popover must stay closed: the canvas closes
+// popovers when a node is clicked or a layout lands, and HoverCard won't
+// reopen one on an enter at the pointer's resting spot.
+// Whether the point (x, y) on screen is inside n's card.
+async function isUnder(page: Page, n: Filed, x: number, y: number): Promise<boolean> {
+  const b = await card(page, n).boundingBox();
+  return !!b && x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+}
+
+async function nudgeThroughGlide(page: Page, x: number, y: number): Promise<void> {
+  const until = Date.now() + 300;
+  for (let i = 0; Date.now() < until; i++) {
+    await page.mouse.move(x + (i % 2), y);
+    await page.waitForTimeout(16);
+  }
+}
+
+for (const reduced of [false, true]) {
+  test(`clicking the focused node closes its popover, and it stays closed until the pointer leaves and comes back${reduced ? " (reduced motion)" : ""}`, async ({ page }) => {
+    if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    await card(page, g.b).hover();
+    const popover = page.getByTestId("node-popover");
+    await expect(popover).toBeVisible();
+    const box = (await card(page, g.b).boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    // Click where the pointer already rests: no move first.
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(page).not.toHaveURL(/focus=/);
+    await nudgeThroughGlide(page, x, y);
+    await settled(page);
+    // A twitch after everything has settled: still closed.
+    await page.mouse.move(x + 1, y);
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(600);
+    await expect(popover).toHaveCount(0);
+    // Moving within whatever card is now under the pointer: still closed.
+    await page.mouse.move(x + 10, y, { steps: 3 });
+    await page.waitForTimeout(600);
+    await expect(popover).toHaveCount(0);
+    // Leaving the card and pointing at one again opens a popover: the latch
+    // lasts only until the pointer really leaves.
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 5 });
+    await card(page, g.b).hover();
+    await expect(popover).toBeVisible();
+  });
+}
+
+// A relayout closes the open popover whether or not cards animate, and the
+// moved card doesn't reopen one under the resting pointer.
+for (const reduced of [false, true]) {
+  test(`a relayout closes the popover of a card it moves, even when the camera stays put${reduced ? " (reduced motion)" : ""}`, async ({ page }) => {
+    if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
+    // The user has moved the camera, so a refresh anchors rather than refits;
+    // the anchor (the card nearest the middle) is one the cut doesn't move,
+    // so the camera stays exactly where it is. Only the hovered card moves:
+    // cutting "cut 2 > cut 3" moves "cut 3" and "cut 4".
+    const { project, n } = await cameraProject("pop-still", ["cut 1", "cut 2", "cut 3", "cut 4", "pair 1", "pair 2"], [[0, 1], [1, 2], [2, 3], [4, 5]]);
+    await openCamera(page, project, n[0]);
+    // "cut 2" in the middle, no zoom: the anchor is a card the cut doesn't
+    // move, and "cut 4", two columns right, stays on screen to hover.
+    await bringToMiddle(page, n[1], false);
+    const anchor = await middleCard(page);
+    expect(anchor.id, "cut 2 is not the card nearest the middle").toBe(n[1].id);
+    const viewport = page.locator(".react-flow__viewport");
+    const camera = await viewport.getAttribute("style");
+
+    await card(page, n[3]).hover();
+    const popover = page.getByTestId("node-popover");
+    await expect(popover).toBeVisible();
+    unlink(project, n[1], n[2]);
+    await refetch(page);
+    await expect(edge(page, n[1], n[2])).toHaveCount(0, { timeout: 20000 });
+    await settled(page);
+    expect(await viewport.getAttribute("style"), "the camera moved, so this isn't the case under test").toBe(camera);
+    await expect(popover).toHaveCount(0);
+  });
+}
+
+// The resting spot lasts only while the pointer rests: a card that moved
+// under it, then away, opens on a later, deliberate hover (audit of #73).
+test("a card that glided under a resting pointer and away again opens on a later hover", async ({ page }) => {
+  // The fixture's shape (an epic holding b and c; a > b > c, a > d), in a
+  // project of its own. Clicking b focuses it and leaves the pointer resting
+  // where b sat in the whole view; Back refits that same view, so b glides
+  // away and back exactly under the pointer and gets an enter at the resting
+  // spot. (Unfocusing instead lands b wherever the whole view's fit happens
+  // to put it, which differed in CI.)
+  const project = `${slug}-pop-away`;
+  skift(["project", "create", project, "--slug", project]);
+  const epic = create("away epic", undefined, project);
+  const a = create("away a", undefined, project);
+  const b = create("away b", epic, project);
+  const c = create("away c", epic, project);
+  const d = create("away d", undefined, project);
+  for (const [f, t] of [[a, b], [b, c], [a, d]] as const) skift(["link", f.reference, t.reference, "-p", project]);
+
+  await page.goto(`${state.baseURL}/projects/${project}`);
+  await expect(card(page, b)).toBeVisible();
+  await settled(page);
+  const box = (await card(page, b).boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.click(x, y);
+  await expect(page).toHaveURL(/focus=/);
+  await settled(page);
+  await page.goBack();
+  await expect(page).not.toHaveURL(/focus=/);
+  await nudgeThroughGlide(page, x, y);
+  await settled(page);
+  const popover = page.getByTestId("node-popover");
+  await expect.poll(() => isUnder(page, b, x, y), { message: "b did not glide back under the pointer, so it was never entered at the resting spot" }).toBe(true);
+  await page.waitForTimeout(600);
+  await expect(popover).toHaveCount(0);
+  // A refresh moves b out from under the resting pointer: three nodes
+  // after c make the graph taller, and the refit zooms out.
+  for (const t of ["away w1", "away w2", "away w3"]) skift(["link", c.reference, create(t, undefined, project).reference, "-p", project]);
+  await refetch(page);
+  await expect(page.locator(".react-flow__node-card")).toHaveCount(7, { timeout: 20000 });
+  await nudgeThroughGlide(page, x, y);
+  await settled(page);
+  expect(await isUnder(page, b, x, y), "the refresh did not move b out from under the pointer").toBe(false);
+  // Now point at b for real: away to the canvas's edge, then onto it.
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 5 });
+  await card(page, b).hover();
+  await expect(popover).toBeVisible();
+});
+
+// The resting spot is noted however many cards a change replaces: Back to a
+// focused view puts its one card under the resting pointer, and no popover
+// opens (audit of #73).
+for (const reduced of [false, true]) {
+  test(`Back to a focused view opens no popover on the card that lands under a resting pointer${reduced ? " (reduced motion)" : ""}`, async ({ page }) => {
+    if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
+    const { project, n } = await cameraProject("pop-back", ["lone", "pair p", "pair q"], [[1, 2]]);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}`);
+    await expect(card(page, n[0])).toBeVisible();
+    await page.waitForTimeout(500);
+    const box = (await card(page, n[0]).boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    // Unfocus from the panel: "lone" is unconnected, so it leaves the view.
+    await panel(page).getByRole("button", { name: /clear focus/ }).click();
+    await expect(page).not.toHaveURL(/focus=/);
+    await expect(card(page, n[0])).toHaveCount(0);
+    // Rest where "lone" was, then go Back: it lands under the pointer.
+    await page.mouse.move(x, y, { steps: 5 });
+    await page.waitForTimeout(200);
+    await page.goBack();
+    await expect(card(page, n[0])).toBeVisible();
+    await nudgeThroughGlide(page, x, y);
+    await settled(page);
+    await expect.poll(() => isUnder(page, n[0], x, y), { message: "lone did not land under the pointer" }).toBe(true);
+    await page.waitForTimeout(600);
+    await expect(page.getByTestId("node-popover")).toHaveCount(0);
+  });
+}
+
+// Two view changes in quick succession: the first one's arriving card keeps
+// fading in rather than snapping to full opacity when the second lands.
+test("a second view change mid-fade keeps the first one's arriving cards fading", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  await expect(card(page, g.a)).toBeVisible();
+  await page.waitForTimeout(500);
+  await recordArrival(page, g.f, g.a);
+  await page.getByLabel("show done").check();
+  await page.waitForTimeout(100);
+  await page.getByLabel("show unconnected").check();
+  await expect(card(page, g.e)).toBeVisible();
+  const samples = await recordedArrival(page);
+  const early = samples.filter((s) => s.t < 200);
+  expect(early.length).toBeGreaterThan(0);
+  expect(Math.max(...early.map((s) => s.arriving)), "the first change's arriving card snapped to full opacity").toBeLessThan(0.99);
+  expect(samples[samples.length - 1].arriving).toBe(1);
+});
+
+// While cards or the camera move, popovers wait: a deliberate hover during
+// the motion opens once everything stops, at the card's resting place, and
+// never mid-move (audits of #73).
+
+// The popover sits just below its card, or just above it near the bottom.
+async function expectPlacedAt(page: Page, n: Filed): Promise<void> {
+  const c = (await card(page, n).boundingBox())!;
+  const p = (await page.getByTestId("node-popover").locator("xpath=ancestor::*[@role='tooltip']").boundingBox())!;
+  const below = Math.abs(p.y - (c.y + c.height + 6)) < 2;
+  const above = Math.abs(p.y + p.height - (c.y - 6)) < 2;
+  expect(below || above, "the popover isn't placed at its card's resting place").toBe(true);
+}
+
+test("pointing at a card during a long zoom opens its popover only when the zoom ends", async ({ page }) => {
+  const { project, n } = await cameraProject("pop-zoom", ["zoom a", "zoom b", "zoom c"], [[0, 1], [1, 2]]);
+  await openCamera(page, project, n[0]);
+  const box = (await card(page, n[1]).boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  // Start next to the card, on empty canvas, and begin zooming.
+  await page.mouse.move(x, box.y - 30, { steps: 3 });
+  const popover = page.getByTestId("node-popover");
+  let movedOn = false;
+  const until = Date.now() + 1400;
+  // Wheel events 80ms apart keep it one gesture (React Flow ends one after
+  // 150ms without a wheel event).
+  while (Date.now() < until) {
+    await page.mouse.wheel(0, -15);
+    await page.waitForTimeout(80);
+    if (!movedOn && Date.now() > until - 1200) {
+      // Mid-gesture, point at the card for real.
+      await page.mouse.move(x, y, { steps: 3 });
+      movedOn = true;
+    }
+    expect(await popover.count(), "a popover opened mid-zoom").toBe(0);
+  }
+  // The gesture ends 150ms after the last wheel event; then it opens.
+  await expect(popover).toBeVisible();
+  await expectPlacedAt(page, n[1]);
+});
+
+test("pointing at a card as a glide starts opens its popover only when the glide ends", async ({ page }) => {
+  // console#63's cut fixture: with "cut 2" brought to the middle, cutting
+  // "cut 2 > cut 3" glides the chain's tail while "cut 2" stays put.
+  const { project, n } = await cameraProject("pop-glide", ["cut 1", "cut 2", "cut 3", "cut 4", "pair 1", "pair 2"], [[0, 1], [1, 2], [2, 3], [4, 5]]);
+  await openCamera(page, project, n[0]);
+  await bringToMiddle(page, n[1], false);
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 3 });
+  const box = (await card(page, n[1]).boundingBox())!;
+  unlink(project, n[1], n[2]);
+  await refetch(page);
+  // The moment the glide starts, point at "cut 2".
+  await page.waitForFunction(() => !!document.querySelector(".graph-animating"), undefined, { polling: "raf", timeout: 20000 });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 2 });
+  const popover = page.getByTestId("node-popover");
+  // No popover while the glide runs.
+  while (await page.evaluate(() => !!document.querySelector(".graph-animating"))) {
+    expect(await popover.count(), "a popover opened mid-glide").toBe(0);
+    await page.waitForTimeout(16);
+  }
+  // Then it opens, at the card's resting place.
+  await expect(popover).toBeVisible();
+  await expectPlacedAt(page, n[1]);
+});
+
+// The end of a glide notes where the pointer rests, and a deferred open
+// checks the pointer is still on its card (fourth audit of #73). On the
+// cut fixture with "cut 2" held in the middle, cutting "cut 2 > cut 3"
+// glides "cut 3" a row down and two columns left: (-320, +88) on the
+// canvas.
+async function cutGlide(page: Page, tag: string) {
+  const { project, n } = await cameraProject(tag, ["cut 1", "cut 2", "cut 3", "cut 4", "pair 1", "pair 2"], [[0, 1], [1, 2], [2, 3], [4, 5]]);
+  await openCamera(page, project, n[0]);
+  await bringToMiddle(page, n[1], false);
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 3 });
+  const zoom = await page.locator(".react-flow__viewport").evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
+  const c2 = (await card(page, n[1]).boundingBox())!;
+  const c3 = (await card(page, n[2]).boundingBox())!;
+  const start = async () => {
+    unlink(project, n[1], n[2]);
+    await refetch(page);
+    await page.waitForFunction(() => !!document.querySelector(".graph-animating"), undefined, { polling: "raf", timeout: 20000 });
+  };
+  return {
+    n,
+    start,
+    // "cut 3"'s center now, and where it will come to rest ("cut 2" doesn't move).
+    c3Now: { x: c3.x + c3.width / 2, y: c3.y + c3.height / 2 },
+    c3Later: { x: c2.x + c2.width / 2 - 320 * zoom, y: c2.y + c2.height / 2 + 88 * zoom },
+  };
+}
+
+test("a card that glides under a pointer resting since mid-glide opens no popover", async ({ page }) => {
+  const { n, start, c3Later } = await cutGlide(page, "pop-landing");
+  await start();
+  // Move to where "cut 3" will land, and rest there.
+  await page.mouse.move(c3Later.x, c3Later.y, { steps: 2 });
+  await settled(page);
+  expect(await isUnder(page, n[2], c3Later.x, c3Later.y), "cut 3 did not land under the pointer").toBe(true);
+  // A twitch within the tolerance: the browser's late hover update, made
+  // deterministic.
+  await page.mouse.move(c3Later.x + 1, c3Later.y);
+  await page.mouse.move(c3Later.x, c3Later.y);
+  await page.waitForTimeout(800);
+  await expect(page.getByTestId("node-popover")).toHaveCount(0);
+});
+
+test("a deferred popover doesn't open on a card that glided away from the pointer", async ({ page }) => {
+  const { start, c3Now } = await cutGlide(page, "pop-glided-away");
+  await start();
+  // Point at "cut 3" as it starts to glide away, and stay.
+  await page.mouse.move(c3Now.x, c3Now.y, { steps: 2 });
+  const popover = page.getByTestId("node-popover");
+  const until = Date.now() + 900;
+  while (Date.now() < until) {
+    expect(await popover.count(), "a popover appeared for a card no longer under the pointer").toBe(0);
+    await page.waitForTimeout(16);
+  }
 });

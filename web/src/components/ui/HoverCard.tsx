@@ -1,5 +1,45 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+
+// Where the pointer rested when the last close signal came (noteRest), and
+// where it really is, from actual pointer movement and presses. Shared by
+// every HoverCard on the page: there is one pointer.
+type Spot = { x: number; y: number };
+let pointer: Spot | undefined;
+let restSpot: Spot | undefined;
+// A hand on a mouse twitches; moving less than this from the resting spot
+// is still resting.
+const REST_TOLERANCE = 4;
+const nearRest = (e: { clientX: number; clientY: number }) =>
+  !!restSpot && Math.hypot(e.clientX - restSpot.x, e.clientY - restSpot.y) <= REST_TOLERANCE;
+if (typeof window !== "undefined") {
+  const track = (e: PointerEvent) => {
+    pointer = { x: e.clientX, y: e.clientY };
+    if (restSpot && !nearRest(e)) restSpot = undefined;
+  };
+  // pointerdown too: a touch tap moves no pointer before it lands.
+  window.addEventListener("pointermove", track, { capture: true, passive: true });
+  window.addEventListener("pointerdown", track, { capture: true, passive: true });
+  // Leaving the window is really leaving: coming back, even at the same
+  // point, is a deliberate return, so the resting spot is forgotten.
+  document.addEventListener("pointerout", (e) => {
+    // Not touch: a touch tap also ends in a pointerout with no related
+    // target, which would forget the position the tap just recorded. A
+    // mouse or a hovering pen leaving the window is really leaving.
+    if (e.relatedTarget === null && e.pointerType !== "touch") {
+      restSpot = undefined;
+      pointer = undefined;
+    }
+  });
+}
+
+// Notes where the pointer rests now: until it really moves away, an enter
+// near this spot opens no popover. A canvas calls it, at once and before it
+// moves anything, whenever its cards may move under the pointer (a pan, a
+// click, a new layout), so it holds however many cards are replaced.
+export function noteRest(): void {
+  restSpot = pointer;
+}
 
 // A card that opens under whatever it wraps, on hover or keyboard focus,
 // after a short pause so sweeping the mouse across a row does not flicker.
@@ -9,14 +49,32 @@ import { createPortal } from "react-dom";
 //
 // closeDelay keeps it open briefly after the pointer leaves the anchor, so
 // the pointer can cross into a card that holds something to click. A change
-// in closeKey closes it at once: a canvas that pans or zooms passes a value
-// that changes when it moves, so a card never floats where its anchor was.
+// in closeKey closes it at once: a canvas passes a value that changes
+// whenever its cards may move under the pointer (a pan, a click, a new
+// layout), so a card never floats where its anchor was.
+//
+// A popover closed that way doesn't come back on its own. When cards move
+// under a resting pointer, a browser updates hover and fires mouseenter on
+// whatever arrives there, though the user pointed at nothing; it does the
+// same when a hand twitches. So the canvas notes where the pointer rests
+// (noteRest), and an enter within a few pixels of that spot opens nothing.
+// Moving inside the card fires no new enter, so it stays shut; leaving and
+// coming back is an enter away from the spot, so it opens. Real movement
+// away from the spot forgets it, so pointing at another card works at
+// once. Keyboard focus is always deliberate and always opens.
+//
+// While `moving` is true (the canvas's cards or camera are in motion) a
+// popover never opens: it would be placed where its anchor is mid-move
+// and left behind. A deliberate hover during the motion isn't lost: its
+// open waits, and happens as soon as `moving` turns false, at the
+// anchor's resting place, if the pointer is still on it.
 export function HoverCard({
   children,
   card,
   delay = 120,
   closeDelay = 0,
   closeKey,
+  moving = false,
   className,
 }: {
   children: ReactNode;
@@ -24,6 +82,7 @@ export function HoverCard({
   delay?: number;
   closeDelay?: number;
   closeKey?: unknown;
+  moving?: boolean;
   className?: string;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -31,29 +90,79 @@ export function HoverCard({
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; above: boolean }>({ left: 0, top: 0, above: false });
 
+  // `moving` as of now, for the open timer, which reads it when it fires.
+  const movingRef = useRef(moving);
+  movingRef.current = moving;
+  // The pointer is on the anchor by the user's doing (an enter away from
+  // the resting spot, or keyboard focus), and an open is due.
+  const wanted = useRef(false);
+  // The open delay passed while things were moving: open when they stop.
+  const deferred = useRef(false);
+
+  // Whether the user is on the anchor at this moment: the pointer inside
+  // it, or keyboard focus in it. Checked whenever an open is about to
+  // happen, because a browser reports hover late when the anchor itself
+  // moves: it may have glided away from a still pointer without a
+  // mouseleave yet. With no pointer position known, trust the enter.
+  const stillOn = () => {
+    const a = anchor.current;
+    if (!a) return false;
+    if (a.contains(document.activeElement)) return true;
+    if (!pointer) return true;
+    const r = a.getBoundingClientRect();
+    return pointer.x >= r.left && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
+  };
+  const place = () => {
+    const r = anchor.current?.getBoundingClientRect();
+    if (!r) return;
+    const above = window.innerHeight - r.bottom < 300 && r.top > 300;
+    setPos({ left: Math.min(Math.max(8, r.left), window.innerWidth - 392), top: above ? r.top - 6 : r.bottom + 6, above });
+    setOpen(true);
+  };
   const show = () => {
     window.clearTimeout(timer.current);
+    wanted.current = true;
+    deferred.current = false;
     timer.current = window.setTimeout(() => {
-      const r = anchor.current?.getBoundingClientRect();
-      if (!r) return;
-      const above = window.innerHeight - r.bottom < 300 && r.top > 300;
-      setPos({ left: Math.min(Math.max(8, r.left), window.innerWidth - 392), top: above ? r.top - 6 : r.bottom + 6, above });
-      setOpen(true);
+      if (!wanted.current) return;
+      if (movingRef.current) deferred.current = true;
+      else if (stillOn()) place();
     }, delay);
   };
   const hide = () => {
     window.clearTimeout(timer.current);
+    wanted.current = false;
+    deferred.current = false;
     if (closeDelay > 0) timer.current = window.setTimeout(() => setOpen(false), closeDelay);
     else setOpen(false);
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  const enter = (e: MouseEvent) => {
+    if (nearRest(e)) return;
+    show();
+  };
+  // Motion has stopped: an open that came due during it happens now, if
+  // the pointer is still on the anchor (or focus is in it). The anchor may
+  // have glided away from a still pointer before the browser said so.
   useEffect(() => {
+    if (moving || !deferred.current) return;
+    deferred.current = false;
+    if (wanted.current && stillOn()) place();
+  }, [moving]);
+  // A close signal (cards about to move): close, and drop any open that was
+  // due; the pointer is resting now, as far as this card is concerned.
+  const closeKeyRef = useRef(closeKey);
+  useEffect(() => {
+    if (Object.is(closeKeyRef.current, closeKey)) return;
+    closeKeyRef.current = closeKey;
     window.clearTimeout(timer.current);
+    wanted.current = false;
+    deferred.current = false;
     setOpen(false);
   }, [closeKey]);
 
   return (
-    <span ref={anchor} className={className} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
+    <span ref={anchor} className={className} onMouseEnter={enter} onMouseLeave={hide} onFocus={show} onBlur={hide}>
       {children}
       {open &&
         createPortal(
