@@ -47,6 +47,8 @@ interface CardData extends Record<string, unknown> {
   moved: number;
   // Cards or the camera are in motion: popovers wait to open (HoverCard).
   moving: boolean;
+  // Not a hit for the filter: drawn faded, in place (console#12).
+  dimmed: boolean;
 }
 
 // Sized in pixels, not rem, so it is always HANDLE: nodeHandles gives
@@ -79,7 +81,7 @@ function nodeHandles(width: number, height: number, inset: number): NodeHandle[]
 const CARD_HANDLES = nodeHandles(CARD_WIDTH, CARD_HEIGHT, 1);
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
-  const { node, state, parent, focused, onChain, waiting, onOpen, moved, moving } = data;
+  const { node, state, parent, focused, onChain, waiting, onOpen, moved, moving, dimmed } = data;
   const style = stateStyle[state];
   const closed = state === "done" || state === "dropped";
   return (
@@ -93,9 +95,11 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
     >
       <div
         data-card
+        data-dimmed={dimmed}
         style={{ width: CARD_WIDTH, height: CARD_HEIGHT, paddingLeft: BAR_WIDTH + 8 }}
         className={cn(
-          "relative isolate flex cursor-pointer flex-col justify-center gap-0.5 rounded-md border bg-surface py-1.5 pr-2.5 text-left",
+          "relative isolate flex cursor-pointer flex-col justify-center gap-0.5 rounded-md border bg-surface py-1.5 pr-2.5 text-left transition-opacity duration-150 motion-reduce:transition-none",
+          dimmed && "opacity-25",
           focused ? "border-accent ring-2 ring-accent/40" : onChain ? "border-accent/60" : "border-border hover:border-border-strong",
         )}
       >
@@ -149,18 +153,23 @@ interface BoxData extends Record<string, unknown> {
   width: number;
   height: number;
   depth: number;
+  // Neither a hit nor around one: drawn faded (console#12).
+  dimmed: boolean;
 }
 
 // An epic, drawn around the children it holds. Its own edges attach to its
 // sides, so a dependency on a whole epic reads as one.
 function Box({ data }: NodeProps<FlowNode<BoxData>>) {
-  const { node, state, focused, width, height, depth } = data;
+  const { node, state, focused, width, height, depth, dimmed } = data;
   const style = stateStyle[state];
   return (
     <div
+      data-box
+      data-dimmed={dimmed}
       style={{ width, height }}
       className={cn(
-        "rounded-lg border border-dashed",
+        "rounded-lg border border-dashed transition-opacity duration-150 motion-reduce:transition-none",
+        dimmed && "opacity-25",
         depth % 2 === 0 ? "bg-surface-2/40" : "bg-surface-3/40",
         focused ? "border-accent" : "border-border-strong",
       )}
@@ -276,9 +285,13 @@ export interface GraphCanvasProps {
   // The project drawn. A relayout within it glides (a refresh or a view
   // change); switching to another project cuts straight to its layout.
   project?: string;
+  // Drawn ids the filter dims: faded in place, never moved or hidden, so
+  // filtering leaves the layout and the camera alone. An edge with a dimmed
+  // end is dimmed too.
+  dimmed?: Set<string>;
 }
 
-function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "" }: GraphCanvasProps) {
+function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", dimmed }: GraphCanvasProps) {
   // The latest layout and the view it was computed for. ReactFlow stays
   // mounted across layouts, so its viewport, wherever the user (or a filter
   // camera) left it, survives a relayout.
@@ -472,6 +485,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
             width,
             height,
             depth: depthOf(id),
+            dimmed: !!dimmed?.has(id),
           } satisfies BoxData,
           // Size and handles given, not left to be measured: see nodeHandles.
           width,
@@ -503,6 +517,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           onOpen: () => onSelect(id),
           moved,
           moving: animating || cameraMoving,
+          dimmed: !!dimmed?.has(id),
         } satisfies CardData,
         // Size and handles given, not left to be measured: see nodeHandles.
         width: CARD_WIDTH,
@@ -515,7 +530,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       });
     }
     return out;
-  }, [laid, graph, focus, chain, onSelect, moved, entering, animating, cameraMoving]);
+  }, [laid, graph, focus, chain, onSelect, moved, entering, animating, cameraMoving, dimmed]);
 
   const flowEdges = useMemo<FlowEdge[]>(
     () =>
@@ -530,9 +545,10 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: hot ? "var(--color-accent)" : "var(--color-border-strong)" },
           style: { stroke: hot ? "var(--color-accent)" : "var(--color-border-strong)", strokeWidth: hot ? 2 : 1.25 },
           zIndex: hot ? 2 : 1,
+          className: dimmed?.has(from) || dimmed?.has(to) ? "graph-dimmed" : undefined,
         };
       }),
-    [laid, chain],
+    [laid, chain, dimmed],
   );
 
   return (

@@ -145,6 +145,55 @@ export function matches(node: Node, f: GraphFilter, ctx: MatchContext): boolean 
   return true;
 }
 
+// How a facet holds one value: included, excluded, or not at all.
+export type ValueMode = "include" | "exclude" | "off";
+
+export const modeOf = <T>(f: Facet<T>, v: T): ValueMode =>
+  f.include.includes(v) ? "include" : f.exclude.includes(v) ? "exclude" : "off";
+
+// A chip's click: off → include → exclude → off. Changes the facet in place.
+export function cycleValue<T>(f: Facet<T>, v: T): void {
+  const mode = modeOf(f, v);
+  if (mode === "include") f.include.splice(f.include.indexOf(v), 1);
+  if (mode === "exclude") f.exclude.splice(f.exclude.indexOf(v), 1);
+  if (mode === "off") f.include.push(v);
+  if (mode === "include") f.exclude.push(v);
+}
+
+// A filter that includes done or dropped asks for closed nodes, so the page
+// draws them whatever its "show done" toggle says; otherwise every hit would
+// be hidden and the canvas empty.
+export function showsClosed(f: GraphFilter): boolean {
+  return f.state.include.some((s) => s === "done" || s === "dropped");
+}
+
+// What a filter does to the drawn graph: the drawn ids that are hits, and the
+// drawn ids to dim. Every non-hit is dimmed, except an epic box with a hit
+// somewhere inside it: the box stays lit as the context its hits sit in.
+// Dimming never changes what is drawn, so the layout and camera hold still.
+export function filterHits(
+  drawn: Iterable<string>,
+  f: GraphFilter,
+  ctx: MatchContext,
+  boxes?: Set<string>,
+): { hits: Set<string>; dimmed: Set<string> } {
+  const hits = new Set<string>();
+  const lit = new Set<string>();
+  const all = [...drawn];
+  for (const id of all) {
+    const n = ctx.graph.nodes.get(id);
+    if (!n || !matches(n, f, ctx)) continue;
+    hits.add(id);
+    lit.add(id);
+    const seen = new Set([id]);
+    for (let p = ctx.graph.nodes.get(n.parentId); p && !seen.has(p.id); p = ctx.graph.nodes.get(p.parentId)) {
+      seen.add(p.id);
+      if (boxes?.has(p.id)) lit.add(p.id);
+    }
+  }
+  return { hits, dimmed: new Set(all.filter((id) => !lit.has(id))) };
+}
+
 // ── URL ─────────────────────────────────────────────────────────────────────
 //
 // One param per facet, values comma-separated, an excluded value prefixed
@@ -161,6 +210,22 @@ export function matches(node: Node, f: GraphFilter, ctx: MatchContext): boolean 
 // holding those doesn't round-trip; console#12's controls should never
 // build one. The query is kept exactly as typed, spaces and all, so a
 // search box bound to ?q= can type "pop over"; matching and isEmpty trim it.
+
+// Every param the filter owns, so closing filter mode can take them all
+// out of the address.
+export const filterParams = [
+  "q",
+  "qBody",
+  "qComments",
+  "labels",
+  "labelsMode",
+  "kind",
+  "state",
+  "priority",
+  "gate",
+  "epic",
+  "assignee",
+] as const satisfies readonly (keyof FilterSearch)[];
 
 // A type, not an interface, so it passes where a Record of params is wanted.
 export type FilterSearch = {

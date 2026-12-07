@@ -1551,3 +1551,326 @@ test("a deferred popover doesn't open on a card that glided away from the pointe
     await page.waitForTimeout(16);
   }
 });
+
+// Filter mode (console#12), in a project of its own:
+//   epic ⊃ { b, c }
+//   a ─► b ─► c      a ─► d      a ─► z (dropped)
+// a: ui; b: ui, backend, a bug; c: a chore; d: backend, a bug.
+test.describe("filter mode", () => {
+  const fp = `${slug}-filter`;
+  const f = {} as Record<"epic" | "a" | "b" | "c" | "d" | "z", Filed>;
+  test.beforeAll(() => {
+    skift(["project", "create", fp, "--slug", fp]);
+    f.epic = create("filter epic", undefined, fp);
+    f.a = create("alpha", undefined, fp);
+    f.b = create("beta", f.epic, fp);
+    f.c = create("gamma", f.epic, fp);
+    f.d = create("delta", undefined, fp);
+    f.z = create("zeta, dropped", undefined, fp);
+    for (const [from, to] of [[f.a, f.b], [f.b, f.c], [f.a, f.d], [f.a, f.z]] as const) skift(["link", from.reference, to.reference, "-p", fp]);
+    skift(["update", f.a.reference, "--label", "ui", "-p", fp]);
+    skift(["update", f.b.reference, "--label", "ui", "--label", "backend", "--kind", "bug", "-p", fp]);
+    skift(["update", f.c.reference, "--kind", "chore", "-p", fp]);
+    skift(["update", f.d.reference, "--label", "backend", "--kind", "bug", "-p", fp]);
+    skift(["drop", f.z.reference, "--reason", "no_longer_relevant", "-p", fp]);
+  });
+
+  const visit = async (page: Page, query = "") => {
+    await page.goto(`${state.baseURL}/projects/${fp}${query}`);
+    await expect(card(page, f.a).or(card(page, f.z)).first()).toBeVisible();
+  };
+  const filterPanel = (page: Page) => page.getByTestId("filter-panel");
+  // A card's or box's dimmed flag, from its drawn element.
+  const dimFlag = (page: Page, n: Filed) => card(page, n).locator("[data-dimmed]");
+  async function expectDims(page: Page, lit: Filed[], dim: Filed[]) {
+    for (const n of lit) await expect(dimFlag(page, n), `${n.reference} lit`).toHaveAttribute("data-dimmed", "false");
+    for (const n of dim) await expect(dimFlag(page, n), `${n.reference} dimmed`).toHaveAttribute("data-dimmed", "true");
+  }
+  const all = () => [f.epic, f.a, f.b, f.c, f.d];
+
+  test("Filter by label and close: non-hits dim in place, closing clears, reopening and Back restore", async ({ page }) => {
+    await visit(page);
+    await settled(page);
+    const before = await card(page, f.c).boundingBox();
+    await page.getByTestId("filter-toggle").click();
+    await expect(filterPanel(page)).toBeVisible();
+    // The button is an icon, named for both its jobs; the match count sits
+    // just under the panel's heading, above the controls.
+    await expect(page.getByTestId("filter-toggle")).toHaveText("");
+    await expect(page.getByRole("button", { name: "Search and filter" })).toBeVisible();
+    const count = (await page.getByTestId("filter-count").boundingBox())!;
+    expect(count.y).toBeLessThan((await page.getByTestId("filter-text").boundingBox())!.y);
+    await page.getByTestId("filter-labels-ui").click();
+    // Cards without "ui" dim; b's epic box stays lit around its hit.
+    await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
+    await expect(page).toHaveURL(/[?&]filter=true/);
+    await expect(page).toHaveURL(/[?&]labels=ui(&|$)/);
+    // An edge with a dimmed end dims with it; one between hits doesn't.
+    await expect(edge(page, f.b, f.c)).toHaveClass(/graph-dimmed/);
+    await expect(edge(page, f.a, f.b)).not.toHaveClass(/graph-dimmed/);
+    // Dimming moves nothing.
+    expect(await card(page, f.c).boundingBox()).toEqual(before);
+
+    await page.getByTestId("filter-close").click();
+    await expect(filterPanel(page)).toHaveCount(0);
+    await expectDims(page, all(), []);
+    await expect(page).not.toHaveURL(/labels=|filter=/);
+
+    await page.getByTestId("filter-toggle").click();
+    await expect(page.getByTestId("filter-labels-ui")).toHaveAttribute("data-mode", "include");
+    await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
+
+    await page.getByTestId("filter-close").click();
+    await expectDims(page, all(), []);
+    await page.goBack();
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(page.getByTestId("filter-labels-ui")).toHaveAttribute("data-mode", "include");
+    await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
+  });
+
+  test("excluding a kind dims exactly the nodes of that kind", async ({ page }) => {
+    await visit(page, "?filter=1");
+    const bug = page.getByTestId("filter-kind-bug");
+    await bug.click();
+    await expect(bug).toHaveAttribute("data-mode", "include");
+    await bug.click();
+    await expect(bug).toHaveAttribute("data-mode", "exclude");
+    await expect(page).toHaveURL(/[?&]kind=-bug(&|$)/);
+    await expectDims(page, [f.epic, f.a, f.c], [f.b, f.d]);
+    await bug.click();
+    await expect(bug).toHaveAttribute("data-mode", "off");
+    await expectDims(page, all(), []);
+  });
+
+  test("opening filter mode clears the focus and shows the whole project", async ({ page }) => {
+    await visit(page, `?focus=${f.b.number}`);
+    await expect(card(page, f.d)).toHaveCount(0);
+    await page.getByTestId("filter-toggle").click();
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(page).not.toHaveURL(/focus=/);
+    await expect(card(page, f.d)).toBeVisible();
+  });
+
+  test("Focusing a hit leaves filter mode", async ({ page }) => {
+    await visit(page, "?filter=1&labels=ui");
+    await expectDims(page, [f.a, f.b], [f.c, f.d]);
+    await card(page, f.b).click();
+    await expect(page).toHaveURL(new RegExp(`focus=${f.b.number}`));
+    await expect(page).not.toHaveURL(/labels=|filter=/);
+    await expect(filterPanel(page)).toHaveCount(0);
+    await expect(page.getByTestId("node-detail")).toBeVisible();
+    await expect(page.locator('[data-dimmed="true"]')).toHaveCount(0);
+  });
+
+  test("reset clears every control and un-dims everything", async ({ page }) => {
+    await visit(page, "?filter=1&labels=ui&labelsMode=all&kind=-chore&state=ready&priority=p2&gate=none&epic=-1&q=al&qBody=1");
+    await expect(page.locator('[data-dimmed="true"]').first()).toBeVisible();
+    await page.getByTestId("filter-reset").click();
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+    await expect(page.getByTestId("filter-text-body")).not.toBeChecked();
+    await expect(filterPanel(page).locator('[data-mode="include"], [data-mode="exclude"]')).toHaveCount(0);
+    await expect(page.getByTestId("filter-gate-any")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("filter-labelsMode-any")).toHaveAttribute("aria-pressed", "true");
+    await expectDims(page, all(), []);
+    const params = [...new URL(page.url()).searchParams.keys()];
+    expect(params).toEqual(["filter"]);
+  });
+
+  test("typing searches titles, reaching the URL without adding history", async ({ page }) => {
+    await visit(page, "?filter=1");
+    const length = await page.evaluate(() => history.length);
+    await page.getByTestId("filter-text").pressSequentially("gamma", { delay: 40 });
+    await expect(page).toHaveURL(/[?&]q=gamma(&|$)/);
+    await expectDims(page, [f.c, f.epic], [f.a, f.b, f.d]);
+    expect(await page.evaluate(() => history.length)).toBe(length);
+    // Spaces survive the round trip through the address.
+    await page.getByTestId("filter-text").fill("gam ma");
+    await expect(page).toHaveURL(/[?&]q=gam(\+|%20)ma(&|$)/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("gam ma");
+  });
+
+  test('"/" opens filter mode with the cursor in the text box, Escape closes it, and "/" typed in a field is just text', async ({ page }) => {
+    await visit(page);
+    const find = page.getByPlaceholder("focus #…");
+    await find.click();
+    await page.keyboard.press("/");
+    await expect(find).toHaveValue("/");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 } });
+    await page.keyboard.press("/");
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await expect(page).not.toHaveURL(/filter=/);
+  });
+
+  test("a filter that includes dropped draws dropped nodes, with show done off", async ({ page }) => {
+    await visit(page, "?filter=1&state=dropped");
+    await expect(card(page, f.z)).toBeVisible();
+    await expectDims(page, [f.z], [f.a, f.b, f.c, f.d, f.epic]);
+    await expect(page.getByTestId("filter-count")).toHaveText("1 of 6 drawn match");
+  });
+
+  test("on a phone the button is absent, a filter link still applies, and its chip clears it", async ({ page }) => {
+    await page.setViewportSize({ width: 393, height: 852 });
+    await visit(page, "?labels=ui");
+    // Rendered, but hidden below md along with the side panel.
+    await expect(page.getByTestId("filter-toggle")).toHaveCount(1);
+    await expect(page.getByTestId("filter-toggle")).toBeHidden();
+    await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
+    const chip = page.getByTestId("filter-chip");
+    await expect(chip).toBeVisible();
+    await expect(chip).toContainText("Filtered · 2 matches");
+    await chip.getByRole("button", { name: "clear" }).click();
+    await expect(chip).toHaveCount(0);
+    await expect(page).not.toHaveURL(/labels=/);
+    await expectDims(page, all(), []);
+  });
+  test("opening filter mode keeps a filter the link already applies", async ({ page }) => {
+    await visit(page, "?labels=ui");
+    await expectDims(page, [f.a, f.b], [f.c, f.d]);
+    await page.getByTestId("filter-toggle").click();
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(page.getByTestId("filter-labels-ui")).toHaveAttribute("data-mode", "include");
+    await expect(page).toHaveURL(/[?&]labels=ui(&|$)/);
+    await expectDims(page, [f.a, f.b], [f.c, f.d]);
+  });
+
+  test("Back mid-typing drops the pending text rather than writing it into the entry Back lands on", async ({ page }) => {
+    await visit(page, "?filter=1");
+    await page.getByTestId("filter-labels-ui").click();
+    await expect(page).toHaveURL(/labels=ui/);
+    await page.getByTestId("filter-text").fill("alpha");
+    await page.goBack();
+    await expect(page).not.toHaveURL(/labels=ui/);
+    await page.waitForTimeout(600);
+    await expect(page).not.toHaveURL(/q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+  });
+
+  for (const how of ["close", "Escape", "a card click"] as const) {
+    test(`leaving filter mode by ${how} mid-typing keeps the text, for reopening and for Back`, async ({ page }) => {
+      await visit(page, "?filter=1");
+      await page.getByTestId("filter-text").fill("gamma");
+      if (how === "close") await page.getByTestId("filter-close").click();
+      else if (how === "Escape") await page.keyboard.press("Escape");
+      else await card(page, f.a).click();
+      await expect(filterPanel(page)).toHaveCount(0);
+      await page.waitForTimeout(600);
+      // The pending write never comes back to reopen filter mode.
+      await expect(page).not.toHaveURL(/filter=|q=/);
+      await page.goBack();
+      await expect(page).toHaveURL(/[?&]q=gamma(&|$)/);
+      await expect(page.getByTestId("filter-text")).toHaveValue("gamma");
+      if (how === "close") {
+        await page.getByTestId("filter-close").click();
+        await page.getByTestId("filter-toggle").click();
+        await expect(page.getByTestId("filter-text")).toHaveValue("gamma");
+      }
+    });
+  }
+
+  test("Escape during text composition, or already used, leaves filter mode open", async ({ page }) => {
+    await visit(page, "?filter=1");
+    const text = page.getByTestId("filter-text");
+    await text.click();
+    await text.dispatchEvent("keydown", { key: "Escape", isComposing: true, bubbles: true });
+    await page.evaluate(() => {
+      const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      e.preventDefault();
+      document.body.dispatchEvent(e);
+    });
+    await page.waitForTimeout(200);
+    await expect(filterPanel(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+  });
+
+  test("a link carrying both filter mode and a focus searches the whole project", async ({ page }) => {
+    await visit(page, `?filter=1&focus=${f.c.number}&labels=ui`);
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(card(page, f.d)).toBeVisible();
+    await expect(page.getByText("waits on", { exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("filter-count")).toHaveText("2 of 5 drawn match");
+  });
+
+  test("coming back to filter mode by Back doesn't take the cursor; an explicit open does", async ({ page }) => {
+    await visit(page);
+    await page.getByTestId("filter-toggle").click();
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await card(page, f.a).click();
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(filterPanel(page)).toBeVisible();
+    await page.waitForTimeout(200);
+    await expect(page.getByTestId("filter-text")).not.toBeFocused();
+  });
+
+  test('"/" opens filter mode with a checkbox focused; Cmd/Ctrl+F does not', async ({ page }) => {
+    await visit(page);
+    // A guard for later: no handler here looks at "f" today, and the
+    // browser's find must stay the browser's.
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.getByLabel("show done").focus();
+    await page.keyboard.press("/");
+    await expect(filterPanel(page)).toBeVisible();
+  });
+
+  test("a filter that brings closed nodes in refits the camera, as show done does", async ({ page }) => {
+    await visit(page, "?filter=1");
+    await settled(page);
+    // Pan everything off screen, so only a refit brings it back.
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + 40, pane.y + pane.height - 40);
+    await page.mouse.down();
+    await page.mouse.move(pane.x + pane.width - 10, pane.y + 10, { steps: 10 });
+    await page.mouse.up();
+    await settled(page);
+    expect(await within(card(page, f.a), page.locator(".react-flow__pane"))).toBe(false);
+    await page.getByTestId("filter-state-dropped").click();
+    await expect(card(page, f.z)).toBeVisible();
+    await settled(page);
+    expect(await within(card(page, f.z), page.locator(".react-flow__pane"))).toBe(true);
+  });
+
+  test("each chip names its state to assistive technology", async ({ page }) => {
+    await visit(page, "?filter=1");
+    const bug = page.getByTestId("filter-kind-bug");
+    await expect(bug).toHaveAccessibleName("bug, 2 nodes, not filtered");
+    await expect(bug).toHaveAttribute("aria-pressed", "false");
+    await bug.click();
+    await expect(bug).toHaveAccessibleName("bug, 2 nodes, included");
+    await expect(bug).toHaveAttribute("aria-pressed", "true");
+    await bug.click();
+    await expect(bug).toHaveAccessibleName("bug, 2 nodes, excluded");
+    await expect(bug).toHaveAttribute("aria-pressed", "mixed");
+  });
+  test("reset mid-typing clears the text that hadn't reached the URL yet", async ({ page }) => {
+    await visit(page, "?filter=1");
+    await page.getByTestId("filter-text").fill("gam");
+    await page.getByTestId("filter-reset").click();
+    await page.waitForTimeout(600);
+    await expect(page).not.toHaveURL(/q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+  });
+
+  test("closing a link that carried filter mode and a focus returns to the whole project", async ({ page }) => {
+    await visit(page, `?filter=1&focus=${f.c.number}&labels=ui`);
+    await expect(card(page, f.d)).toBeVisible();
+    await page.getByTestId("filter-close").click();
+    await expect(filterPanel(page)).toHaveCount(0);
+    await expect(page).not.toHaveURL(/focus=|filter=|labels=/);
+    await expect(card(page, f.d)).toBeVisible();
+  });
+
+  test('"/" does nothing on a phone, where filter mode has no panel', async ({ page }) => {
+    await page.setViewportSize({ width: 393, height: 852 });
+    await visit(page);
+    await page.keyboard.press("/");
+    await page.waitForTimeout(200);
+    await expect(page).not.toHaveURL(/filter=/);
+  });
+});

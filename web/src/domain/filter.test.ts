@@ -4,7 +4,12 @@ import { defaultParseSearch, defaultStringifySearch } from "@tanstack/react-rout
 import { AssigneeKind, NodeSchema, Priority, Status, type Node } from "@/gen/skift/v1/skift_pb";
 import { buildGraph, nodeStates } from "./graph";
 import {
+  cycleValue,
+  modeOf,
   emptyFilter,
+  filterHits,
+  filterParams,
+  showsClosed,
   filterFromSearch,
   filterToSearch,
   isEmpty,
@@ -385,5 +390,69 @@ describe("the URL", () => {
 
   it("keeps a value once when the address repeats it", () => {
     expect(filterFromSearch({ kind: "bug,bug,-bug,-bug" }).kind).toEqual({ include: ["bug"], exclude: ["bug"] });
+  });
+});
+
+describe("filterHits", () => {
+  // epic(1) ⊃ sub(2) ⊃ deep(3); other(4) ⊃ loose(5); root(6).
+  const drawn = ["epic", "sub", "deep", "other", "loose", "root"];
+  const boxes = new Set(["epic", "sub", "other"]);
+  const titled = (q: string) => filter((f) => (f.text.query = q));
+
+  it("dims every drawn non-hit, and lights the boxes around a hit", () => {
+    const { hits, dimmed } = filterHits(drawn, titled("deep"), ctx, boxes);
+    expect([...hits]).toEqual(["deep"]);
+    expect([...dimmed]).toEqual(["other", "loose", "root"]);
+  });
+
+  it("lights only boxes: drawn flat, an epic with a hit inside is dimmed like any non-hit", () => {
+    expect([...filterHits(drawn, titled("deep"), ctx).dimmed]).toEqual(["epic", "sub", "other", "loose", "root"]);
+  });
+
+  it("dims nothing for the empty filter, and only looks at what is drawn", () => {
+    expect(filterHits(drawn, emptyFilter(), ctx, boxes).dimmed.size).toBe(0);
+    const { hits, dimmed } = filterHits(["other", "root"], titled("deep"), ctx, boxes);
+    expect(hits.size).toBe(0);
+    expect([...dimmed]).toEqual(["other", "root"]);
+  });
+});
+
+describe("showsClosed", () => {
+  it("is true only when the state facet includes done or dropped", () => {
+    expect(showsClosed(filter((f) => f.state.include.push("done")))).toBe(true);
+    expect(showsClosed(filter((f) => f.state.include.push("ready", "dropped")))).toBe(true);
+    expect(showsClosed(filter((f) => f.state.exclude.push("done")))).toBe(false);
+    expect(showsClosed(filter((f) => f.state.include.push("ready")))).toBe(false);
+    expect(showsClosed(emptyFilter())).toBe(false);
+  });
+});
+
+describe("filterParams", () => {
+  it("names every param a filter can put in the address", () => {
+    const full = filter((f) => {
+      Object.assign(f.text, { query: "x", body: true, comments: true });
+      f.labels.include.push("a", "b");
+      f.labels.mode = "all";
+      f.kind.include.push("bug");
+      f.state.include.push("done");
+      f.priority.include.push("p0");
+      f.gate = "only";
+      f.epic.include.push(1, 2);
+      f.assignee.include.push("u");
+    });
+    expect(Object.keys(filterToSearch(full)).sort()).toEqual([...filterParams].sort());
+  });
+});
+
+describe("cycleValue", () => {
+  it("cycles a value off, include, exclude, off, leaving the others alone", () => {
+    const f = { include: ["a"], exclude: ["b"] };
+    const seen = [modeOf(f, "x")];
+    for (let i = 0; i < 3; i++) {
+      cycleValue(f, "x");
+      seen.push(modeOf(f, "x"));
+    }
+    expect(seen).toEqual(["off", "include", "exclude", "off"]);
+    expect(f).toEqual({ include: ["a"], exclude: ["b"] });
   });
 });
