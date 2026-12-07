@@ -45,6 +45,10 @@ export interface FilterPanelProps {
   // Drawn hits, and how many nodes are drawn. Undefined hits: nothing filters.
   hits?: number;
   drawn: number;
+  // The search includes comments that aren't read: still loading, or the
+  // read failed. Either way a word only in a comment can't match yet, so
+  // the count says so (console#13).
+  comments?: "loading" | "failed";
   // Bumped when the cursor is wanted in the text box; takeTextFocus says
   // whether it still is (an explicit open asked), once.
   textFocus: number;
@@ -62,7 +66,7 @@ export interface FilterPanelProps {
 
 // The side panel in filter mode (console#12): the filter's controls, every
 // one of them a view of the address. The results list goes below them.
-export function FilterPanel({ graph, filter, hits, drawn, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose }: FilterPanelProps) {
+export function FilterPanel({ graph, filter, hits, drawn, comments, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose }: FilterPanelProps) {
   const nodes = useMemo(() => [...graph.nodes.values()], [graph]);
   const epics = useMemo(
     () => new Map([...graph.children.keys()].flatMap((id) => (graph.nodes.has(id) ? [[Number(graph.nodes.get(id)!.number), graph.nodes.get(id)!]] : []))),
@@ -100,8 +104,14 @@ export function FilterPanel({ graph, filter, hits, drawn, textFocus, takeTextFoc
           <X className="size-4" />
         </button>
       </div>
-      <p data-testid="filter-count" className="px-4 text-[11px] text-faint">
-        {hits === undefined ? "Nothing is filtered: choose a value, or type to search titles." : `${hits} of ${drawn} drawn match`}
+      <p data-testid="filter-count" data-comments={comments} className="px-4 text-[11px] text-faint">
+        {hits === undefined
+          ? "Nothing is filtered: choose a value, or type to search titles."
+          : comments === "loading"
+            ? `Loading comments… ${hits} of ${drawn} drawn match so far`
+            : comments === "failed"
+              ? `Comments couldn't be read: ${hits} of ${drawn} drawn match without them`
+              : `${hits} of ${drawn} drawn match`}
       </p>
       <div className="flex flex-col gap-3 px-4 pt-2 pb-3">
         <TextBox filter={filter} focus={textFocus} takeFocus={takeTextFocus} pending={pendingText} cancel={cancelText} onEdit={onEdit} />

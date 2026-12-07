@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createClient, type Transport } from "@connectrpc/connect";
 import { createQueryOptions } from "@connectrpc/connect-query";
 import { GraphService, View } from "@/gen/skift/v1/service_pb";
-import type { Edge, Node } from "@/gen/skift/v1/skift_pb";
+import type { Comment, Edge, Node } from "@/gen/skift/v1/skift_pb";
 import { useTransports } from "@/routes/__root";
 
 // How often the graph view refetches. skift's WatchEvents is the live
@@ -63,6 +63,80 @@ export function useProjectGraph(project: string) {
     queryFn: ({ signal }) => fetchProjectGraph(skift, project, signal),
     refetchInterval: GRAPH_POLL_INTERVAL_MS,
     enabled: project !== "",
+  });
+}
+
+// Each node's comments, by node id.
+export type ProjectComments = Map<string, Comment[]>;
+
+// fetchProjectComments reads every given node in full (GetNode, VIEW_FULL)
+// and keeps only its comments, for a text search that includes them
+// (console#13). skift has no bulk read of a project's comments; one is the
+// fact to file against skift if this proves slow.
+export async function fetchProjectComments(
+  transport: Transport,
+  nodes: readonly Pick<Node, "id" | "reference">[],
+  signal?: AbortSignal,
+): Promise<ProjectComments> {
+  const client = createClient(GraphService, transport);
+  const comments: ProjectComments = new Map();
+  // The first failure stops every other worker: the attempt has failed, and
+  // each read still going is a node read in full for nothing (a retry reads
+  // them all again). The caller's signal stops them too.
+  const stop = new AbortController();
+  const onAbort = () => stop.abort(signal?.reason);
+  if (signal?.aborted) onAbort();
+  signal?.addEventListener("abort", onAbort);
+  let next = 0;
+  const worker = async () => {
+    while (next < nodes.length && !stop.signal.aborted) {
+      const n = nodes[next++];
+      const res = await client.getNode({ node: n.reference, view: View.FULL }, { signal: stop.signal });
+      comments.set(n.id, res.comments);
+    }
+  };
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, nodes.length) }, () =>
+        worker().catch((e: unknown) => {
+          stop.abort(e);
+          throw e;
+        }),
+      ),
+    );
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+  return comments;
+}
+
+// Whether the read is on is part of the key. Disabling a query keeps its
+// watcher, and so its cached data; a key of its own for "off" leaves the
+// "on" read truly unwatched, so gcTime drops it.
+export const projectCommentsKey = (project: string, on: boolean) => ["skift", "project-comments", project, on ? "on" : "off"] as const;
+
+// useProjectComments reads the comments of the graph's nodes, polled with
+// the graph, only while `enabled` (the search includes comments and has text
+// to search for). It is a query of its own, beside the graph's: the graph
+// keeps its edges-only read whatever the search does, so a slow or failing
+// comment read never touches the canvas, and turning comments off leaves
+// the read unwatched, which stops its polling.
+//
+// An unwatched comment read is dropped at once (gcTime 0) rather than
+// cached: it stopped polling when it lost its watcher, so searching it on
+// the next toggle would treat facts the console stopped watching as current
+// (principle 10). One retry, not three: each attempt reads every node.
+export function useProjectComments(project: string, nodes: readonly Node[] | undefined, enabled: boolean) {
+  const { skift } = useTransports();
+  return useQuery({
+    queryKey: projectCommentsKey(project, enabled),
+    // The graph's latest nodes, so a node filed since the last poll is read
+    // at the next one.
+    queryFn: ({ signal }) => fetchProjectComments(skift, nodes ?? [], signal),
+    refetchInterval: GRAPH_POLL_INTERVAL_MS,
+    enabled: enabled && !!nodes && project !== "",
+    gcTime: 0,
+    retry: 1,
   });
 }
 
