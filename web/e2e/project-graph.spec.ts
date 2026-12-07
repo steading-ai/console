@@ -1400,9 +1400,9 @@ for (const reduced of [false, true]) {
     await page.waitForTimeout(200);
     await page.goBack();
     await expect(card(page, n[0])).toBeVisible();
-    await settled(page);
-    expect(await isUnder(page, n[0], x, y), "lone did not land under the pointer").toBe(true);
     await nudgeThroughGlide(page, x, y);
+    await settled(page);
+    await expect.poll(() => isUnder(page, n[0], x, y), { message: "lone did not land under the pointer" }).toBe(true);
     await page.waitForTimeout(600);
     await expect(page.getByTestId("node-popover")).toHaveCount(0);
   });
@@ -1426,9 +1426,20 @@ test("a second view change mid-fade keeps the first one's arriving cards fading"
   expect(samples[samples.length - 1].arriving).toBe(1);
 });
 
-// A popover that opens while the camera is still moving was placed where its
-// card was then: it closes when the camera comes to rest (audit of #73).
-test("a popover opened during a long zoom closes when the zoom ends", async ({ page }) => {
+// While cards or the camera move, popovers wait: a deliberate hover during
+// the motion opens once everything stops, at the card's resting place, and
+// never mid-move (audits of #73).
+
+// The popover sits just below its card, or just above it near the bottom.
+async function expectPlacedAt(page: Page, n: Filed): Promise<void> {
+  const c = (await card(page, n).boundingBox())!;
+  const p = (await page.getByTestId("node-popover").locator("xpath=ancestor::*[@role='tooltip']").boundingBox())!;
+  const below = Math.abs(p.y - (c.y + c.height + 6)) < 2;
+  const above = Math.abs(p.y + p.height - (c.y - 6)) < 2;
+  expect(below || above, "the popover isn't placed at its card's resting place").toBe(true);
+}
+
+test("pointing at a card during a long zoom opens its popover only when the zoom ends", async ({ page }) => {
   const { project, n } = await cameraProject("pop-zoom", ["zoom a", "zoom b", "zoom c"], [[0, 1], [1, 2]]);
   await openCamera(page, project, n[0]);
   const box = (await card(page, n[1]).boundingBox())!;
@@ -1438,7 +1449,6 @@ test("a popover opened during a long zoom closes when the zoom ends", async ({ p
   await page.mouse.move(x, box.y - 30, { steps: 3 });
   const popover = page.getByTestId("node-popover");
   let movedOn = false;
-  let opened = false;
   const until = Date.now() + 1400;
   // Wheel events 80ms apart keep it one gesture (React Flow ends one after
   // 150ms without a wheel event).
@@ -1446,14 +1456,38 @@ test("a popover opened during a long zoom closes when the zoom ends", async ({ p
     await page.mouse.wheel(0, -15);
     await page.waitForTimeout(80);
     if (!movedOn && Date.now() > until - 1200) {
-      // Mid-gesture, point at the card for real: its popover opens.
+      // Mid-gesture, point at the card for real.
       await page.mouse.move(x, y, { steps: 3 });
       movedOn = true;
     }
-    if ((await popover.count()) > 0) opened = true;
+    expect(await popover.count(), "a popover opened mid-zoom").toBe(0);
   }
-  expect(opened, "the popover never opened during the zoom, so this isn't the case under test").toBe(true);
-  // The gesture ends 150ms after the last wheel event.
-  await page.waitForTimeout(400);
-  await expect(popover).toHaveCount(0);
+  // The gesture ends 150ms after the last wheel event; then it opens.
+  await expect(popover).toBeVisible();
+  await expectPlacedAt(page, n[1]);
+});
+
+test("pointing at a card as a glide starts opens its popover only when the glide ends", async ({ page }) => {
+  // console#63's cut fixture: with "cut 2" brought to the middle, cutting
+  // "cut 2 > cut 3" glides the chain's tail while "cut 2" stays put.
+  const { project, n } = await cameraProject("pop-glide", ["cut 1", "cut 2", "cut 3", "cut 4", "pair 1", "pair 2"], [[0, 1], [1, 2], [2, 3], [4, 5]]);
+  await openCamera(page, project, n[0]);
+  await bringToMiddle(page, n[1], false);
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 3 });
+  const box = (await card(page, n[1]).boundingBox())!;
+  unlink(project, n[1], n[2]);
+  await refetch(page);
+  // The moment the glide starts, point at "cut 2".
+  await page.waitForFunction(() => !!document.querySelector(".graph-animating"), undefined, { polling: "raf", timeout: 20000 });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 2 });
+  const popover = page.getByTestId("node-popover");
+  // No popover while the glide runs.
+  while (await page.evaluate(() => !!document.querySelector(".graph-animating"))) {
+    expect(await popover.count(), "a popover opened mid-glide").toBe(0);
+    await page.waitForTimeout(16);
+  }
+  // Then it opens, at the card's resting place.
+  await expect(popover).toBeVisible();
+  await expectPlacedAt(page, n[1]);
 });

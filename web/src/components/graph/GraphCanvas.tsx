@@ -45,6 +45,8 @@ interface CardData extends Record<string, unknown> {
   onOpen: () => void;
   // Changes whenever the canvas pans or zooms, closing any open popover.
   moved: number;
+  // Cards or the camera are in motion: popovers wait to open (HoverCard).
+  moving: boolean;
 }
 
 // Sized in pixels, not rem, so it is always HANDLE: nodeHandles gives
@@ -77,7 +79,7 @@ function nodeHandles(width: number, height: number, inset: number): NodeHandle[]
 const CARD_HANDLES = nodeHandles(CARD_WIDTH, CARD_HEIGHT, 1);
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
-  const { node, state, parent, focused, onChain, waiting, onOpen, moved } = data;
+  const { node, state, parent, focused, onChain, waiting, onOpen, moved, moving } = data;
   const style = stateStyle[state];
   const closed = state === "done" || state === "dropped";
   return (
@@ -86,6 +88,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       delay={300}
       closeDelay={150}
       closeKey={moved}
+      moving={moving}
       card={<NodeSummary node={node} state={state} onOpen={onOpen} />}
     >
       <div
@@ -290,6 +293,9 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // whatever card moves under it, and HoverCard opens nothing for an enter
   // there, whichever cards survive the change.
   const [moved, setMoved] = useState(0);
+  // The camera is mid-gesture (between React Flow's move start and end); with
+  // a glide, what keeps popovers from opening mid-move (HoverCard `moving`).
+  const [cameraMoving, setCameraMoving] = useState(false);
   const closePopovers = useCallback(() => {
     noteRest();
     setMoved((m) => m + 1);
@@ -357,16 +363,13 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set());
   const animationEnd = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Ends the window: also how switching projects cuts an animation short,
-  // so the new project's first layout lands without a glide. Cards have
-  // stopped moving, so popovers close here too: one opened mid-glide was
-  // placed where its card was then, not where it came to rest.
+  // so the new project's first layout lands without a glide.
   const stopAnimation = useCallback(() => {
     clearTimeout(animationEnd.current);
     animationEnd.current = undefined;
     setAnimating(false);
     setEntering(new Set());
-    closePopovers();
-  }, [closePopovers]);
+  }, []);
   // A second relayout inside the window keeps the first one's arriving
   // cards fading rather than snapping them to full opacity mid-fade.
   const animate = useCallback(
@@ -494,6 +497,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           waiting: openBlockers(graph, id).filter((b) => !drawn.has(b)).length,
           onOpen: () => onSelect(id),
           moved,
+          moving: animating || cameraMoving,
         } satisfies CardData,
         // Size and handles given, not left to be measured: see nodeHandles.
         width: CARD_WIDTH,
@@ -506,7 +510,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       });
     }
     return out;
-  }, [laid, graph, focus, chain, onSelect, moved, entering]);
+  }, [laid, graph, focus, chain, onSelect, moved, entering, animating, cameraMoving]);
 
   const flowEdges = useMemo<FlowEdge[]>(
     () =>
@@ -543,10 +547,11 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         closePopovers();
         onSelect(n.id);
       }}
-      onMoveStart={closePopovers}
-      // A gesture can run on (a long wheel zoom): a popover opened during it
-      // was placed mid-move, so close again when the camera comes to rest.
-      onMoveEnd={closePopovers}
+      onMoveStart={() => {
+        closePopovers();
+        setCameraMoving(true);
+      }}
+      onMoveEnd={() => setCameraMoving(false)}
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
     >
