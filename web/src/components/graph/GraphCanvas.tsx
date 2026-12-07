@@ -47,8 +47,9 @@ interface CardData extends Record<string, unknown> {
   moved: number;
 }
 
-const handle = "!h-1.5 !w-1.5 !border-0 !bg-border-strong";
-// The handle's size, from the class above.
+// Sized in pixels, not rem, so it is always HANDLE: nodeHandles gives
+// React Flow its bounds, and they must match the drawn handle.
+const handle = "!h-[6px] !w-[6px] !border-0 !bg-border-strong";
 const HANDLE = 6;
 
 // Every refetch builds the canvas's nodes afresh, and React Flow 13 takes a

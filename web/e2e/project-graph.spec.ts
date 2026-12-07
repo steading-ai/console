@@ -910,10 +910,45 @@ test("a refresh keeps every edge drawn, and a popover open inside an epic box", 
 
   for (let i = 0; i < 3; i++) await refreshed(page);
   expect(await page.evaluate(() => (window as unknown as { __edges: { fewest: number; removed: number } }).__edges)).toEqual({ fewest: 2, removed: 0 });
-  // The same paths as before: the handles each node is given are where
-  // React Flow measures them, so nothing shifts once it has.
+  // The same paths as before: no edge moved on a refresh. (Routed edges
+  // are drawn from the layout's route, so this does not check the handles
+  // each node is given; the check below does.)
   expect(await paths()).toEqual(before);
   expect(await watched()).toEqual(untouched);
+
+  // The handles React Flow is given (nodeHandles in GraphCanvas.tsx) are
+  // where the drawn ones are: what an edge without a route yet, such as
+  // one a refresh adds, is drawn between. A card's sit inside its 1px
+  // border, a box's on its edges; each is 6×6, halfway down a side.
+  const offsets = await page.evaluate(() => {
+    const zoom = new DOMMatrix(getComputedStyle(document.querySelector(".react-flow__viewport")!).transform).a;
+    return [...document.querySelectorAll<HTMLElement>(".react-flow__node-card, .react-flow__node-box")].map((node) => {
+      const r = node.getBoundingClientRect();
+      return {
+        box: node.classList.contains("react-flow__node-box"),
+        width: r.width / zoom,
+        height: r.height / zoom,
+        handles: [...node.querySelectorAll<HTMLElement>(".react-flow__handle")].map((h) => {
+          const b = h.getBoundingClientRect();
+          return { side: h.classList.contains("react-flow__handle-left") ? "left" : "right", x: (b.left - r.left) / zoom, y: (b.top - r.top) / zoom, w: b.width / zoom, h: b.height / zoom };
+        }),
+      };
+    });
+  });
+  expect(offsets.filter((o) => o.box)).toHaveLength(1);
+  expect(offsets.filter((o) => !o.box)).toHaveLength(3);
+  for (const o of offsets) {
+    const inset = o.box ? 0 : 1;
+    const want = { left: inset - 3, right: o.width - inset - 3 };
+    expect(o.handles).toHaveLength(2);
+    for (const h of o.handles) {
+      const what = `${o.box ? "box" : "card"} ${h.side} handle`;
+      expect(Math.abs(h.x - want[h.side as "left" | "right"]), `${what} x`).toBeLessThan(0.5);
+      expect(Math.abs(h.y - (o.height / 2 - 3)), `${what} y`).toBeLessThan(0.5);
+      expect(Math.abs(h.w - 6), `${what} width`).toBeLessThan(0.5);
+      expect(Math.abs(h.h - 6), `${what} height`).toBeLessThan(0.5);
+    }
+  }
 });
 
 test("a refresh that changes the hovered node updates its open popover in place", async ({ page }) => {
