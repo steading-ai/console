@@ -1,5 +1,27 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+
+// Where the pointer rested when the last close signal came (see closeKey
+// below), and where it really is, from actual pointer movement. Shared by
+// every HoverCard on the page: there is one pointer.
+type Spot = { x: number; y: number };
+let pointer: Spot | undefined;
+let restSpot: Spot | undefined;
+// A hand on a mouse twitches; moving less than this from the resting spot
+// is still resting.
+const REST_TOLERANCE = 4;
+const nearRest = (e: { clientX: number; clientY: number }) =>
+  !!restSpot && Math.hypot(e.clientX - restSpot.x, e.clientY - restSpot.y) <= REST_TOLERANCE;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "pointermove",
+    (e) => {
+      pointer = { x: e.clientX, y: e.clientY };
+      if (restSpot && !nearRest(e)) restSpot = undefined;
+    },
+    { capture: true, passive: true },
+  );
+}
 
 // A card that opens under whatever it wraps, on hover or keyboard focus,
 // after a short pause so sweeping the mouse across a row does not flicker.
@@ -9,21 +31,24 @@ import { createPortal } from "react-dom";
 //
 // closeDelay keeps it open briefly after the pointer leaves the anchor, so
 // the pointer can cross into a card that holds something to click. A change
-// in closeKey closes it at once: a canvas that pans or zooms passes a value
-// that changes when it moves, so a card never floats where its anchor was.
+// in closeKey closes it at once: a canvas passes a value that changes
+// whenever its cards may move under the pointer (a pan, a click, a new
+// layout), so a card never floats where its anchor was.
 //
-// While `suppressed` is true it neither opens nor stays open: a canvas whose
-// cards are gliding to new places passes it, because a browser updates hover
-// as a card slides under a resting pointer, firing mouseenter on whatever
-// arrives there; without it, a popover would open on a card the user never
-// pointed at.
+// A popover closed that way doesn't come back on its own. When cards move
+// under a resting pointer, a browser updates hover and fires mouseenter on
+// whatever arrives there, though the user pointed at nothing; it does the
+// same when a hand twitches. So a close notes where the pointer rests, and
+// an enter within a few pixels of that spot doesn't open the card: it is
+// latched shut until the pointer really leaves it and comes back. Real
+// movement away from the spot forgets it, so pointing at another card
+// works at once. Keyboard focus is always deliberate and always opens.
 export function HoverCard({
   children,
   card,
   delay = 120,
   closeDelay = 0,
   closeKey,
-  suppressed = false,
   className,
 }: {
   children: ReactNode;
@@ -31,7 +56,6 @@ export function HoverCard({
   delay?: number;
   closeDelay?: number;
   closeKey?: unknown;
-  suppressed?: boolean;
   className?: string;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -39,9 +63,11 @@ export function HoverCard({
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; above: boolean }>({ left: 0, top: 0, above: false });
 
+  // Entered at the resting spot after a close: shut until a real leave.
+  const latched = useRef(false);
+
   const show = () => {
     window.clearTimeout(timer.current);
-    if (suppressed) return;
     timer.current = window.setTimeout(() => {
       const r = anchor.current?.getBoundingClientRect();
       if (!r) return;
@@ -56,18 +82,30 @@ export function HoverCard({
     else setOpen(false);
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  const enter = (e: MouseEvent) => {
+    if (nearRest(e)) {
+      latched.current = true;
+      return;
+    }
+    if (latched.current) return;
+    show();
+  };
+  const leave = (e: MouseEvent) => {
+    // A card moving out from under a resting pointer isn't the user leaving.
+    if (!nearRest(e)) latched.current = false;
+    hide();
+  };
+  const closeKeyRef = useRef(closeKey);
   useEffect(() => {
+    if (Object.is(closeKeyRef.current, closeKey)) return;
+    closeKeyRef.current = closeKey;
     window.clearTimeout(timer.current);
     setOpen(false);
+    restSpot = pointer;
   }, [closeKey]);
-  useEffect(() => {
-    if (!suppressed) return;
-    window.clearTimeout(timer.current);
-    setOpen(false);
-  }, [suppressed]);
 
   return (
-    <span ref={anchor} className={className} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
+    <span ref={anchor} className={className} onMouseEnter={enter} onMouseLeave={leave} onFocus={show} onBlur={hide}>
       {children}
       {open &&
         createPortal(

@@ -1149,6 +1149,9 @@ test("ungrouping epics glides a card out of its epic box", async ({ page }) => {
   await page.getByLabel("group by epic").uncheck();
   const { from, to, samples } = await recordedMove(page);
   expectGlide(from, to, samples);
+  // Edges are hidden while cards move, and back once they've arrived.
+  expect(samples.some((s) => s.edges === 0), "edges were drawn throughout the move").toBe(true);
+  expect(samples[samples.length - 1].edges, "edges did not come back").toBe(1);
 });
 
 test("focusing a node glides its neighborhood and the camera to the new fit", async ({ page }) => {
@@ -1248,8 +1251,8 @@ test("with reduced motion, a toggle cuts straight to the new view", async ({ pag
 // headless one does so only when the mouse moves). So each scenario nudges
 // the mouse a pixel back and forth through the glide, as those hover
 // updates would, and the popover must stay closed: the canvas closes
-// popovers when a node is clicked or a layout lands, and opens none while
-// cards glide.
+// popovers when a node is clicked or a layout lands, and HoverCard won't
+// reopen one on an enter at the pointer's resting spot.
 async function nudgeThroughGlide(page: Page, x: number, y: number): Promise<void> {
   const until = Date.now() + 300;
   for (let i = 0; Date.now() < until; i++) {
@@ -1258,23 +1261,39 @@ async function nudgeThroughGlide(page: Page, x: number, y: number): Promise<void
   }
 }
 
-test("clicking the focused node clears focus and its open popover, and none reopens during the glide", async ({ page }) => {
-  await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
-  await card(page, g.b).hover();
-  const popover = page.getByTestId("node-popover");
-  await expect(popover).toBeVisible();
-  const box = (await card(page, g.b).boundingBox())!;
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
-  // Click where the pointer already rests: no move first.
-  await page.mouse.down();
-  await page.mouse.up();
-  await expect(page).not.toHaveURL(/focus=/);
-  await nudgeThroughGlide(page, x, y);
-  // Past the popover's open delay: nothing reopened.
-  await page.waitForTimeout(600);
-  await expect(popover).toHaveCount(0);
-});
+for (const reduced of [false, true]) {
+  test(`clicking the focused node closes its popover, and it stays closed until the pointer leaves and comes back${reduced ? " (reduced motion)" : ""}`, async ({ page }) => {
+    if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    await card(page, g.b).hover();
+    const popover = page.getByTestId("node-popover");
+    await expect(popover).toBeVisible();
+    const box = (await card(page, g.b).boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    // Click where the pointer already rests: no move first.
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(page).not.toHaveURL(/focus=/);
+    await nudgeThroughGlide(page, x, y);
+    await settled(page);
+    // A twitch after everything has settled: still closed.
+    await page.mouse.move(x + 1, y);
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(600);
+    await expect(popover).toHaveCount(0);
+    // Moving within whatever card is now under the pointer: still closed.
+    await page.mouse.move(x + 10, y, { steps: 3 });
+    await page.waitForTimeout(600);
+    await expect(popover).toHaveCount(0);
+    // Leaving the card and pointing at one again opens a popover: the latch
+    // lasts only until the pointer really leaves.
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 5 });
+    await card(page, g.b).hover();
+    await expect(popover).toBeVisible();
+  });
+}
 
 // With animation the glide's suppression closes the popover; with reduced
 // motion nothing glides, and closing on the new layout is what does it.

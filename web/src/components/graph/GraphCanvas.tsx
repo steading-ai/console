@@ -45,8 +45,6 @@ interface CardData extends Record<string, unknown> {
   onOpen: () => void;
   // Changes whenever the canvas pans or zooms, closing any open popover.
   moved: number;
-  // Cards are gliding to new places: popovers neither open nor stay open.
-  gliding: boolean;
 }
 
 // Sized in pixels, not rem, so it is always HANDLE: nodeHandles gives
@@ -79,7 +77,7 @@ function nodeHandles(width: number, height: number, inset: number): NodeHandle[]
 const CARD_HANDLES = nodeHandles(CARD_WIDTH, CARD_HEIGHT, 1);
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
-  const { node, state, parent, focused, onChain, waiting, onOpen, moved, gliding } = data;
+  const { node, state, parent, focused, onChain, waiting, onOpen, moved } = data;
   const style = stateStyle[state];
   const closed = state === "done" || state === "dropped";
   return (
@@ -88,7 +86,6 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       delay={300}
       closeDelay={150}
       closeKey={moved}
-      suppressed={gliding}
       card={<NodeSummary node={node} state={state} onOpen={onOpen} />}
     >
       <div
@@ -241,7 +238,6 @@ export function useFitClear(canvas: RefObject<HTMLDivElement | null>, overlays?:
   );
 }
 
-// A layout, the view it was computed for, and the boxes its nodes sit in.
 // A layout and what it was computed from: the view and project, the ids
 // drawn, the boxes they sit in, and the edges between them. The canvas
 // draws exactly this until the next layout lands, so a view change never
@@ -355,15 +351,24 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // a card already on the canvas never replays the fade.
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set());
   const animationEnd = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // A second relayout inside the window keeps the first one's arriving
+  // cards fading rather than snapping them to full opacity mid-fade.
   const animate = useCallback((arriving: ReadonlySet<string>) => {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const inFlight = animationEnd.current !== undefined;
     setAnimating(true);
-    setEntering(arriving);
+    setEntering((before) => (inFlight ? new Set([...before, ...arriving]) : arriving));
     clearTimeout(animationEnd.current);
-    animationEnd.current = setTimeout(() => {
-      setAnimating(false);
-      setEntering(new Set());
-    }, GRAPH_ANIMATION_MS);
+    animationEnd.current = setTimeout(stopAnimation, GRAPH_ANIMATION_MS);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Ends the window: also how switching projects cuts an animation short,
+  // so the new project's first layout lands without a glide.
+  const stopAnimation = useCallback(() => {
+    clearTimeout(animationEnd.current);
+    animationEnd.current = undefined;
+    setAnimating(false);
+    setEntering(new Set());
   }, []);
   useEffect(() => () => clearTimeout(animationEnd.current), []);
   // The layout on screen and the focus, as of the moment a new one lands.
@@ -393,6 +398,8 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       const sameView = !!prev && prev.view === forView;
       if (prev && prev.project === forProject) {
         animate(new Set(Object.keys(l.positions).filter((id) => !(id in prev.layout.positions))));
+      } else {
+        stopAnimation();
       }
       if (!sameView || untouched) {
         fitPending.current = true;
@@ -477,7 +484,6 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           waiting: openBlockers(graph, id).filter((b) => !drawn.has(b)).length,
           onOpen: () => onSelect(id),
           moved,
-          gliding: animating,
         } satisfies CardData,
         // Size and handles given, not left to be measured: see nodeHandles.
         width: CARD_WIDTH,
@@ -490,7 +496,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       });
     }
     return out;
-  }, [laid, graph, focus, chain, onSelect, moved, entering, animating]);
+  }, [laid, graph, focus, chain, onSelect, moved, entering]);
 
   const flowEdges = useMemo<FlowEdge[]>(
     () =>
