@@ -173,6 +173,10 @@ function RoutedEdge({ data, sourceX, sourceY, targetX, targetY, sourcePosition, 
 
 const edgeTypes = { routed: RoutedEdge };
 
+// How long a relayout's glide lasts, plus a little for the last frame;
+// the transition itself is in styles.css (.graph-animating).
+const GRAPH_ANIMATION_MS = 340;
+
 export interface FitOptions {
   // Fit these nodes rather than the whole drawn graph.
   nodes?: { id: string }[];
@@ -293,6 +297,20 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
     fitPending.current = false;
     autoFit();
   }, [laid, autoFit]);
+  // A relayout in the same view glides rather than jumps: for a moment the
+  // canvas carries .graph-animating (styles.css), which transitions the
+  // cards and the viewport alike, and hides edges until the move ends. A
+  // view change cuts straight to its layout: it draws a different set of
+  // cards and refits, so there is no continuity for the eye to follow.
+  const [animating, setAnimating] = useState(false);
+  const animationEnd = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const animate = useCallback(() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    setAnimating(true);
+    clearTimeout(animationEnd.current);
+    animationEnd.current = setTimeout(() => setAnimating(false), GRAPH_ANIMATION_MS);
+  }, []);
+  useEffect(() => () => clearTimeout(animationEnd.current), []);
   // The layout on screen and the focus, as of the moment a new one lands.
   const laidRef = useRef(laid);
   laidRef.current = laid;
@@ -311,7 +329,11 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       // The flag is set before the state, so the render it triggers sees it.
       const viewport = getViewport();
       const untouched = fitting.current || fitPending.current || (lastFit.current && sameViewport(viewport, lastFit.current));
-      if (!prev || prev.view !== forView || untouched) {
+      // The class goes on in the same render as the new positions, so the
+      // browser transitions from the old ones.
+      const sameView = !!prev && prev.view === forView;
+      if (sameView) animate();
+      if (!sameView || untouched) {
         fitPending.current = true;
         setLaid(next);
         return;
@@ -415,6 +437,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   return (
     <ReactFlow
       ref={canvasRef}
+      className={animating ? "graph-animating" : undefined}
       nodes={flowNodes}
       edges={flowEdges}
       nodeTypes={nodeTypes}
