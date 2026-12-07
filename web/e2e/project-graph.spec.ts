@@ -803,6 +803,201 @@ test("changing the view refits the canvas", async ({ page }) => {
   for (const c of n) expect(await within(card(page, c), pane)).toBe(true);
 });
 
+// console#57: a data refresh must never close, remount or blank an open
+// popover; its content updates in place. The flash came from React Flow
+// hiding every card (visibility: hidden) for a frame on each refetch until
+// it re-measured it: if the browser hit-tested in that frame, the resting
+// pointer "left" the card and its popover closed and reopened. Whether the
+// hit-test lands in that frame is a race, so each scenario watches both
+// the cause and the effect from the moment the popover opens: any frame in
+// which the hovered card is hidden, any removal of the popover's element
+// (a remount removes it even if a new one appears in the same frame), and,
+// on a 100ms poll, any moment it is not visible.
+interface Watched {
+  cardHidden: number;
+  removed: number;
+  hidden: number;
+  el: boolean;
+}
+
+async function watchPopover(page: Page, n: Filed): Promise<() => Promise<Watched>> {
+  await card(page, n).evaluate((wrapper) => {
+    const w = window as unknown as { __popover: Omit<Watched, "el"> & { el: Element | null } };
+    const el = document.querySelector('[data-testid="node-popover"]');
+    w.__popover = { cardHidden: 0, removed: 0, hidden: 0, el };
+    new MutationObserver(() => {
+      if ((wrapper as HTMLElement).style.visibility === "hidden") w.__popover.cardHidden++;
+    }).observe(wrapper, { attributes: true, attributeFilter: ["style"] });
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const n of r.removedNodes)
+          if (n instanceof Element && (n.matches('[data-testid="node-popover"]') || n.querySelector('[data-testid="node-popover"]'))) w.__popover.removed++;
+    }).observe(document.body, { childList: true, subtree: true });
+    window.setInterval(() => {
+      const p = document.querySelector<HTMLElement>('[data-testid="node-popover"]');
+      if (!p || p.getBoundingClientRect().height === 0) w.__popover.hidden++;
+    }, 100);
+  });
+  return () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __popover: Omit<Watched, "el"> & { el: Element | null } };
+      const { cardHidden, removed, hidden } = w.__popover;
+      // The same element throughout: not replaced by an identical one.
+      return { cardHidden, removed, hidden, el: w.__popover.el === document.querySelector('[data-testid="node-popover"]') };
+    });
+}
+
+const untouched: Watched = { cardHidden: 0, removed: 0, hidden: 0, el: true };
+
+async function openPopover(page: Page, n: Filed): Promise<Locator> {
+  await card(page, n).hover();
+  const popover = page.getByTestId("node-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText(n.reference);
+  return popover;
+}
+
+// Wait for a refetch to land: the graph's ListNodes answered and rendered.
+async function refreshed(page: Page): Promise<void> {
+  const answered = page.waitForResponse((r) => r.url().includes("ListNodes"));
+  await refetch(page);
+  await answered;
+  await page.waitForTimeout(500);
+}
+
+test("a refresh with nothing changed leaves the open popover alone", async ({ page }) => {
+  const { project, n } = await cameraProject("pop-same", ["pop s", "pop t"], [[0, 1]]);
+  await openCamera(page, project, n[0]);
+  await openPopover(page, n[0]);
+  const watched = await watchPopover(page, n[0]);
+
+  for (let i = 0; i < 3; i++) await refreshed(page);
+  expect(await watched()).toEqual(untouched);
+});
+
+test("a refresh keeps every edge drawn, and a popover open inside an epic box", async ({ page }) => {
+  // An epic box holding a linked pair, and a node outside it that blocks
+  // the epic itself: edges between cards, and one into the box's own
+  // handle. The popover is opened on a card inside the box.
+  const project = `${slug}-pop-box`;
+  skift(["project", "create", project, "--slug", project]);
+  const epic = create("arrow epic", undefined, project);
+  const k1 = create("arrow k1", epic, project);
+  const k2 = create("arrow k2", epic, project);
+  const x = create("arrow x", undefined, project);
+  skift(["link", k1.reference, k2.reference, "-p", project]);
+  skift(["link", x.reference, epic.reference, "-p", project]);
+  await openCamera(page, project, k1);
+  await expect(edges(page)).toHaveCount(2);
+  await openPopover(page, k1);
+  const watched = await watchPopover(page, k1);
+
+  // Every frame: how many edge paths are drawn, and every removal of one.
+  const paths = () => page.evaluate(() => [...document.querySelectorAll(".react-flow__edge path.react-flow__edge-path")].map((p) => p.getAttribute("d")).sort());
+  const before = await paths();
+  await page.evaluate(() => {
+    const w = window as unknown as { __edges: { fewest: number; removed: number } };
+    w.__edges = { fewest: Infinity, removed: 0 };
+    requestAnimationFrame(function count() {
+      w.__edges.fewest = Math.min(w.__edges.fewest, document.querySelectorAll(".react-flow__edge path.react-flow__edge-path").length);
+      requestAnimationFrame(count);
+    });
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const n of r.removedNodes) if (n instanceof Element && (n.matches(".react-flow__edge") || n.querySelector(".react-flow__edge"))) w.__edges.removed++;
+    }).observe(document.querySelector(".react-flow__edges")!, { childList: true, subtree: true });
+  });
+
+  for (let i = 0; i < 3; i++) await refreshed(page);
+  expect(await page.evaluate(() => (window as unknown as { __edges: { fewest: number; removed: number } }).__edges)).toEqual({ fewest: 2, removed: 0 });
+  // The same paths as before: no edge moved on a refresh. (Routed edges
+  // are drawn from the layout's route, so this does not check the handles
+  // each node is given; the check below does.)
+  expect(await paths()).toEqual(before);
+  expect(await watched()).toEqual(untouched);
+
+  // The handles React Flow is given (nodeHandles in GraphCanvas.tsx) are
+  // where the drawn ones are: what an edge without a route yet, such as
+  // one a refresh adds, is drawn between. A card's sit inside its 1px
+  // border, a box's on its edges; each is 6×6, halfway down a side.
+  const offsets = await page.evaluate(() => {
+    const zoom = new DOMMatrix(getComputedStyle(document.querySelector(".react-flow__viewport")!).transform).a;
+    return [...document.querySelectorAll<HTMLElement>(".react-flow__node-card, .react-flow__node-box")].map((node) => {
+      const r = node.getBoundingClientRect();
+      return {
+        box: node.classList.contains("react-flow__node-box"),
+        width: r.width / zoom,
+        height: r.height / zoom,
+        handles: [...node.querySelectorAll<HTMLElement>(".react-flow__handle")].map((h) => {
+          const b = h.getBoundingClientRect();
+          return { side: h.classList.contains("react-flow__handle-left") ? "left" : "right", x: (b.left - r.left) / zoom, y: (b.top - r.top) / zoom, w: b.width / zoom, h: b.height / zoom };
+        }),
+      };
+    });
+  });
+  expect(offsets.filter((o) => o.box)).toHaveLength(1);
+  expect(offsets.filter((o) => !o.box)).toHaveLength(3);
+  for (const o of offsets) {
+    const inset = o.box ? 0 : 1;
+    const want = { left: inset - 3, right: o.width - inset - 3 };
+    expect(o.handles).toHaveLength(2);
+    for (const h of o.handles) {
+      const what = `${o.box ? "box" : "card"} ${h.side} handle`;
+      expect(Math.abs(h.x - want[h.side as "left" | "right"]), `${what} x`).toBeLessThan(0.5);
+      expect(Math.abs(h.y - (o.height / 2 - 3)), `${what} y`).toBeLessThan(0.5);
+      expect(Math.abs(h.w - 6), `${what} width`).toBeLessThan(0.5);
+      expect(Math.abs(h.h - 6), `${what} height`).toBeLessThan(0.5);
+    }
+  }
+});
+
+test("a refresh that changes the hovered node updates its open popover in place", async ({ page }) => {
+  const { project, n } = await cameraProject("pop-self", ["pop a", "pop b"], [[0, 1]]);
+  await openCamera(page, project, n[0]);
+  const popover = await openPopover(page, n[0]);
+  await expect(popover.getByTestId("node-tags")).not.toContainText("P0");
+  const watched = await watchPopover(page, n[0]);
+
+  // Priority, a label and the description at once, then the state.
+  skift(["update", n[0].reference, "--priority", "p0", "--label", "popover-live", "--body", "a description rewritten while hovered", "-p", project]);
+  await refetch(page);
+  await expect(popover.getByTestId("node-tags")).toContainText("P0", { timeout: 20000 });
+  await expect(popover.getByTestId("node-tags")).toContainText("popover-live");
+  await expect(popover).toContainText("a description rewritten while hovered");
+  // The card shows it too, so the graph data really did refresh.
+  await expect(card(page, n[0])).toContainText("P0");
+
+  skift(["hold", n[0].reference, "--reason", "parked while hovered", "-p", project]);
+  await refetch(page);
+  await expect(popover).toContainText("held", { timeout: 20000 });
+  await page.waitForTimeout(500);
+  expect(await watched()).toEqual(untouched);
+});
+
+test("a refresh that changes another node leaves the open popover alone", async ({ page }) => {
+  const { project, n } = await cameraProject("pop-other", ["pop c", "pop d"], [[0, 1]]);
+  await openCamera(page, project, n[0]);
+  await openPopover(page, n[0]);
+  const watched = await watchPopover(page, n[0]);
+
+  skift(["update", n[1].reference, "--priority", "p0", "-p", project]);
+  await refetch(page);
+  await expect(card(page, n[1])).toContainText("P0", { timeout: 20000 });
+  await page.waitForTimeout(500);
+  expect(await watched()).toEqual(untouched);
+});
+
+test("a refresh that takes the hovered node off the canvas closes its popover", async ({ page }) => {
+  const { project, n } = await cameraProject("pop-gone", ["pop g", "pop h", "pop i"], [[0, 1], [1, 2]]);
+  await openCamera(page, project, n[2]);
+  await openPopover(page, n[2]);
+
+  skift(["drop", n[2].reference, "--reason", "no_longer_relevant", "-p", project]);
+  await refetch(page);
+  await expect(card(page, n[2])).toHaveCount(0, { timeout: 20000 });
+  await expect(page.getByTestId("node-popover")).toHaveCount(0);
+});
+
 // console#68: a relayout in the same view glides instead of jumping. A
 // recorder in the page waits for React Flow to give a card its new target
 // position, then samples every frame for 600ms: the card's rendered canvas
