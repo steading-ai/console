@@ -1491,3 +1491,59 @@ test("pointing at a card as a glide starts opens its popover only when the glide
   await expect(popover).toBeVisible();
   await expectPlacedAt(page, n[1]);
 });
+
+// The end of a glide notes where the pointer rests, and a deferred open
+// checks the pointer is still on its card (fourth audit of #73). On the
+// cut fixture with "cut 2" held in the middle, cutting "cut 2 > cut 3"
+// glides "cut 3" a row down and two columns left: (-320, +88) on the
+// canvas.
+async function cutGlide(page: Page, tag: string) {
+  const { project, n } = await cameraProject(tag, ["cut 1", "cut 2", "cut 3", "cut 4", "pair 1", "pair 2"], [[0, 1], [1, 2], [2, 3], [4, 5]]);
+  await openCamera(page, project, n[0]);
+  await bringToMiddle(page, n[1], false);
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 3 });
+  const zoom = await page.locator(".react-flow__viewport").evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
+  const c2 = (await card(page, n[1]).boundingBox())!;
+  const c3 = (await card(page, n[2]).boundingBox())!;
+  const start = async () => {
+    unlink(project, n[1], n[2]);
+    await refetch(page);
+    await page.waitForFunction(() => !!document.querySelector(".graph-animating"), undefined, { polling: "raf", timeout: 20000 });
+  };
+  return {
+    n,
+    start,
+    // "cut 3"'s center now, and where it will come to rest ("cut 2" doesn't move).
+    c3Now: { x: c3.x + c3.width / 2, y: c3.y + c3.height / 2 },
+    c3Later: { x: c2.x + c2.width / 2 - 320 * zoom, y: c2.y + c2.height / 2 + 88 * zoom },
+  };
+}
+
+test("a card that glides under a pointer resting since mid-glide opens no popover", async ({ page }) => {
+  const { n, start, c3Later } = await cutGlide(page, "pop-landing");
+  await start();
+  // Move to where "cut 3" will land, and rest there.
+  await page.mouse.move(c3Later.x, c3Later.y, { steps: 2 });
+  await settled(page);
+  expect(await isUnder(page, n[2], c3Later.x, c3Later.y), "cut 3 did not land under the pointer").toBe(true);
+  // A twitch within the tolerance: the browser's late hover update, made
+  // deterministic.
+  await page.mouse.move(c3Later.x + 1, c3Later.y);
+  await page.mouse.move(c3Later.x, c3Later.y);
+  await page.waitForTimeout(800);
+  await expect(page.getByTestId("node-popover")).toHaveCount(0);
+});
+
+test("a deferred popover doesn't open on a card that glided away from the pointer", async ({ page }) => {
+  const { start, c3Now } = await cutGlide(page, "pop-glided-away");
+  await start();
+  // Point at "cut 3" as it starts to glide away, and stay.
+  await page.mouse.move(c3Now.x, c3Now.y, { steps: 2 });
+  const popover = page.getByTestId("node-popover");
+  const until = Date.now() + 900;
+  while (Date.now() < until) {
+    expect(await popover.count(), "a popover appeared for a card no longer under the pointer").toBe(0);
+    await page.waitForTimeout(16);
+  }
+});

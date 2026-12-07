@@ -23,9 +23,10 @@ if (typeof window !== "undefined") {
   // Leaving the window is really leaving: coming back, even at the same
   // point, is a deliberate return, so the resting spot is forgotten.
   document.addEventListener("pointerout", (e) => {
-    // Mouse only: a touch tap also ends in a pointerout with no related
-    // target, which would forget the position the tap just recorded.
-    if (e.relatedTarget === null && e.pointerType === "mouse") {
+    // Not touch: a touch tap also ends in a pointerout with no related
+    // target, which would forget the position the tap just recorded. A
+    // mouse or a hovering pen leaving the window is really leaving.
+    if (e.relatedTarget === null && e.pointerType !== "touch") {
       restSpot = undefined;
       pointer = undefined;
     }
@@ -98,6 +99,19 @@ export function HoverCard({
   // The open delay passed while things were moving: open when they stop.
   const deferred = useRef(false);
 
+  // Whether the user is on the anchor at this moment: the pointer inside
+  // it, or keyboard focus in it. Checked whenever an open is about to
+  // happen, because a browser reports hover late when the anchor itself
+  // moves: it may have glided away from a still pointer without a
+  // mouseleave yet. With no pointer position known, trust the enter.
+  const stillOn = () => {
+    const a = anchor.current;
+    if (!a) return false;
+    if (a.contains(document.activeElement)) return true;
+    if (!pointer) return true;
+    const r = a.getBoundingClientRect();
+    return pointer.x >= r.left && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
+  };
   const place = () => {
     const r = anchor.current?.getBoundingClientRect();
     if (!r) return;
@@ -112,7 +126,7 @@ export function HoverCard({
     timer.current = window.setTimeout(() => {
       if (!wanted.current) return;
       if (movingRef.current) deferred.current = true;
-      else place();
+      else if (stillOn()) place();
     }, delay);
   };
   const hide = () => {
@@ -127,11 +141,13 @@ export function HoverCard({
     if (nearRest(e)) return;
     show();
   };
-  // Motion has stopped: an open that came due during it happens now.
+  // Motion has stopped: an open that came due during it happens now, if
+  // the pointer is still on the anchor (or focus is in it). The anchor may
+  // have glided away from a still pointer before the browser said so.
   useEffect(() => {
     if (moving || !deferred.current) return;
     deferred.current = false;
-    if (wanted.current) place();
+    if (wanted.current && stillOn()) place();
   }, [moving]);
   // A close signal (cards about to move): close, and drop any open that was
   // due; the pointer is resting now, as far as this card is concerned.

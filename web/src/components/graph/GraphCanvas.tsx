@@ -363,12 +363,17 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set());
   const animationEnd = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Ends the window: also how switching projects cuts an animation short,
-  // so the new project's first layout lands without a glide.
+  // so the new project's first layout lands without a glide. Cards have
+  // come to rest: note where the pointer rests now (nothing closes), so a
+  // card the browser reports under it only after the glide (it updates
+  // hover late) doesn't open; an open that came due during the glide
+  // still happens (HoverCard `moving`).
   const stopAnimation = useCallback(() => {
     clearTimeout(animationEnd.current);
     animationEnd.current = undefined;
     setAnimating(false);
     setEntering(new Set());
+    noteRest();
   }, []);
   // A second relayout inside the window keeps the first one's arriving
   // cards fading rather than snapping them to full opacity mid-fade.
@@ -551,7 +556,12 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         closePopovers();
         setCameraMoving(true);
       }}
-      onMoveEnd={() => setCameraMoving(false)}
+      onMoveEnd={() => {
+        // The camera has come to rest: note where the pointer rests, as
+        // when a glide ends.
+        noteRest();
+        setCameraMoving(false);
+      }}
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
     >
