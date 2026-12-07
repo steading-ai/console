@@ -357,13 +357,16 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set());
   const animationEnd = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Ends the window: also how switching projects cuts an animation short,
-  // so the new project's first layout lands without a glide.
+  // so the new project's first layout lands without a glide. Cards have
+  // stopped moving, so popovers close here too: one opened mid-glide was
+  // placed where its card was then, not where it came to rest.
   const stopAnimation = useCallback(() => {
     clearTimeout(animationEnd.current);
     animationEnd.current = undefined;
     setAnimating(false);
     setEntering(new Set());
-  }, []);
+    closePopovers();
+  }, [closePopovers]);
   // A second relayout inside the window keeps the first one's arriving
   // cards fading rather than snapping them to full opacity mid-fade.
   const animate = useCallback(
@@ -541,6 +544,9 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         onSelect(n.id);
       }}
       onMoveStart={closePopovers}
+      // A gesture can run on (a long wheel zoom): a popover opened during it
+      // was placed mid-move, so close again when the camera comes to rest.
+      onMoveEnd={closePopovers}
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
     >

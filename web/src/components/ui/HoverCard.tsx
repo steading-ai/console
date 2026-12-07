@@ -20,6 +20,14 @@ if (typeof window !== "undefined") {
   // pointerdown too: a touch tap moves no pointer before it lands.
   window.addEventListener("pointermove", track, { capture: true, passive: true });
   window.addEventListener("pointerdown", track, { capture: true, passive: true });
+  // Leaving the window is really leaving: coming back, even at the same
+  // point, is a deliberate return, so the resting spot is forgotten.
+  document.addEventListener("pointerout", (e) => {
+    if (e.relatedTarget === null) {
+      restSpot = undefined;
+      pointer = undefined;
+    }
+  });
 }
 
 // Notes where the pointer rests now: until it really moves away, an enter

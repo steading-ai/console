@@ -1253,6 +1253,12 @@ test("with reduced motion, a toggle cuts straight to the new view", async ({ pag
 // updates would, and the popover must stay closed: the canvas closes
 // popovers when a node is clicked or a layout lands, and HoverCard won't
 // reopen one on an enter at the pointer's resting spot.
+// Whether the point (x, y) on screen is inside n's card.
+async function isUnder(page: Page, n: Filed, x: number, y: number): Promise<boolean> {
+  const b = await card(page, n).boundingBox();
+  return !!b && x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+}
+
 async function nudgeThroughGlide(page: Page, x: number, y: number): Promise<void> {
   const until = Date.now() + 300;
   for (let i = 0; Date.now() < until; i++) {
@@ -1356,6 +1362,7 @@ test("a card that glided under a resting pointer and away again opens on a later
   await nudgeThroughGlide(page, x, y);
   await settled(page);
   await expect(popover).toHaveCount(0);
+  expect(await isUnder(page, b, x, y), "b did not glide back under the pointer, so it was never entered at the resting spot").toBe(true);
   // A refresh moves b out from under the resting pointer: three nodes
   // after c make the graph taller, and the refit zooms out.
   for (const t of ["away w1", "away w2", "away w3"]) skift(["link", c.reference, create(t, undefined, project).reference, "-p", project]);
@@ -1363,6 +1370,7 @@ test("a card that glided under a resting pointer and away again opens on a later
   await expect(page.locator(".react-flow__node-card")).toHaveCount(7, { timeout: 20000 });
   await nudgeThroughGlide(page, x, y);
   await settled(page);
+  expect(await isUnder(page, b, x, y), "the refresh did not move b out from under the pointer").toBe(false);
   // Now point at b for real: away to the canvas's edge, then onto it.
   const pane = (await page.locator(".react-flow__pane").boundingBox())!;
   await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 5 });
@@ -1392,6 +1400,8 @@ for (const reduced of [false, true]) {
     await page.waitForTimeout(200);
     await page.goBack();
     await expect(card(page, n[0])).toBeVisible();
+    await settled(page);
+    expect(await isUnder(page, n[0], x, y), "lone did not land under the pointer").toBe(true);
     await nudgeThroughGlide(page, x, y);
     await page.waitForTimeout(600);
     await expect(page.getByTestId("node-popover")).toHaveCount(0);
@@ -1414,4 +1424,36 @@ test("a second view change mid-fade keeps the first one's arriving cards fading"
   expect(early.length).toBeGreaterThan(0);
   expect(Math.max(...early.map((s) => s.arriving)), "the first change's arriving card snapped to full opacity").toBeLessThan(0.99);
   expect(samples[samples.length - 1].arriving).toBe(1);
+});
+
+// A popover that opens while the camera is still moving was placed where its
+// card was then: it closes when the camera comes to rest (audit of #73).
+test("a popover opened during a long zoom closes when the zoom ends", async ({ page }) => {
+  const { project, n } = await cameraProject("pop-zoom", ["zoom a", "zoom b", "zoom c"], [[0, 1], [1, 2]]);
+  await openCamera(page, project, n[0]);
+  const box = (await card(page, n[1]).boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  // Start next to the card, on empty canvas, and begin zooming.
+  await page.mouse.move(x, box.y - 30, { steps: 3 });
+  const popover = page.getByTestId("node-popover");
+  let movedOn = false;
+  let opened = false;
+  const until = Date.now() + 1400;
+  // Wheel events 80ms apart keep it one gesture (React Flow ends one after
+  // 150ms without a wheel event).
+  while (Date.now() < until) {
+    await page.mouse.wheel(0, -15);
+    await page.waitForTimeout(80);
+    if (!movedOn && Date.now() > until - 1200) {
+      // Mid-gesture, point at the card for real: its popover opens.
+      await page.mouse.move(x, y, { steps: 3 });
+      movedOn = true;
+    }
+    if ((await popover.count()) > 0) opened = true;
+  }
+  expect(opened, "the popover never opened during the zoom, so this isn't the case under test").toBe(true);
+  // The gesture ends 150ms after the last wheel event.
+  await page.waitForTimeout(400);
+  await expect(popover).toHaveCount(0);
 });
