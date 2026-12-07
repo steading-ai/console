@@ -11,12 +11,19 @@ import { createPortal } from "react-dom";
 // the pointer can cross into a card that holds something to click. A change
 // in closeKey closes it at once: a canvas that pans or zooms passes a value
 // that changes when it moves, so a card never floats where its anchor was.
+//
+// While `suppressed` is true it neither opens nor stays open: a canvas whose
+// cards are gliding to new places passes it, because a browser updates hover
+// as a card slides under a resting pointer, firing mouseenter on whatever
+// arrives there; without it, a popover would open on a card the user never
+// pointed at.
 export function HoverCard({
   children,
   card,
   delay = 120,
   closeDelay = 0,
   closeKey,
+  suppressed = false,
   className,
 }: {
   children: ReactNode;
@@ -24,6 +31,7 @@ export function HoverCard({
   delay?: number;
   closeDelay?: number;
   closeKey?: unknown;
+  suppressed?: boolean;
   className?: string;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -33,6 +41,7 @@ export function HoverCard({
 
   const show = () => {
     window.clearTimeout(timer.current);
+    if (suppressed) return;
     timer.current = window.setTimeout(() => {
       const r = anchor.current?.getBoundingClientRect();
       if (!r) return;
@@ -51,6 +60,11 @@ export function HoverCard({
     window.clearTimeout(timer.current);
     setOpen(false);
   }, [closeKey]);
+  useEffect(() => {
+    if (!suppressed) return;
+    window.clearTimeout(timer.current);
+    setOpen(false);
+  }, [suppressed]);
 
   return (
     <span ref={anchor} className={className} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>

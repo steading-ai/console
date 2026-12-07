@@ -45,6 +45,8 @@ interface CardData extends Record<string, unknown> {
   onOpen: () => void;
   // Changes whenever the canvas pans or zooms, closing any open popover.
   moved: number;
+  // Cards are gliding to new places: popovers neither open nor stay open.
+  gliding: boolean;
 }
 
 // Sized in pixels, not rem, so it is always HANDLE: nodeHandles gives
@@ -77,7 +79,7 @@ function nodeHandles(width: number, height: number, inset: number): NodeHandle[]
 const CARD_HANDLES = nodeHandles(CARD_WIDTH, CARD_HEIGHT, 1);
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
-  const { node, state, parent, focused, onChain, waiting, onOpen, moved } = data;
+  const { node, state, parent, focused, onChain, waiting, onOpen, moved, gliding } = data;
   const style = stateStyle[state];
   const closed = state === "done" || state === "dropped";
   return (
@@ -86,6 +88,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       delay={300}
       closeDelay={150}
       closeKey={moved}
+      suppressed={gliding}
       card={<NodeSummary node={node} state={state} onOpen={onOpen} />}
     >
       <div
@@ -239,10 +242,19 @@ export function useFitClear(canvas: RefObject<HTMLDivElement | null>, overlays?:
 }
 
 // A layout, the view it was computed for, and the boxes its nodes sit in.
+// A layout and what it was computed from: the view and project, the ids
+// drawn, the boxes they sit in, and the edges between them. The canvas
+// draws exactly this until the next layout lands, so a view change never
+// shows the old positions under the new nesting (a card that left its box
+// would read its box-relative position as a canvas one and jump).
 interface Laid {
   layout: Layout;
   view: string;
+  project: string;
+  drawn: Set<string>;
+  edges: [string, string][];
   inBox?: Map<string, string>;
+  boxes?: Set<string>;
 }
 
 export interface GraphCanvasProps {
@@ -262,18 +274,25 @@ export interface GraphCanvasProps {
   // edge) refits only if the camera is where the last fit left it;
   // otherwise it keeps one card in place on screen (see fit.ts).
   view?: string;
+  // The project drawn. A relayout within it glides (a refresh or a view
+  // change); switching to another project cuts straight to its layout.
+  project?: string;
 }
 
-function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "" }: GraphCanvasProps) {
+function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "" }: GraphCanvasProps) {
   // The latest layout and the view it was computed for. ReactFlow stays
   // mounted across layouts, so its viewport, wherever the user (or a filter
   // camera) left it, survives a relayout.
   const [laid, setLaid] = useState<Laid | undefined>();
-  const layout = laid?.layout;
-  const positions = layout?.positions;
-  // Bumped when the canvas starts to pan or zoom; cards close their
-  // popovers on it, so none is left floating where its card used to be.
+  // Bumped whenever a card may move under the pointer: the canvas starts to
+  // pan or zoom, a node is clicked (focusing or unfocusing redraws the
+  // view), or a new layout lands (cards glide to new places). Cards close
+  // their popovers on it, so none is left floating where its card used to
+  // be. A card gliding under a resting pointer fires no mouseleave, so the
+  // popover can't notice on its own. Polls that don't change the graph's
+  // shape lay nothing out, so an open popover rides through them (#57).
   const [moved, setMoved] = useState(0);
+  const closePopovers = useCallback(() => setMoved((m) => m + 1), []);
   // ReactFlow's own wrapper: the box the fit fills.
   const canvasRef = useRef<HTMLDivElement>(null);
 
@@ -325,18 +344,26 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
     fitPending.current = false;
     autoFit();
   }, [laid, autoFit]);
-  // A relayout in the same view glides rather than jumps: for a moment the
-  // canvas carries .graph-animating (styles.css), which transitions the
-  // cards and the viewport alike, and hides edges until the move ends. A
-  // view change cuts straight to its layout: it draws a different set of
-  // cards and refits, so there is no continuity for the eye to follow.
+  // A relayout within the project glides rather than jumps: for a moment
+  // the canvas carries .graph-animating (styles.css), which transitions the
+  // cards and the viewport alike and hides edges until the move ends. That
+  // covers a refresh (console#68) and a view change: a toggle, a focus or a
+  // depth (console#73). Switching projects cuts straight to its layout.
   const [animating, setAnimating] = useState(false);
+  // Cards and boxes that weren't drawn before this relayout: they fade in
+  // (.graph-entering) rather than pop in, for the animation window only, so
+  // a card already on the canvas never replays the fade.
+  const [entering, setEntering] = useState<ReadonlySet<string>>(new Set());
   const animationEnd = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const animate = useCallback(() => {
+  const animate = useCallback((arriving: ReadonlySet<string>) => {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     setAnimating(true);
+    setEntering(arriving);
     clearTimeout(animationEnd.current);
-    animationEnd.current = setTimeout(() => setAnimating(false), GRAPH_ANIMATION_MS);
+    animationEnd.current = setTimeout(() => {
+      setAnimating(false);
+      setEntering(new Set());
+    }, GRAPH_ANIMATION_MS);
   }, []);
   useEffect(() => () => clearTimeout(animationEnd.current), []);
   // The layout on screen and the focus, as of the moment a new one lands.
@@ -348,19 +375,25 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   useEffect(() => {
     let canceled = false;
     const forView = view;
+    const forProject = project;
     void layoutGraph([...drawn], visibleEdges, inBox, boxes).then((l) => {
       if (canceled) return;
       const prev = laidRef.current;
-      const next: Laid = { layout: l, view: forView, inBox };
+      const next: Laid = { layout: l, view: forView, project: forProject, drawn: new Set(drawn), edges: visibleEdges, inBox, boxes };
+      closePopovers();
       // A new view, or a camera still where the last fit left it (or a fit
       // still on its way there): fit, once this layout's nodes are rendered.
       // The flag is set before the state, so the render it triggers sees it.
       const viewport = getViewport();
       const untouched = fitting.current || fitPending.current || (lastFit.current && sameViewport(viewport, lastFit.current));
-      // The class goes on in the same render as the new positions, so the
-      // browser transitions from the old ones.
+      // Within one project every relayout glides, a refresh or a view change
+      // (toggles, focus, depths) alike; a view change's refit then animates
+      // with the cards. The class goes on in the same render as the new
+      // positions, so the browser transitions from the old ones.
       const sameView = !!prev && prev.view === forView;
-      if (sameView) animate();
+      if (prev && prev.project === forProject) {
+        animate(new Set(Object.keys(l.positions).filter((id) => !(id in prev.layout.positions))));
+      }
       if (!sameView || untouched) {
         fitPending.current = true;
         setLaid(next);
@@ -381,10 +414,11 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       canceled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shapeKey, view]);
+  }, [shapeKey, view, project]);
 
   const flowNodes = useMemo<FlowNode[]>(() => {
-    if (!positions) return [];
+    if (!laid) return [];
+    const { drawn, inBox, boxes, layout: { positions } } = laid;
     const depthOf = (id: string) => {
       let d = 0;
       for (let p = inBox?.get(id); p; p = inBox?.get(p)) d++;
@@ -419,6 +453,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           height,
           measured: { width, height },
           handles: nodeHandles(width, height, 0),
+          className: entering.has(id) ? "graph-entering" : undefined,
           zIndex: -1,
           draggable: false,
           connectable: false,
@@ -442,35 +477,37 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           waiting: openBlockers(graph, id).filter((b) => !drawn.has(b)).length,
           onOpen: () => onSelect(id),
           moved,
+          gliding: animating,
         } satisfies CardData,
         // Size and handles given, not left to be measured: see nodeHandles.
         width: CARD_WIDTH,
         height: CARD_HEIGHT,
         measured: { width: CARD_WIDTH, height: CARD_HEIGHT },
         handles: CARD_HANDLES,
+        className: entering.has(id) ? "graph-entering" : undefined,
         draggable: false,
         connectable: false,
       });
     }
     return out;
-  }, [positions, drawn, graph, focus, chain, boxes, inBox, onSelect, moved]);
+  }, [laid, graph, focus, chain, onSelect, moved, entering, animating]);
 
   const flowEdges = useMemo<FlowEdge[]>(
     () =>
-      visibleEdges.map(([from, to]) => {
+      (laid?.edges ?? []).map(([from, to]) => {
         const hot = chain.has(`${from}>${to}`);
         return {
           id: `${from}>${to}`,
           source: from,
           target: to,
           type: "routed",
-          data: { route: layout?.routes[`${from}>${to}`] } satisfies RoutedData,
+          data: { route: laid?.layout.routes[`${from}>${to}`] } satisfies RoutedData,
           markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: hot ? "var(--color-accent)" : "var(--color-border-strong)" },
           style: { stroke: hot ? "var(--color-accent)" : "var(--color-border-strong)", strokeWidth: hot ? 2 : 1.25 },
           zIndex: hot ? 2 : 1,
         };
       }),
-    [visibleEdges, chain, layout],
+    [laid, chain],
   );
 
   return (
@@ -486,8 +523,11 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       maxZoom={1.75}
       nodesConnectable={false}
       elementsSelectable={false}
-      onNodeClick={(_, n) => onSelect(n.id)}
-      onMoveStart={() => setMoved((m) => m + 1)}
+      onNodeClick={(_, n) => {
+        closePopovers();
+        onSelect(n.id);
+      }}
+      onMoveStart={closePopovers}
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
     >

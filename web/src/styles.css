@@ -83,8 +83,9 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
 ::-webkit-scrollbar { width: 10px; height: 10px }
 ::-webkit-scrollbar-thumb { background: var(--color-border-strong); border-radius: 6px; border: 2px solid var(--color-bg) }
 
-/* Layout transitions on the project graph (console#68). For a moment after
-   a refresh relays the graph out, the canvas carries .graph-animating: the
+/* Layout transitions on the project graph (console#68, console#73). For a
+   moment after a relayout within a project (a refresh, a toggle, a focus
+   change), the canvas carries .graph-animating: the
    cards and the viewport glide to where React Flow has just put them, with
    the same duration and easing, so a card the camera keeps in place
    (console#63's anchor) holds still the whole way. Edges, routed for the
@@ -101,10 +102,24 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
   opacity: 0;
   transition: none;
 }
+/* Cards and boxes that arrive with a relayout (a toggle, a focus change, a
+   refresh) fade in over the same 300ms instead of popping in (console#73).
+   Only arriving nodes carry .graph-entering, so nothing already drawn
+   replays the fade. */
+@keyframes graph-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.react-flow__node.graph-entering {
+  animation: graph-enter 300ms ease-out both;
+}
 @media (prefers-reduced-motion: reduce) {
   .graph-animating .react-flow__viewport,
   .graph-animating .react-flow__node,
   .react-flow__edges {
     transition: none;
+  }
+  .react-flow__node.graph-entering {
+    animation: none;
   }
 }

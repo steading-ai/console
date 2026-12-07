@@ -159,6 +159,7 @@ function ProjectPage() {
               onSelect={(id) => focusOn(id === focus ? undefined : id)}
               overlays={[legendRef]}
               view={view}
+              project={slug}
             />
           )}
           <Legend ref={legendRef} />
