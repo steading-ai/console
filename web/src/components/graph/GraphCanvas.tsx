@@ -15,6 +15,7 @@ import {
   type Edge as FlowEdge,
   type EdgeProps,
   type Node as FlowNode,
+  type NodeHandle,
   type NodeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -46,7 +47,34 @@ interface CardData extends Record<string, unknown> {
   moved: number;
 }
 
-const handle = "!h-1.5 !w-1.5 !border-0 !bg-border-strong";
+// Sized in pixels, not rem, so it is always HANDLE: nodeHandles gives
+// React Flow its bounds, and they must match the drawn handle.
+const handle = "!h-[6px] !w-[6px] !border-0 !bg-border-strong";
+const HANDLE = 6;
+
+// Every refetch builds the canvas's nodes afresh, and React Flow 13 takes a
+// new node object as a new node: it drops what it measured of the old one,
+// its size and its handles' bounds, until it measures it again. Without a
+// size it hides the node (visibility: hidden) for that frame, which under a
+// resting pointer is a mouseleave and closed the card's popover on every
+// poll (console#57); without handle bounds it draws none of the node's
+// edges for that frame. So each node is given what React Flow would
+// measure: its size, as both `width`/`height` and `measured`, and where its
+// two handles sit (the left one on the left edge, the right one on the
+// right, halfway down; a card's are inside its 1px border, a box's on its
+// edges). `measured` matters as much as the handles: a node with handles
+// and a size is not measured again, and React Flow counts nodes as
+// initialized, and so runs a queued fit (useFitClear), only once each has
+// a `measured` size. The handles are given rather than carried over because
+// a relayout can resize a box, which moves its right handle.
+function nodeHandles(width: number, height: number, inset: number): NodeHandle[] {
+  const y = height / 2 - HANDLE / 2;
+  return [
+    { id: null, type: "target", position: Position.Left, x: inset - HANDLE / 2, y, width: HANDLE, height: HANDLE },
+    { id: null, type: "source", position: Position.Right, x: width - inset - HANDLE / 2, y, width: HANDLE, height: HANDLE },
+  ];
+}
+const CARD_HANDLES = nodeHandles(CARD_WIDTH, CARD_HEIGHT, 1);
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
   const { node, state, parent, focused, onChain, waiting, onOpen, moved } = data;
@@ -349,6 +377,8 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       if (!node || !pos) continue;
       const parentId = inBox?.get(id);
       if (boxes?.has(id)) {
+        const width = pos.width ?? CARD_WIDTH;
+        const height = pos.height ?? CARD_HEIGHT;
         out.push({
           id,
           type: "box",
@@ -358,11 +388,15 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
             node,
             state: nodeState(node),
             focused: id === focus,
-            width: pos.width ?? CARD_WIDTH,
-            height: pos.height ?? CARD_HEIGHT,
+            width,
+            height,
             depth: depthOf(id),
           } satisfies BoxData,
-          style: { width: pos.width, height: pos.height },
+          // Size and handles given, not left to be measured: see nodeHandles.
+          width,
+          height,
+          measured: { width, height },
+          handles: nodeHandles(width, height, 0),
           zIndex: -1,
           draggable: false,
           connectable: false,
@@ -387,6 +421,11 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           onOpen: () => onSelect(id),
           moved,
         } satisfies CardData,
+        // Size and handles given, not left to be measured: see nodeHandles.
+        width: CARD_WIDTH,
+        height: CARD_HEIGHT,
+        measured: { width: CARD_WIDTH, height: CARD_HEIGHT },
+        handles: CARD_HANDLES,
         draggable: false,
         connectable: false,
       });
