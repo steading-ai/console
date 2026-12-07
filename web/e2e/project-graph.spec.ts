@@ -998,3 +998,99 @@ test("a refresh that takes the hovered node off the canvas closes its popover", 
   await expect(page.getByTestId("node-popover")).toHaveCount(0);
 });
 
+// console#68: a relayout in the same view glides instead of jumping. A
+// recorder in the page waits for React Flow to give a card its new target
+// position, then samples every frame for 600ms: the card's rendered canvas
+// position (its computed, mid-transition transform), its screen position,
+// and the edge layer's opacity.
+interface Sample {
+  t: number;
+  x: number;
+  y: number;
+  sx: number;
+  sy: number;
+  edges: number;
+}
+
+async function recordMove(page: Page, n: Filed): Promise<void> {
+  await card(page, n).evaluate((el) => {
+    const w = window as unknown as { __move?: unknown };
+    w.__move = undefined;
+    const start = (el as HTMLElement).style.transform;
+    const edges = document.querySelector(".react-flow__edges");
+    const obs = new MutationObserver(() => {
+      const target = (el as HTMLElement).style.transform;
+      if (target === start) return;
+      obs.disconnect();
+      const samples: Sample[] = [];
+      const t0 = performance.now();
+      const tick = () => {
+        const m = new DOMMatrix(getComputedStyle(el).transform);
+        const r = el.getBoundingClientRect();
+        samples.push({ t: performance.now() - t0, x: m.m41, y: m.m42, sx: r.x, sy: r.y, edges: edges ? Number(getComputedStyle(edges).opacity) : 1 });
+        if (performance.now() - t0 < 600) requestAnimationFrame(tick);
+        else w.__move = { from: start, to: target, samples };
+      };
+      tick();
+    });
+    obs.observe(el, { attributes: true, attributeFilter: ["style"] });
+  });
+}
+
+const translate = (t: string) => {
+  const m = /translate\((-?[\d.]+)px, *(-?[\d.]+)px\)/.exec(t);
+  if (!m) throw new Error(`no translate in ${t}`);
+  return { x: Number(m[1]), y: Number(m[2]) };
+};
+
+async function recordedMove(page: Page) {
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as { __move?: unknown }).__move), { timeout: 20000 }).toBe(true);
+  const move = await page.evaluate(() => (window as unknown as { __move: { from: string; to: string; samples: Sample[] } }).__move);
+  return { from: translate(move.from), to: translate(move.to), samples: move.samples };
+}
+
+// The "cut" fixture from console#63: cutting the chain's middle edge moves
+// "cut 4" a row down and two columns left on the canvas.
+async function cutAndRecord(page: Page, tag: string) {
+  const { project, n } = await cameraProject(tag, ["cut 1", "cut 2", "cut 3", "cut 4", "pair 1", "pair 2"], [[0, 1], [1, 2], [2, 3], [4, 5]]);
+  await openCamera(page, project, n[0]);
+  await bringToMiddle(page, n[3]);
+  await recordMove(page, n[3]);
+  unlink(project, n[1], n[2]);
+  await refetch(page);
+  return recordedMove(page);
+}
+
+test("a relayout glides a card from its old position to its new one, edges hidden on the way", async ({ page }) => {
+  const { from, to, samples } = await cutAndRecord(page, "glide");
+  const span = Math.hypot(to.x - from.x, to.y - from.y);
+  expect(span, "the cut did not move the card").toBeGreaterThan(50);
+  // Somewhere on the way: well clear of both ends.
+  const between = samples.filter((s) => {
+    const fromOld = Math.hypot(s.x - from.x, s.y - from.y);
+    const fromNew = Math.hypot(s.x - to.x, s.y - to.y);
+    return fromOld > span * 0.1 && fromNew > span * 0.1;
+  });
+  expect(between.length, "no frame between the old and new positions").toBeGreaterThan(0);
+  const last = samples[samples.length - 1];
+  expect(Math.hypot(last.x - to.x, last.y - to.y), "the card did not end at its new position").toBeLessThan(0.5);
+  // Edges hidden while cards move, back once they have arrived.
+  expect(between.every((s) => s.edges === 0), "edges were drawn mid-move").toBe(true);
+  expect(last.edges, "edges did not come back").toBe(1);
+});
+
+test("the anchor card holds still on screen through the whole glide", async ({ page }) => {
+  const { samples } = await cutAndRecord(page, "still");
+  const first = samples[0];
+  for (const s of samples) {
+    expect(Math.abs(s.sx - first.sx), `drifted sideways at ${Math.round(s.t)}ms`).toBeLessThan(1);
+    expect(Math.abs(s.sy - first.sy), `drifted up or down at ${Math.round(s.t)}ms`).toBeLessThan(1);
+  }
+});
+
+test("with reduced motion, a relayout cuts straight to the new positions", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { to, samples } = await cutAndRecord(page, "reduced");
+  expect(Math.hypot(samples[0].x - to.x, samples[0].y - to.y), "the first frame was not at the new position").toBeLessThan(0.5);
+  expect(samples[0].edges).toBe(1);
+});
