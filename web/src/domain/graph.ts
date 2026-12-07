@@ -20,6 +20,9 @@ export interface ProjectGraph {
 
 export type NodeState = "done" | "dropped" | "held" | "claimed" | "ready" | "blocked" | "open";
 
+// Every state, in the order the legend lists them.
+export const nodeStates: NodeState[] = ["ready", "claimed", "held", "blocked", "open", "done", "dropped"];
+
 // The one word a node's card shows, from skift's status and derived flags,
 // in the order a person would want to know it: a closed node is closed
 // whatever else is true, and a hold parks a node whatever its edges say.

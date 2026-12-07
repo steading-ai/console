@@ -13,12 +13,14 @@ import {
   longestOpenChain,
   mostBlocking,
   nodeState,
+  nodeStates,
   openBlockers,
   unblocks,
   visibleIds,
   type NodeState,
   type ProjectGraph,
 } from "@/domain/graph";
+import { parseFilterSearch, type FilterSearch } from "@/domain/filter";
 import { useNodeDetail, useProjectGraph } from "@/services/skift/graph";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
 import { StateIcon, stateStyle } from "@/components/graph/state";
@@ -33,7 +35,9 @@ const parseDepth = (v: unknown): Depth | undefined =>
 // docs/domain-model.md reserves ?view=epics|board|graph on this address.
 // Only the graph exists yet, so the parameter is left out until a second
 // view gives it something to choose between.
-interface Search {
+// The filter params (q, labels, kind, state, ...) are domain/filter.ts's;
+// console#12 gives them controls.
+interface Search extends FilterSearch {
   // The focused node's number within the project.
   focus?: number;
   up?: Depth;
@@ -58,6 +62,7 @@ export const Route = createFileRoute("/projects/$slug/")({
     closed: flag(s.closed),
     isolated: flag(s.isolated),
     flat: flag(s.flat),
+    ...parseFilterSearch(s),
   }),
   component: ProjectPage,
 });
@@ -224,12 +229,10 @@ function DepthPicker({ label, value, onChange }: { label: string; value: Depth; 
   );
 }
 
-const legendOrder: NodeState[] = ["ready", "claimed", "held", "blocked", "open", "done", "dropped"];
-
 function Legend({ ref }: { ref?: Ref<HTMLDivElement> }) {
   return (
     <div ref={ref} data-testid="graph-legend" className="pointer-events-none absolute top-3 left-3 flex gap-3 rounded-md border border-border bg-surface/90 px-2.5 py-1.5 text-[11px]">
-      {legendOrder.map((s) => (
+      {nodeStates.map((s) => (
         <span key={s} className="flex items-center gap-1.5">
           <StateIcon state={s} />
           <span className="text-muted">{s}</span>
@@ -401,7 +404,7 @@ function SummaryPanel({ graph, shown, onFocus }: { graph: ProjectGraph; shown: n
           {graph.external > 0 && ` · ${graph.external} edges to other projects not drawn`}
         </p>
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
-          {(["ready", "claimed", "held", "blocked", "open", "done", "dropped"] as NodeState[])
+          {nodeStates
             .filter((s) => counts.get(s))
             .map((s) => (
               <span key={s} className="flex items-center gap-1.5">
