@@ -113,10 +113,19 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
 .react-flow__node.graph-entering {
   animation: graph-enter 300ms ease-out both;
 }
+/* An edge with an end the filter dims fades with it (console#12). Per edge,
+   so it composes with the glide's hiding of the whole edge layer above. */
+.react-flow__edge {
+  transition: opacity 150ms ease-out;
+}
+.react-flow__edge.graph-dimmed {
+  opacity: 0.2;
+}
 @media (prefers-reduced-motion: reduce) {
   .graph-animating .react-flow__viewport,
   .graph-animating .react-flow__node,
-  .react-flow__edges {
+  .react-flow__edges,
+  .react-flow__edge {
     transition: none;
   }
   .react-flow__node.graph-entering {

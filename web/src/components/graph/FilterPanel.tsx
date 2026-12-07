@@ -1,0 +1,307 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { X } from "lucide-react";
+import { nodeState, nodeStates, type ProjectGraph } from "@/domain/graph";
+import {
+  cycleValue,
+  kindOf,
+  modeOf,
+  priorityNames,
+  priorityOf,
+  type Facet,
+  type GateMode,
+  type GraphFilter,
+  type LabelsMode,
+} from "@/domain/filter";
+import { shortPrincipal } from "./attributes";
+import { cn } from "@/components/ui/cn";
+
+// How long typing pauses before the text reaches the address.
+const TEXT_DEBOUNCE_MS = 300;
+
+interface Option<T> {
+  value: T;
+  label: string;
+  count: number;
+}
+
+// The values a facet offers: those the loaded nodes carry, in `order`, plus
+// any the filter already names that no node carries now, so it can be cleared.
+function options<T>(values: T[], chosen: Facet<T>, label: (v: T) => string, order: (a: T, b: T) => number): Option<T>[] {
+  const counts = new Map<T, number>();
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+  for (const v of [...chosen.include, ...chosen.exclude]) if (!counts.has(v)) counts.set(v, 0);
+  return [...counts].sort(([a], [b]) => order(a, b)).map(([value, count]) => ({ value, label: label(value), count }));
+}
+
+const byText = (a: string, b: string) => a.localeCompare(b);
+const inOrder =
+  <T,>(all: readonly T[]) =>
+  (a: T, b: T) =>
+    all.indexOf(a) - all.indexOf(b);
+
+export interface FilterPanelProps {
+  graph: ProjectGraph;
+  filter: GraphFilter;
+  // Drawn hits, and how many nodes are drawn. Undefined hits: nothing filters.
+  hits?: number;
+  drawn: number;
+  // Bumped when the cursor is wanted in the text box; takeTextFocus says
+  // whether it still is (an explicit open asked), once.
+  textFocus: number;
+  takeTextFocus: () => boolean;
+  // The text box's text while it waits out its debounce, for a navigation
+  // leaving filter mode to write first.
+  pendingText: RefObject<string | undefined>;
+  // Bumped to drop pending text and show the address's (reset).
+  cancelText: number;
+  // Applies a change to the filter in the address; `replace` for typing.
+  onEdit: (edit: (f: GraphFilter) => void, replace?: boolean) => void;
+  onReset: () => void;
+  onClose: () => void;
+}
+
+// The side panel in filter mode (console#12): the filter's controls, every
+// one of them a view of the address. The results list goes below them.
+export function FilterPanel({ graph, filter, hits, drawn, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose }: FilterPanelProps) {
+  const nodes = useMemo(() => [...graph.nodes.values()], [graph]);
+  const epics = useMemo(
+    () => new Map([...graph.children.keys()].flatMap((id) => (graph.nodes.has(id) ? [[Number(graph.nodes.get(id)!.number), graph.nodes.get(id)!]] : []))),
+    [graph],
+  );
+  const facets: { key: "labels" | "kind" | "state" | "priority" | "epic" | "assignee"; title: string; options: Option<string | number>[] }[] = [
+    { key: "labels", title: "Labels", options: options(nodes.flatMap((n) => n.labels), filter.labels, String, byText) },
+    { key: "kind", title: "Kind", options: options(nodes.map(kindOf), filter.kind, String, byText) },
+    { key: "state", title: "State", options: options(nodes.map(nodeState), filter.state, String, inOrder(nodeStates)) },
+    { key: "priority", title: "Priority", options: options(nodes.map(priorityOf), filter.priority, (p) => p.toUpperCase(), inOrder(priorityNames)) },
+    {
+      key: "epic",
+      title: "Epic",
+      options: options(
+        nodes.flatMap((n) => {
+          const p = graph.nodes.get(n.parentId);
+          return p ? [Number(p.number)] : [];
+        }),
+        filter.epic,
+        (e) => (epics.get(e) ? `#${e} ${epics.get(e)!.title}` : `#${e}`),
+        (a, b) => a - b,
+      ),
+    },
+    { key: "assignee", title: "Assignee", options: options(nodes.flatMap((n) => (n.assignee ? [n.assignee] : [])), filter.assignee, shortPrincipal, byText) },
+  ];
+
+  return (
+    <div data-testid="filter-panel">
+      <div className="flex items-center gap-2 px-4 pt-3 pb-1">
+        <h2 className="text-sm font-semibold">Search / filter</h2>
+        <button data-testid="filter-reset" onClick={onReset} className="ml-auto text-xs text-faint hover:text-text">
+          reset
+        </button>
+        <button data-testid="filter-close" onClick={onClose} aria-label="close filter" className="text-faint hover:text-text">
+          <X className="size-4" />
+        </button>
+      </div>
+      <p data-testid="filter-count" className="px-4 text-[11px] text-faint">
+        {hits === undefined ? "Nothing is filtered: choose a value, or type to search titles." : `${hits} of ${drawn} drawn match`}
+      </p>
+      <div className="flex flex-col gap-3 px-4 pt-2 pb-3">
+        <TextBox filter={filter} focus={textFocus} takeFocus={takeTextFocus} pending={pendingText} cancel={cancelText} onEdit={onEdit} />
+        {facets.map(
+          ({ key, title, options: opts }) =>
+            opts.length > 0 && (
+              <Group key={key} title={title} extra={key === "labels" && <LabelsModePicker value={filter.labels.mode} onChange={(m) => onEdit((f) => (f.labels.mode = m))} />}>
+                {opts.map((o) => (
+                  <Chip
+                    key={String(o.value)}
+                    testId={`filter-${key}-${o.value}`}
+                    mode={modeOf(filter[key] as Facet<string | number>, o.value)}
+                    label={o.label}
+                    count={o.count}
+                    onClick={() => onEdit((f) => cycleValue(f[key] as Facet<string | number>, o.value))}
+                  />
+                ))}
+              </Group>
+            ),
+        )}
+        <Group title="Gates">
+          <Segmented<GateMode>
+            name="gate"
+            value={filter.gate}
+            choices={[
+              ["any", "any"],
+              ["only", "gates only"],
+              ["none", "no gates"],
+            ]}
+            onChange={(g) => onEdit((f) => (f.gate = g))}
+          />
+        </Group>
+      </div>
+    </div>
+  );
+}
+
+// The search text. It reaches the address after a pause in typing, and
+// replaces the current history entry, so typing doesn't flood Back. A
+// change to the address from elsewhere (reset, Back) shows here. Back or
+// Forward mid-pause drops the pending text: it was typed on the entry just
+// left, and must not land on the one arrived at.
+function TextBox({
+  filter,
+  focus,
+  takeFocus,
+  pending,
+  cancel,
+  onEdit,
+}: {
+  filter: GraphFilter;
+  focus: number;
+  takeFocus: () => boolean;
+  pending: RefObject<string | undefined>;
+  cancel: number;
+  onEdit: FilterPanelProps["onEdit"];
+}) {
+  const query = filter.text.query;
+  const [value, setValue] = useState(query);
+  const sent = useRef(query);
+  const timer = useRef<number | undefined>(undefined);
+  const input = useRef<HTMLInputElement>(null);
+  const [popped, setPopped] = useState(0);
+  const seenPop = useRef(0);
+  // Drops the pending text and shows the address's: on Back or Forward, and
+  // on reset.
+  const drop = () => {
+    window.clearTimeout(timer.current);
+    pending.current = undefined;
+    setPopped((k) => k + 1);
+  };
+  useEffect(() => {
+    window.addEventListener("popstate", drop);
+    return () => window.removeEventListener("popstate", drop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (cancel) drop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cancel]);
+  useEffect(() => {
+    if (query === sent.current && popped === seenPop.current) return;
+    seenPop.current = popped;
+    sent.current = query;
+    setValue(query);
+  }, [query, popped]);
+  useEffect(() => {
+    if (value === sent.current) {
+      pending.current = undefined;
+      return;
+    }
+    pending.current = value;
+    timer.current = window.setTimeout(() => {
+      pending.current = undefined;
+      sent.current = value;
+      onEdit((f) => (f.text.query = value), true);
+    }, TEXT_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  // Leaving filter mode some other way (a link away) drops what's pending.
+  useEffect(() => () => void (pending.current = undefined), [pending]);
+  useEffect(() => {
+    if (takeFocus()) input.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <input
+        ref={input}
+        data-testid="filter-text"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder="search titles…"
+        className="w-full rounded-md border border-border bg-bg px-2 py-1 text-xs text-text placeholder:text-faint focus:border-accent focus:outline-none"
+      />
+      <div className="flex gap-3 text-[11px] text-muted">
+        {(
+          [
+            ["body", "include body"],
+            ["comments", "include comments"],
+          ] as const
+        ).map(([k, label]) => (
+          <label key={k} className="flex cursor-pointer items-center gap-1.5">
+            <input data-testid={`filter-text-${k}`} type="checkbox" checked={filter.text[k]} onChange={(e) => onEdit((f) => (f.text[k] = e.target.checked))} />
+            {label}
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Group({ title, extra, children }: { title: string; extra?: ReactNode; children: ReactNode }) {
+  return (
+    <section>
+      <div className="flex items-center gap-2">
+        <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">{title}</h3>
+        {extra && <span className="ml-auto">{extra}</span>}
+      </div>
+      <div className="mt-1 flex flex-wrap gap-1">{children}</div>
+    </section>
+  );
+}
+
+const modeHint = { off: "click to include", include: "included: click to exclude", exclude: "excluded: click to clear" };
+
+const modeName = { off: "not filtered", include: "included", exclude: "excluded" };
+
+function Chip({ testId, mode, label, count, onClick }: { testId: string; mode: "include" | "exclude" | "off"; label: string; count: number; onClick: () => void }) {
+  return (
+    <button
+      data-testid={testId}
+      data-mode={mode}
+      onClick={onClick}
+      title={modeHint[mode]}
+      aria-label={`${label}, ${count} node${count === 1 ? "" : "s"}, ${modeName[mode]}`}
+      aria-pressed={mode === "include" ? true : mode === "exclude" ? "mixed" : false}
+      className={cn(
+        "flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[11px]",
+        mode === "include" && "border-accent bg-accent/20 text-text",
+        mode === "exclude" && "border-state-blocked/60 bg-state-blocked/10 text-muted",
+        mode === "off" && "border-border text-muted hover:border-border-strong hover:text-text",
+      )}
+    >
+      {mode === "exclude" && <span aria-hidden>−</span>}
+      <span className={cn("truncate", mode === "exclude" && "line-through")}>{label}</span>
+      <span className="mono text-faint">{count}</span>
+    </button>
+  );
+}
+
+function LabelsModePicker({ value, onChange }: { value: LabelsMode; onChange: (m: LabelsMode) => void }) {
+  return (
+    <Segmented<LabelsMode>
+      name="labelsMode"
+      value={value}
+      choices={[
+        ["any", "any"],
+        ["all", "all"],
+      ]}
+      onChange={onChange}
+    />
+  );
+}
+
+function Segmented<T extends string>({ name, value, choices, onChange }: { name: string; value: T; choices: [T, string][]; onChange: (v: T) => void }) {
+  return (
+    <div className="flex rounded-md border border-border text-[11px]">
+      {choices.map(([v, label]) => (
+        <button
+          key={v}
+          data-testid={`filter-${name}-${v}`}
+          aria-pressed={value === v}
+          onClick={() => onChange(v)}
+          className={cn("px-1.5 py-0.5", value === v ? "bg-surface-3 text-text" : "text-faint hover:text-text")}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}

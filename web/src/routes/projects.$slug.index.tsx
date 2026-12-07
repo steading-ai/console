@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { Search as SearchIcon } from "lucide-react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import type { Node } from "@/gen/skift/v1/skift_pb";
 import { AssigneeIcon, NodeTags, Principal } from "@/components/graph/attributes";
@@ -20,7 +21,19 @@ import {
   type NodeState,
   type ProjectGraph,
 } from "@/domain/graph";
-import { parseFilterSearch, type FilterSearch } from "@/domain/filter";
+import {
+  emptyFilter,
+  filterFromSearch,
+  filterHits,
+  filterParams,
+  filterToSearch,
+  isEmpty,
+  parseFilterSearch,
+  showsClosed,
+  type FilterSearch,
+  type GraphFilter,
+} from "@/domain/filter";
+import { FilterPanel } from "@/components/graph/FilterPanel";
 import { useNodeDetail, useProjectGraph } from "@/services/skift/graph";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
 import { StateIcon, stateStyle } from "@/components/graph/state";
@@ -35,9 +48,10 @@ const parseDepth = (v: unknown): Depth | undefined =>
 // docs/domain-model.md reserves ?view=epics|board|graph on this address.
 // Only the graph exists yet, so the parameter is left out until a second
 // view gives it something to choose between.
-// The filter params (q, labels, kind, state, ...) are domain/filter.ts's;
-// console#12 gives them controls.
+// The filter params (q, labels, kind, state, ...) are domain/filter.ts's.
 interface Search extends FilterSearch {
+  // Filter mode is open: the side panel holds the filter's controls.
+  filter?: true;
   // The focused node's number within the project.
   focus?: number;
   up?: Depth;
@@ -62,12 +76,38 @@ export const Route = createFileRoute("/projects/$slug/")({
     closed: flag(s.closed),
     isolated: flag(s.isolated),
     flat: flag(s.flat),
+    filter: flag(s.filter),
     ...parseFilterSearch(s),
   }),
   component: ProjectPage,
 });
 
 const hops = (d: Depth | undefined) => (d === "all" ? Infinity : (d ?? 2));
+
+// The search without filter mode or any filter param.
+function withoutFilter(s: Search): Search {
+  const out = { ...s };
+  delete out.filter;
+  for (const k of filterParams) delete out[k];
+  return out;
+}
+
+// The last filter used in each project, for this page load only: closing
+// filter mode takes the filter out of the address, and reopening brings it
+// back. Not browser storage: a filter changes what the screen shows, which
+// ADR-005 keeps out of stored preferences.
+const lastFilter = new Map<string, FilterSearch>();
+
+// Inputs that take no typed text: a key press on one is not typing.
+const untyped = new Set(["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"]);
+
+// Whether a key press belongs to a field being typed in.
+const typing = (t: EventTarget | null) =>
+  t instanceof HTMLElement &&
+  (t.isContentEditable ||
+    t.tagName === "TEXTAREA" ||
+    t.tagName === "SELECT" ||
+    (t instanceof HTMLInputElement && !untyped.has(t.type)));
 
 function ProjectPage() {
   const { slug } = Route.useParams();
@@ -81,8 +121,16 @@ function ProjectPage() {
     for (const n of data?.nodes ?? []) m.set(Number(n.number), n);
     return m;
   }, [data]);
-  const focusNode = search.focus ? byNumber.get(search.focus) : undefined;
+  // The filter applies whenever the address carries one, filter mode open or
+  // not: a shared link applies on a phone, where the panel is hidden.
+  const filter = useMemo(() => filterFromSearch(search), [search]);
+  const filtering = !isEmpty(filter);
+  const open = !!search.filter;
+  // Filter mode searches the whole project, so it sets any focus aside,
+  // even one a hand-made link carries alongside it.
+  const focusNode = search.focus && !open ? byNumber.get(search.focus) : undefined;
   const focus = focusNode?.id;
+  const closedWanted = !!search.closed || (filtering && showsClosed(filter));
 
   const ids = useMemo(
     () =>
@@ -91,26 +139,122 @@ function ProjectPage() {
             focus,
             up: hops(search.up),
             down: hops(search.down),
-            showClosed: !!search.closed,
+            showClosed: closedWanted,
             showIsolated: !!focus || !!search.isolated,
           })
         : new Set<string>(),
-    [graph, focus, search.up, search.down, search.closed, search.isolated],
+    [graph, focus, search.up, search.down, closedWanted, search.isolated],
   );
   const grouping = useMemo(() => (graph && !search.flat ? groupByParent(graph, ids) : undefined), [graph, ids, search.flat]);
+  const lit = useMemo(
+    () => (graph && filtering ? filterHits(grouping?.ids ?? ids, filter, { graph }, grouping?.boxes) : undefined),
+    [graph, filtering, filter, grouping, ids],
+  );
   const chain = useMemo(() => (graph && focus ? longestOpenChain(graph, focus) : []), [graph, focus]);
   const chainKeys = useMemo(() => chainEdges(chain), [chain]);
   // The legend is drawn over the canvas; the canvas fits clear of it.
   const legendRef = useRef<HTMLDivElement>(null);
   // What the user chose to draw. The canvas refits when it changes, and
   // only then: a refresh that adds a node keeps the user's pan and zoom.
-  const view = [slug, search.focus, search.up, search.down, search.closed, search.isolated, search.flat].join("|");
+  // A filter that brings closed nodes in counts as ticking "show done".
+  const view = [slug, focus, search.up, search.down, closedWanted, search.isolated, search.flat].join("|");
 
   const set = (patch: Partial<Search>) => void navigate({ search: (s) => ({ ...s, ...patch }) });
+  // Focusing a node leaves filter mode, as closing it does: the filter
+  // searches the whole project, and a focus narrows it to one node's
+  // neighborhood. Each is a history entry, so Back returns to the filter.
+  const focusNumber = (n: number | undefined) => void flushText().then(() => navigate({ search: (s) => ({ ...withoutFilter(s), focus: n }) }));
   const focusOn = (id: string | undefined) => {
     const n = id ? graph?.nodes.get(id) : undefined;
-    set({ focus: n ? Number(n.number) : undefined });
+    focusNumber(n ? Number(n.number) : undefined);
   };
+  // Asking for the cursor in the filter's text box: set by an explicit open
+  // (the button, "/"), taken once by the text box. Coming back to filter
+  // mode by Back doesn't move the cursor.
+  const [textFocus, setTextFocus] = useState(0);
+  const wantText = useRef(false);
+  const takeText = () => {
+    const want = wantText.current;
+    wantText.current = false;
+    return want;
+  };
+  // Text typed but not yet in the address (the text box's debounce).
+  const pendingText = useRef<string | undefined>(undefined);
+  // Writes pending text into the current history entry before a navigation
+  // leaves filter mode, so neither Back nor the remembered filter loses it.
+  const flushText = async () => {
+    const text = pendingText.current;
+    pendingText.current = undefined;
+    if (text === undefined || !open) return;
+    lastFilter.set(slug, filterToSearch({ ...filter, text: { ...filter.text, query: text } }));
+    await navigate({
+      replace: true,
+      search: (s) => {
+        const f = filterFromSearch(s);
+        f.text.query = text;
+        return { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
+      },
+    });
+  };
+  const openFilter = () => {
+    wantText.current = true;
+    setTextFocus((k) => k + 1);
+    if (open) return;
+    // A filter the address already applies (a shared link) is kept; with
+    // none, the last one used here comes back.
+    void navigate({
+      search: (s) => {
+        const here = filterToSearch(filterFromSearch(s));
+        return { ...withoutFilter(s), focus: undefined, filter: true, ...(Object.keys(here).length ? here : lastFilter.get(slug)) };
+      },
+    });
+  };
+  // Closing returns to the whole project: a focus a hand-made link carried
+  // alongside filter mode was set aside, not chosen.
+  const closeFilter = () =>
+    void flushText().then(() => navigate({ search: (s) => ({ ...withoutFilter(s), focus: open ? undefined : s.focus }) }));
+  // Reset drops text still waiting to reach the address, too.
+  const [cancelText, setCancelText] = useState(0);
+  const resetFilter = () => {
+    pendingText.current = undefined;
+    setCancelText((k) => k + 1);
+    editFilter((f) => Object.assign(f, emptyFilter()));
+  };
+  // Changes the filter from the address as it stands when the navigation
+  // runs, so a debounced text change never undoes a click made meanwhile.
+  const editFilter = (edit: (f: GraphFilter) => void, replace = false) =>
+    void navigate({
+      replace,
+      search: (s) => {
+        const f = filterFromSearch(s);
+        edit(f);
+        return { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
+      },
+    });
+  useEffect(() => {
+    if (open) lastFilter.set(slug, filterToSearch(filter));
+  }, [open, slug, filter]);
+  // "/" opens filter mode and puts the cursor in its text box (not while
+  // typing elsewhere); Escape closes it. Cmd/Ctrl+F stays the browser's.
+  const keys = useRef<(e: KeyboardEvent) => void>(undefined);
+  keys.current = (e) => {
+    // An input method composing text, or a control that already used the
+    // key (Escape closing a menu), keeps it.
+    if (e.isComposing || e.defaultPrevented) return;
+    // No filter mode below md, where the side panel is hidden: "/" from a
+    // hardware keyboard on a phone would open it unseen.
+    if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target) && window.matchMedia("(min-width: 48rem)").matches) {
+      e.preventDefault();
+      openFilter();
+    } else if (e.key === "Escape" && open) {
+      closeFilter();
+    }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keys.current?.(e);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -122,7 +266,7 @@ function ProjectPage() {
           <span className="text-xs text-faint">blocking graph, from skift</span>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-3 text-xs">
-          <FindNode onFind={(n) => set({ focus: n })} />
+          <FindNode onFind={focusNumber} />
           {focus && (
             <>
               <DepthPicker label="waits on" value={search.up ?? 2} onChange={(d) => set({ up: d === 2 ? undefined : d })} />
@@ -143,6 +287,28 @@ function ProjectPage() {
             <input type="checkbox" checked={!!search.closed} onChange={(e) => set({ closed: e.target.checked ? true : undefined })} />
             show done
           </label>
+          {filtering && lit && (
+            <span data-testid="filter-chip" className={cn("flex items-center gap-1.5 rounded-md border border-accent/50 px-2 py-0.5 text-text", open && "md:hidden")}>
+              Filtered · {lit.hits.size} match{lit.hits.size === 1 ? "" : "es"} ·
+              <button onClick={closeFilter} className="text-accent hover:underline">
+                clear
+              </button>
+            </span>
+          )}
+          {/* No side panel below md, so no filter mode either. */}
+          <button
+            data-testid="filter-toggle"
+            onClick={open ? closeFilter : openFilter}
+            aria-pressed={open}
+            aria-label="Search and filter"
+            title="Search and filter (/)"
+            className={cn(
+              "hidden items-center rounded-md border p-1.5 md:flex",
+              open ? "border-accent bg-accent/15 text-text" : "border-border text-muted hover:text-text",
+            )}
+          >
+            <SearchIcon className="size-3.5" />
+          </button>
         </div>
       </div>
 
@@ -165,13 +331,28 @@ function ProjectPage() {
               overlays={[legendRef]}
               view={view}
               project={slug}
+              dimmed={lit?.dimmed}
             />
           )}
           <Legend ref={legendRef} />
         </div>
         {graph && (
           <aside data-testid="graph-panel" className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
-            {focusNode ? (
+            {open ? (
+              <FilterPanel
+                graph={graph}
+                filter={filter}
+                hits={lit?.hits.size}
+                drawn={(grouping?.ids ?? ids).size}
+                textFocus={textFocus}
+                takeTextFocus={takeText}
+                pendingText={pendingText}
+                onEdit={editFilter}
+                cancelText={cancelText}
+                onReset={resetFilter}
+                onClose={closeFilter}
+              />
+            ) : focusNode ? (
               <FocusPanel graph={graph} node={focusNode} chain={chain} onFocus={focusOn} />
             ) : (
               <SummaryPanel graph={graph} shown={ids.size} onFocus={focusOn} />
