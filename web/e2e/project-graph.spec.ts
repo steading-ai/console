@@ -1336,8 +1336,11 @@ for (const reduced of [false, true]) {
 // under it, then away, opens on a later, deliberate hover (audit of #73).
 test("a card that glided under a resting pointer and away again opens on a later hover", async ({ page }) => {
   // The fixture's shape (an epic holding b and c; a > b > c, a > d), in a
-  // project of its own: unfocusing b makes it glide away from the pointer
-  // and back under it, so it gets an enter at the resting spot.
+  // project of its own. Clicking b focuses it and leaves the pointer resting
+  // where b sat in the whole view; Back refits that same view, so b glides
+  // away and back exactly under the pointer and gets an enter at the resting
+  // spot. (Unfocusing instead lands b wherever the whole view's fit happens
+  // to put it, which differed in CI.)
   const project = `${slug}-pop-away`;
   skift(["project", "create", project, "--slug", project]);
   const epic = create("away epic", undefined, project);
@@ -1347,22 +1350,23 @@ test("a card that glided under a resting pointer and away again opens on a later
   const d = create("away d", undefined, project);
   for (const [f, t] of [[a, b], [b, c], [a, d]] as const) skift(["link", f.reference, t.reference, "-p", project]);
 
-  await page.goto(`${state.baseURL}/projects/${project}?focus=${b.number}`);
+  await page.goto(`${state.baseURL}/projects/${project}`);
   await expect(card(page, b)).toBeVisible();
-  await page.waitForTimeout(500);
-  await card(page, b).hover();
-  const popover = page.getByTestId("node-popover");
-  await expect(popover).toBeVisible();
+  await settled(page);
   const box = (await card(page, b).boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
-  await page.mouse.down();
-  await page.mouse.up();
+  await page.mouse.click(x, y);
+  await expect(page).toHaveURL(/focus=/);
+  await settled(page);
+  await page.goBack();
   await expect(page).not.toHaveURL(/focus=/);
   await nudgeThroughGlide(page, x, y);
   await settled(page);
+  const popover = page.getByTestId("node-popover");
+  await expect.poll(() => isUnder(page, b, x, y), { message: "b did not glide back under the pointer, so it was never entered at the resting spot" }).toBe(true);
+  await page.waitForTimeout(600);
   await expect(popover).toHaveCount(0);
-  expect(await isUnder(page, b, x, y), "b did not glide back under the pointer, so it was never entered at the resting spot").toBe(true);
   // A refresh moves b out from under the resting pointer: three nodes
   // after c make the graph taller, and the refit zooms out.
   for (const t of ["away w1", "away w2", "away w3"]) skift(["link", c.reference, create(t, undefined, project).reference, "-p", project]);
