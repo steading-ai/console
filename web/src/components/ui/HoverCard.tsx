@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-// Where the pointer rested when the last close signal came (see closeKey
-// below), and where it really is, from actual pointer movement. Shared by
+// Where the pointer rested when the last close signal came (noteRest), and
+// where it really is, from actual pointer movement and presses. Shared by
 // every HoverCard on the page: there is one pointer.
 type Spot = { x: number; y: number };
 let pointer: Spot | undefined;
@@ -13,14 +13,21 @@ const REST_TOLERANCE = 4;
 const nearRest = (e: { clientX: number; clientY: number }) =>
   !!restSpot && Math.hypot(e.clientX - restSpot.x, e.clientY - restSpot.y) <= REST_TOLERANCE;
 if (typeof window !== "undefined") {
-  window.addEventListener(
-    "pointermove",
-    (e) => {
-      pointer = { x: e.clientX, y: e.clientY };
-      if (restSpot && !nearRest(e)) restSpot = undefined;
-    },
-    { capture: true, passive: true },
-  );
+  const track = (e: PointerEvent) => {
+    pointer = { x: e.clientX, y: e.clientY };
+    if (restSpot && !nearRest(e)) restSpot = undefined;
+  };
+  // pointerdown too: a touch tap moves no pointer before it lands.
+  window.addEventListener("pointermove", track, { capture: true, passive: true });
+  window.addEventListener("pointerdown", track, { capture: true, passive: true });
+}
+
+// Notes where the pointer rests now: until it really moves away, an enter
+// near this spot opens no popover. A canvas calls it, at once and before it
+// moves anything, whenever its cards may move under the pointer (a pan, a
+// click, a new layout), so it holds however many cards are replaced.
+export function noteRest(): void {
+  restSpot = pointer;
 }
 
 // A card that opens under whatever it wraps, on hover or keyboard focus,
@@ -38,11 +45,12 @@ if (typeof window !== "undefined") {
 // A popover closed that way doesn't come back on its own. When cards move
 // under a resting pointer, a browser updates hover and fires mouseenter on
 // whatever arrives there, though the user pointed at nothing; it does the
-// same when a hand twitches. So a close notes where the pointer rests, and
-// an enter within a few pixels of that spot doesn't open the card: it is
-// latched shut until the pointer really leaves it and comes back. Real
-// movement away from the spot forgets it, so pointing at another card
-// works at once. Keyboard focus is always deliberate and always opens.
+// same when a hand twitches. So the canvas notes where the pointer rests
+// (noteRest), and an enter within a few pixels of that spot opens nothing.
+// Moving inside the card fires no new enter, so it stays shut; leaving and
+// coming back is an enter away from the spot, so it opens. Real movement
+// away from the spot forgets it, so pointing at another card works at
+// once. Keyboard focus is always deliberate and always opens.
 export function HoverCard({
   children,
   card,
@@ -63,9 +71,6 @@ export function HoverCard({
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; above: boolean }>({ left: 0, top: 0, above: false });
 
-  // Entered at the resting spot after a close: shut until a real leave.
-  const latched = useRef(false);
-
   const show = () => {
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
@@ -83,17 +88,8 @@ export function HoverCard({
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const enter = (e: MouseEvent) => {
-    if (nearRest(e)) {
-      latched.current = true;
-      return;
-    }
-    if (latched.current) return;
+    if (nearRest(e)) return;
     show();
-  };
-  const leave = (e: MouseEvent) => {
-    // A card moving out from under a resting pointer isn't the user leaving.
-    if (!nearRest(e)) latched.current = false;
-    hide();
   };
   const closeKeyRef = useRef(closeKey);
   useEffect(() => {
@@ -101,11 +97,10 @@ export function HoverCard({
     closeKeyRef.current = closeKey;
     window.clearTimeout(timer.current);
     setOpen(false);
-    restSpot = pointer;
   }, [closeKey]);
 
   return (
-    <span ref={anchor} className={className} onMouseEnter={enter} onMouseLeave={leave} onFocus={show} onBlur={hide}>
+    <span ref={anchor} className={className} onMouseEnter={enter} onMouseLeave={hide} onFocus={show} onBlur={hide}>
       {children}
       {open &&
         createPortal(

@@ -26,7 +26,7 @@ import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layo
 import { StateIcon, stateStyle } from "./state";
 import { NodeSummary } from "./NodeSummary";
 import { AssigneeIcon, PriorityTag } from "./attributes";
-import { HoverCard } from "@/components/ui/HoverCard";
+import { HoverCard, noteRest } from "@/components/ui/HoverCard";
 import { absolutePositions, anchoredViewport, chooseAnchor, fitPadding, sameViewport, type Viewport } from "./fit";
 
 // The width of the colored bar down a card's left edge, which is what tells
@@ -284,11 +284,16 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // pan or zoom, a node is clicked (focusing or unfocusing redraws the
   // view), or a new layout lands (cards glide to new places). Cards close
   // their popovers on it, so none is left floating where its card used to
-  // be. A card gliding under a resting pointer fires no mouseleave, so the
-  // popover can't notice on its own. Polls that don't change the graph's
-  // shape lay nothing out, so an open popover rides through them (#57).
+  // be. Polls that don't change the graph's shape lay nothing out, so an
+  // open popover rides through them (#57). Before anything moves, noteRest
+  // records where the pointer rests: the browser will fire mouseenter on
+  // whatever card moves under it, and HoverCard opens nothing for an enter
+  // there, whichever cards survive the change.
   const [moved, setMoved] = useState(0);
-  const closePopovers = useCallback(() => setMoved((m) => m + 1), []);
+  const closePopovers = useCallback(() => {
+    noteRest();
+    setMoved((m) => m + 1);
+  }, []);
   // ReactFlow's own wrapper: the box the fit fills.
   const canvasRef = useRef<HTMLDivElement>(null);
 
@@ -351,17 +356,6 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // a card already on the canvas never replays the fade.
   const [entering, setEntering] = useState<ReadonlySet<string>>(new Set());
   const animationEnd = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // A second relayout inside the window keeps the first one's arriving
-  // cards fading rather than snapping them to full opacity mid-fade.
-  const animate = useCallback((arriving: ReadonlySet<string>) => {
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const inFlight = animationEnd.current !== undefined;
-    setAnimating(true);
-    setEntering((before) => (inFlight ? new Set([...before, ...arriving]) : arriving));
-    clearTimeout(animationEnd.current);
-    animationEnd.current = setTimeout(stopAnimation, GRAPH_ANIMATION_MS);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
   // Ends the window: also how switching projects cuts an animation short,
   // so the new project's first layout lands without a glide.
   const stopAnimation = useCallback(() => {
@@ -370,6 +364,19 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
     setAnimating(false);
     setEntering(new Set());
   }, []);
+  // A second relayout inside the window keeps the first one's arriving
+  // cards fading rather than snapping them to full opacity mid-fade.
+  const animate = useCallback(
+    (arriving: ReadonlySet<string>) => {
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+      const inFlight = animationEnd.current !== undefined;
+      setAnimating(true);
+      setEntering((before) => (inFlight ? new Set([...before, ...arriving]) : arriving));
+      clearTimeout(animationEnd.current);
+      animationEnd.current = setTimeout(stopAnimation, GRAPH_ANIMATION_MS);
+    },
+    [stopAnimation],
+  );
   useEffect(() => () => clearTimeout(animationEnd.current), []);
   // The layout on screen and the focus, as of the moment a new one lands.
   const laidRef = useRef(laid);
