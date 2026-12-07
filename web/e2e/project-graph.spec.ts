@@ -875,6 +875,47 @@ test("a refresh with nothing changed leaves the open popover alone", async ({ pa
   expect(await watched()).toEqual(untouched);
 });
 
+test("a refresh keeps every edge drawn, and a popover open inside an epic box", async ({ page }) => {
+  // An epic box holding a linked pair, and a node outside it that blocks
+  // the epic itself: edges between cards, and one into the box's own
+  // handle. The popover is opened on a card inside the box.
+  const project = `${slug}-pop-box`;
+  skift(["project", "create", project, "--slug", project]);
+  const epic = create("arrow epic", undefined, project);
+  const k1 = create("arrow k1", epic, project);
+  const k2 = create("arrow k2", epic, project);
+  const x = create("arrow x", undefined, project);
+  skift(["link", k1.reference, k2.reference, "-p", project]);
+  skift(["link", x.reference, epic.reference, "-p", project]);
+  await openCamera(page, project, k1);
+  await expect(edges(page)).toHaveCount(2);
+  await openPopover(page, k1);
+  const watched = await watchPopover(page, k1);
+
+  // Every frame: how many edge paths are drawn, and every removal of one.
+  const paths = () => page.evaluate(() => [...document.querySelectorAll(".react-flow__edge path.react-flow__edge-path")].map((p) => p.getAttribute("d")).sort());
+  const before = await paths();
+  await page.evaluate(() => {
+    const w = window as unknown as { __edges: { fewest: number; removed: number } };
+    w.__edges = { fewest: Infinity, removed: 0 };
+    requestAnimationFrame(function count() {
+      w.__edges.fewest = Math.min(w.__edges.fewest, document.querySelectorAll(".react-flow__edge path.react-flow__edge-path").length);
+      requestAnimationFrame(count);
+    });
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const n of r.removedNodes) if (n instanceof Element && (n.matches(".react-flow__edge") || n.querySelector(".react-flow__edge"))) w.__edges.removed++;
+    }).observe(document.querySelector(".react-flow__edges")!, { childList: true, subtree: true });
+  });
+
+  for (let i = 0; i < 3; i++) await refreshed(page);
+  expect(await page.evaluate(() => (window as unknown as { __edges: { fewest: number; removed: number } }).__edges)).toEqual({ fewest: 2, removed: 0 });
+  // The same paths as before: the handles each node is given are where
+  // React Flow measures them, so nothing shifts once it has.
+  expect(await paths()).toEqual(before);
+  expect(await watched()).toEqual(untouched);
+});
+
 test("a refresh that changes the hovered node updates its open popover in place", async ({ page }) => {
   const { project, n } = await cameraProject("pop-self", ["pop a", "pop b"], [[0, 1]]);
   await openCamera(page, project, n[0]);
