@@ -26,6 +26,7 @@ import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layo
 import { StateIcon, stateStyle } from "./state";
 import { NodeSummary } from "./NodeSummary";
 import { AssigneeIcon, PriorityTag } from "./attributes";
+import { useSearchHighlights } from "./highlight";
 import { HoverCard, noteRest } from "@/components/ui/HoverCard";
 import { absolutePositions, anchoredViewport, chooseAnchor, fitPadding, sameViewport, type Viewport } from "./fit";
 
@@ -121,7 +122,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
             which is what fits. */}
         <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
           <StateIcon state={state} />
-          <span className="mono text-accent">{node.reference}</span>
+          <span data-testid="card-reference" className="mono text-accent">{node.reference}</span>
           <span className={cn("mono", style.label)}>{state}</span>
           {waiting > 0 && <span className="mono text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
           {/* Only gates are marked on the canvas: agent work is the default,
@@ -181,7 +182,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
         title="focus this epic"
       >
         <StateIcon state={state} />
-        <span className="mono text-accent">{node.reference}</span>
+        <span data-testid="box-reference" className="mono text-accent">{node.reference}</span>
         <span data-testid="box-title" className="truncate font-semibold text-text">{node.title}</span>
         <span className={cn("mono shrink-0", style.label)}>{state}</span>
         {isGate(node) && <AssigneeIcon node={node} />}
@@ -289,9 +290,13 @@ export interface GraphCanvasProps {
   // filtering leaves the layout and the camera alone. An edge with a dimmed
   // end is dimmed too.
   dimmed?: Set<string>;
+  // The search text, whose terms are highlighted in card and epic titles,
+  // and the references of the nodes it names, find-in-page style
+  // (useSearchHighlights).
+  highlight?: string;
 }
 
-function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", dimmed }: GraphCanvasProps) {
+function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", dimmed, highlight }: GraphCanvasProps) {
   // The latest layout and the view it was computed for. ReactFlow stays
   // mounted across layouts, so its viewport, wherever the user (or a filter
   // camera) left it, survives a relayout.
@@ -315,6 +320,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   }, []);
   // ReactFlow's own wrapper: the box the fit fills.
   const canvasRef = useRef<HTMLDivElement>(null);
+  useSearchHighlights(canvasRef, highlight, graph);
 
   const drawn = grouping?.ids ?? ids;
   const boxes = grouping?.boxes;

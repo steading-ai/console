@@ -1573,6 +1573,8 @@ test.describe("filter mode", () => {
     skift(["update", f.c.reference, "--kind", "chore", "-p", fp]);
     skift(["update", f.d.reference, "--label", "backend", "--kind", "bug", "-p", fp]);
     skift(["drop", f.z.reference, "--reason", "no_longer_relevant", "-p", fp]);
+    // A word found nowhere but this comment, for the text search (console#13).
+    skift(["comment", f.c.reference, "seen near the marmalade, for project-graph.spec.ts", "-p", fp]);
   });
 
   const visit = async (page: Page, query = "") => {
@@ -1872,5 +1874,283 @@ test.describe("filter mode", () => {
     await page.keyboard.press("/");
     await page.waitForTimeout(200);
     await expect(page).not.toHaveURL(/filter=/);
+  });
+
+  // Every GetNode the page sends, by the view it asks for (comments come
+  // only with VIEW_FULL), and how many are still in flight. The transport is
+  // binary protobuf, so each request is decoded.
+  function watchReads(page: Page) {
+    const reads = { views: [] as View[], inFlight: 0, full: () => reads.views.filter((v) => v === View.FULL).length };
+    const isGetNode = (r: { url(): string }) => r.url().endsWith("/skift.v1.GraphService/GetNode");
+    page.on("request", (request) => {
+      if (!isGetNode(request)) return;
+      reads.inFlight++;
+      const body = request.postDataBuffer();
+      if (body) reads.views.push(fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view);
+    });
+    page.on("requestfinished", (r) => void (isGetNode(r) && reads.inFlight--));
+    page.on("requestfailed", (r) => void (isGetNode(r) && reads.inFlight--));
+    return reads;
+  }
+  // One poll of the graph (GRAPH_POLL_INTERVAL_MS, 15s) and a margin.
+  const POLL = 16_000;
+
+  test("a word only in a comment finds its node while comments are included, and the full reads stop once they're not", async ({ page }) => {
+    test.setTimeout(60_000);
+    const reads = watchReads(page);
+    await visit(page, "?filter=1&q=marmalade");
+    // Comments aren't searched yet, so nothing matches, and none was read.
+    await expectDims(page, [], all());
+    expect(reads.full()).toBe(0);
+
+    await page.getByTestId("filter-text-comments").check();
+    await expect(page).toHaveURL(/[?&]qComments=true/);
+    // gamma's comment holds the word; its epic box stays lit around it.
+    await expectDims(page, [f.c, f.epic], [f.a, f.b, f.d]);
+    expect(reads.full()).toBeGreaterThan(0);
+
+    await page.getByTestId("filter-text-comments").uncheck();
+    await expect(page).not.toHaveURL(/qComments/);
+    await expectDims(page, [], all());
+    // The full read lost its watcher: through a whole poll interval only
+    // edges are read. (A refetch on focus would prove nothing here: it
+    // skips a query nobody watches, polling or not.)
+    await expect.poll(() => reads.inFlight).toBe(0);
+    reads.views.length = 0;
+    await page.waitForTimeout(POLL);
+    expect(reads.views.length).toBeGreaterThan(0);
+    expect(reads.full()).toBe(0);
+  });
+
+  test("with nothing to search, including comments reads nothing in full", async ({ page }) => {
+    const reads = watchReads(page);
+    await visit(page, "?filter=1&qComments=1");
+    await expect(page.getByTestId("filter-text-comments")).toBeChecked();
+    await expect.poll(() => reads.views.length).toBeGreaterThan(0);
+    await expect.poll(() => reads.inFlight).toBe(0);
+    expect(reads.full()).toBe(0);
+
+    await page.getByTestId("filter-text").fill("marmalade");
+    await expect.poll(reads.full).toBeGreaterThan(0);
+    await expectDims(page, [f.c, f.epic], [f.a, f.b, f.d]);
+  });
+
+  test("while the comments load, the count says it isn't final, and the graph's footer and canvas stay as they were", async ({ page }) => {
+    // Hold each full read until the test lets it go, so the wait can be
+    // checked as long as it lasts. The service is real; only its answers
+    // are held back.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      if (body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL) await held;
+      await route.continue();
+    });
+    await visit(page, "?filter=1&q=marmalade");
+    const count = page.getByTestId("filter-count");
+    await expect(count).toHaveText("0 of 5 drawn match");
+    await page.getByTestId("filter-text-comments").check();
+    await expect(count).toHaveAttribute("data-comments", "loading");
+    // Read once each, not retried: these hold while the comments are held.
+    expect(await count.textContent()).toBe("Loading comments… 0 of 5 drawn match so far");
+    expect(await panel(page).textContent()).toMatch(/read \d/);
+    await expect(card(page, f.a)).toBeVisible();
+    await expect(count).toHaveAttribute("data-comments", "loading");
+
+    release();
+    await expect(count).toHaveText("1 of 5 drawn match");
+    await expect(count).not.toHaveAttribute("data-comments");
+  });
+
+  test("turning comments on again reads them afresh, never reusing the read it stopped watching", async ({ page }) => {
+    let hold = false;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      if (hold && body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL) await held;
+      await route.continue();
+    });
+    await visit(page, "?filter=1&q=marmalade");
+    const comments = page.getByTestId("filter-text-comments");
+    const count = page.getByTestId("filter-count");
+    await comments.check();
+    await expect(count).toHaveText("1 of 5 drawn match");
+    await comments.uncheck();
+    await expect(count).toHaveText("0 of 5 drawn match");
+
+    // The earlier read stopped polling when it lost its watcher; ticking
+    // again waits for a new one instead of searching the old.
+    hold = true;
+    await comments.check();
+    await expect(count).toHaveAttribute("data-comments", "loading");
+    expect(await count.textContent()).toBe("Loading comments… 0 of 5 drawn match so far");
+    release();
+    await expect(count).toHaveText("1 of 5 drawn match");
+  });
+
+  test("a comment read that fails says so, and leaves the canvas and the panel alone", async ({ page }) => {
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      if (body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL) await route.abort();
+      else await route.continue();
+    });
+    await visit(page, "?filter=1&q=marmalade");
+    await page.getByTestId("filter-text-comments").check();
+    const count = page.getByTestId("filter-count");
+    await expect(count).toHaveAttribute("data-comments", "failed", { timeout: 15_000 });
+    await expect(count).toHaveText("Comments couldn't be read: 0 of 5 drawn match without them");
+    // The graph's own read is untouched: the canvas, the panel and the
+    // toggle that backs out are all still there.
+    await expect(card(page, f.a)).toBeVisible();
+    await expect(page.getByText("skift could not be read")).toHaveCount(0);
+    await page.getByTestId("filter-text-comments").uncheck();
+    await expect(count).toHaveText("0 of 5 drawn match");
+    await expect(count).not.toHaveAttribute("data-comments");
+  });
+
+  test("a comment read that fails after one succeeded stops searching the old comments, and recovers", async ({ page }) => {
+    let failing = false;
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      if (failing && body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL) await route.abort();
+      else await route.continue();
+    });
+    await visit(page, "?filter=1&q=marmalade&qComments=1");
+    const count = page.getByTestId("filter-count");
+    await expect(count).toHaveText("1 of 5 drawn match");
+    await expectDims(page, [f.c, f.epic], [f.a, f.b, f.d]);
+
+    // The next read fails. The comments it would have replaced stopped
+    // being current, so they aren't searched: no hit, and the count says why.
+    failing = true;
+    await refetch(page);
+    await expect(count).toHaveText("Comments couldn't be read: 0 of 5 drawn match without them", { timeout: 15_000 });
+    await expectDims(page, [], all());
+
+    failing = false;
+    await refetch(page);
+    await expect(count).toHaveText("1 of 5 drawn match", { timeout: 15_000 });
+    await expectDims(page, [f.c, f.epic], [f.a, f.b, f.d]);
+  });
+
+  test("one failed read in full stops the attempt's other reads", async ({ page }) => {
+    // The first full read fails; the rest of that attempt's reads are held
+    // a moment, so they are still in flight when it does. The retry's reads
+    // all go through.
+    let first = true;
+    const done = { finished: 0, failed: 0 };
+    const isFull = (body: Buffer | null) => !!body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL;
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      if (!isFull(route.request().postDataBuffer())) return route.continue();
+      if (first) {
+        first = false;
+        await new Promise((r) => setTimeout(r, 200));
+        return route.abort();
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+      // The page may have given the request up meanwhile.
+      await route.continue().catch(() => {});
+    });
+    page.on("requestfinished", (r) => void (r.url().endsWith("/GetNode") && isFull(r.postDataBuffer()) && done.finished++));
+    page.on("requestfailed", (r) => void (r.url().endsWith("/GetNode") && isFull(r.postDataBuffer()) && done.failed++));
+
+    await visit(page, "?filter=1&q=marmalade&qComments=1");
+    await expect(page.getByTestId("filter-count")).toHaveText("1 of 5 drawn match", { timeout: 15_000 });
+    // The project has six nodes (one dropped, not drawn). Only the retry's
+    // six reads finished; the first attempt's other five were stopped.
+    await expect.poll(() => done.failed).toBe(6);
+    expect(done.finished).toBe(6);
+  });
+
+  // The comments read never feeds the canvas: the cards come from the
+  // graph's own read, whatever the comments toggle does. A guard against a
+  // design where the toggle swaps the graph's read for a full one, which
+  // brought back an older read on unticking (console#13's first audit).
+  test("turning comments off never brings back a read older than what was on screen", async ({ page }) => {
+    const p = `${fp}-fresh`;
+    skift(["project", "create", p, "--slug", p]);
+    const kiwi = create("kiwi one", undefined, p);
+    const lemon = create("lemon two", undefined, p);
+    skift(["link", kiwi.reference, lemon.reference, "-p", p]);
+    const reads = watchReads(page);
+    const title = card(page, kiwi).getByTestId("card-title");
+
+    // The graph loads, then comments are read beside it.
+    await page.goto(`${state.baseURL}/projects/${p}?filter=1&q=kiwi`);
+    await expect(title).toHaveText("kiwi one");
+    await page.getByTestId("filter-text-comments").check();
+    await expect(page.getByTestId("filter-count")).not.toHaveAttribute("data-comments");
+
+    // The node changes while comments are being read.
+    skift(["update", kiwi.reference, "--title", "kiwi renamed", "-p", p]);
+    await expect(async () => {
+      await refetch(page);
+      await expect(title).toHaveText("kiwi renamed", { timeout: 1000 });
+    }).toPass();
+
+    // Record every title the card shows from here on.
+    await card(page, kiwi).evaluate((el) => {
+      const seen: string[] = [];
+      (window as unknown as { seenTitles: string[] }).seenTitles = seen;
+      const read = () => seen.push(el.querySelector('[data-testid="card-title"]')?.textContent ?? "");
+      new MutationObserver(read).observe(el, { subtree: true, childList: true, characterData: true });
+    });
+    await page.getByTestId("filter-text-comments").uncheck();
+    await expect.poll(() => reads.views.at(-1)).toBe(View.REFS);
+    await expect.poll(() => reads.inFlight).toBe(0);
+    await expect(title).toHaveText("kiwi renamed");
+    const seen = await page.evaluate(() => (window as unknown as { seenTitles: string[] }).seenTitles);
+    expect(seen).not.toContain("kiwi one");
+  });
+
+  test("searching a title word highlights it on the card, and a reference its node's, find-in-page style, until filter mode closes", async ({ page }) => {
+    // The highlight is painted with the CSS Custom Highlight API: no element
+    // wraps the match, so there is nothing to locate. The test reads the
+    // registry instead: each range in the "graph-search" highlight, its text,
+    // and the title and node it sits in. Its look is the stylesheet's
+    // ::highlight(graph-search) rule, checked to be loaded and yellow.
+    const painted = () =>
+      page.evaluate(() =>
+        [...(CSS.highlights.get("graph-search") ?? [])].map((r) => {
+          const el = (r as Range).startContainer.parentElement;
+          return {
+            text: r.toString(),
+            in: el?.closest("[data-testid]")?.getAttribute("data-testid"),
+            node: el?.closest(".react-flow__node")?.getAttribute("data-id"),
+          };
+        }),
+      );
+
+    await visit(page, "?filter=1&q=GAMM%20epic");
+    await expect.poll(painted).toEqual(
+      expect.arrayContaining([
+        { text: "gamm", in: "card-title", node: f.c.id },
+        { text: "epic", in: "box-title", node: f.epic.id },
+      ]),
+    );
+    expect(await painted()).toHaveLength(2);
+    const rule = await page.evaluate(() => {
+      for (const sheet of document.styleSheets)
+        for (const r of sheet.cssRules) if (r.cssText.startsWith("::highlight(graph-search)")) return r.cssText;
+      return undefined;
+    });
+    expect(rule).toMatch(/background-color: (#fde047|rgb\(253, 224, 71\))/);
+
+    // The card's markup is untouched: no element wraps the match, so the
+    // title is still its own text and nothing else.
+    const title = card(page, f.c).getByTestId("card-title");
+    await expect(title).toHaveText("gamma");
+    expect(await title.evaluate((el) => [...el.childNodes].map((c) => c.nodeName))).toEqual(["#text"]);
+
+    // A term naming a node boxes that node's reference, whole, and nothing
+    // else's; on an epic, the box header's.
+    await page.getByTestId("filter-text").fill(`#${f.c.number}`);
+    await expect.poll(painted).toEqual([{ text: f.c.reference, in: "card-reference", node: f.c.id }]);
+    await page.getByTestId("filter-text").fill(f.epic.reference);
+    await expect.poll(painted).toEqual([{ text: f.epic.reference, in: "box-reference", node: f.epic.id }]);
+
+    await page.getByTestId("filter-close").click();
+    await expect.poll(() => page.evaluate(() => CSS.highlights.has("graph-search"))).toBe(false);
   });
 });

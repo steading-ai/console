@@ -132,3 +132,12 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
     animation: none;
   }
 }
+
+/* The project graph's search highlights (console#13): every match in a card
+   or epic title, boxed in yellow like a browser's find-in-page. Painted with
+   the CSS Custom Highlight API (components/graph/highlight.ts), so the
+   titles' markup and truncation are untouched. */
+::highlight(graph-search) {
+  background-color: #fde047;
+  color: #0a0a0b;
+}

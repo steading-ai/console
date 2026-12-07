@@ -34,7 +34,7 @@ import {
   type GraphFilter,
 } from "@/domain/filter";
 import { FilterPanel } from "@/components/graph/FilterPanel";
-import { useNodeDetail, useProjectGraph } from "@/services/skift/graph";
+import { useNodeDetail, useProjectComments, useProjectGraph } from "@/services/skift/graph";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
 import { StateIcon, stateStyle } from "@/components/graph/state";
 import { cn } from "@/components/ui/cn";
@@ -49,6 +49,8 @@ const parseDepth = (v: unknown): Depth | undefined =>
 // Only the graph exists yet, so the parameter is left out until a second
 // view gives it something to choose between.
 // The filter params (q, labels, kind, state, ...) are domain/filter.ts's.
+// The search text, q, is highlighted on the canvas, and qComments reads
+// every node's comments for it to search.
 interface Search extends FilterSearch {
   // Filter mode is open: the side panel holds the filter's controls.
   filter?: true;
@@ -114,6 +116,15 @@ function ProjectPage() {
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const { data, error, isPending, dataUpdatedAt } = useProjectGraph(slug);
+  // Every node's comments are read, beside the graph, only while the search
+  // includes them and there is something to search for.
+  const wantComments = !!search.qComments && (search.q ?? "").trim() !== "";
+  const commentsRead = useProjectComments(slug, data?.nodes, wantComments);
+  // Comments that are wanted but not read, still or after a failure: a word
+  // only in a comment can't match, so the count says so. A failed read's old
+  // comments aren't searched; they stopped being current.
+  const commentsState = !wantComments ? undefined : commentsRead.isError ? "failed" : commentsRead.isPending ? "loading" : undefined;
+  const comments = wantComments && !commentsRead.isError ? commentsRead.data : undefined;
 
   const graph = useMemo(() => (data ? buildGraph(data.nodes, data.edges) : undefined), [data]);
   const byNumber = useMemo(() => {
@@ -147,8 +158,11 @@ function ProjectPage() {
   );
   const grouping = useMemo(() => (graph && !search.flat ? groupByParent(graph, ids) : undefined), [graph, ids, search.flat]);
   const lit = useMemo(
-    () => (graph && filtering ? filterHits(grouping?.ids ?? ids, filter, { graph }, grouping?.boxes) : undefined),
-    [graph, filtering, filter, grouping, ids],
+    () =>
+      graph && filtering
+        ? filterHits(grouping?.ids ?? ids, filter, { graph, comments }, grouping?.boxes)
+        : undefined,
+    [graph, filtering, filter, grouping, ids, comments],
   );
   const chain = useMemo(() => (graph && focus ? longestOpenChain(graph, focus) : []), [graph, focus]);
   const chainKeys = useMemo(() => chainEdges(chain), [chain]);
@@ -289,7 +303,11 @@ function ProjectPage() {
           </label>
           {filtering && lit && (
             <span data-testid="filter-chip" className={cn("flex items-center gap-1.5 rounded-md border border-accent/50 px-2 py-0.5 text-text", open && "md:hidden")}>
-              Filtered · {lit.hits.size} match{lit.hits.size === 1 ? "" : "es"} ·
+              Filtered ·{" "}
+              {commentsState === "loading"
+                ? "loading comments…"
+                : `${lit.hits.size} match${lit.hits.size === 1 ? "" : "es"}${commentsState === "failed" ? ", comments unread" : ""}`}{" "}
+              ·
               <button onClick={closeFilter} className="text-accent hover:underline">
                 clear
               </button>
@@ -332,6 +350,7 @@ function ProjectPage() {
               view={view}
               project={slug}
               dimmed={lit?.dimmed}
+              highlight={search.q}
             />
           )}
           <Legend ref={legendRef} />
@@ -343,6 +362,7 @@ function ProjectPage() {
                 graph={graph}
                 filter={filter}
                 hits={lit?.hits.size}
+                comments={commentsState}
                 drawn={(grouping?.ids ?? ids).size}
                 textFocus={textFocus}
                 takeTextFocus={takeText}

@@ -1,5 +1,6 @@
-import { Priority, type Node } from "@/gen/skift/v1/skift_pb";
+import { Priority, type Comment, type Node } from "@/gen/skift/v1/skift_pb";
 import { isGate, nodeState, nodeStates, type NodeState, type ProjectGraph } from "./graph";
+import { textMatches } from "./search";
 
 // The project graph's search and filter criteria (console epic #10). Named
 // GraphFilter so it never reads as skift's generated NodeFilter, which is the
@@ -29,7 +30,7 @@ export const priorityNames: PriorityName[] = ["p0", "p1", "p2", "p3", "p4"];
 
 export interface GraphFilter {
   // The search text, and whether it also searches bodies and comments.
-  // Matching beyond the title is console#13's; see MatchContext.text.
+  // Matching is domain/search.ts's textMatches.
   text: { query: string; body: boolean; comments: boolean };
   labels: Facet<string> & { mode: LabelsMode };
   // skift's free-form kind; unset counts as "task", skift's default.
@@ -82,18 +83,18 @@ export function isEmpty(f: GraphFilter): boolean {
 export interface MatchContext {
   // The node's project graph, to walk a node's ancestors for the epic facet.
   graph: ProjectGraph;
-  // Whether a node matches the search text, given the trimmed query and the
-  // toggles. console#13 supplies the matcher that honors body and comments;
-  // until then it is the title. It is synchronous, per node: bodies arrive
-  // with ListNodes, but comments only with GetNode, so a comment search has
-  // to close over a set computed beforehand (skift's search, for instance).
+  // Each node's comments by node id, loaded only while "include comments"
+  // is on (useProjectComments). Bodies come with every read.
+  comments?: ReadonlyMap<string, readonly Comment[]>;
+  // Overrides the text matcher, given the trimmed query and the toggles.
+  // The default is searchText.
   text?: (node: Node, text: GraphFilter["text"]) => boolean;
 }
 
-// Case-insensitive substring of the title. The stand-in until console#13.
-export function titleMatches(node: Node, text: GraphFilter["text"]): boolean {
-  const q = text.query.trim().toLowerCase();
-  return q === "" || node.title.toLowerCase().includes(q);
+// Whether a node matches the search text: textMatches over the title, the
+// body and comments when their toggles are on, and the node's reference.
+export function searchText(node: Node, text: GraphFilter["text"], comments?: MatchContext["comments"]): boolean {
+  return textMatches(node, text.query, { body: text.body, comments: text.comments ? comments?.get(node.id) : undefined }).hit;
 }
 
 // A single-valued facet: an excluded value fails, then any included value
@@ -141,7 +142,8 @@ export function matches(node: Node, f: GraphFilter, ctx: MatchContext): boolean 
   if (!facetEmpty(f.epic) && !multi(f.epic, ancestors(node, ctx.graph), "any")) return false;
   if (!multi(f.labels, node.labels, f.labels.mode)) return false;
   const query = f.text.query.trim();
-  if (query !== "" && !(ctx.text ?? titleMatches)(node, { ...f.text, query })) return false;
+  const search = { ...f.text, query };
+  if (query !== "" && !(ctx.text ? ctx.text(node, search) : searchText(node, search, ctx.comments))) return false;
   return true;
 }
 

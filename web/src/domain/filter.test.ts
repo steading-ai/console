@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { defaultParseSearch, defaultStringifySearch } from "@tanstack/react-router";
-import { AssigneeKind, NodeSchema, Priority, Status, type Node } from "@/gen/skift/v1/skift_pb";
+import { AssigneeKind, CommentSchema, NodeSchema, Priority, Status, type Node } from "@/gen/skift/v1/skift_pb";
 import { buildGraph, nodeStates } from "./graph";
 import {
   cycleValue,
@@ -226,9 +226,20 @@ describe("gate", () => {
 describe("text", () => {
   const ns = [node("a", { title: "Fix the Popover", body: "flicker" }), node("b", { title: "Layout" })];
 
-  it("matches the title case-insensitively until console#13 brings its matcher", () => {
+  it("searches with textMatches by default: title, body by its toggle, reference", () => {
     expect(hits(filter((f) => (f.text.query = "popover")), ns)).toEqual(["a"]);
-    expect(hits(filter((f) => Object.assign(f.text, { query: "flicker", body: true })), ns)).toEqual([]);
+    expect(hits(filter((f) => (f.text.query = "flicker")), ns)).toEqual([]);
+    expect(hits(filter((f) => Object.assign(f.text, { query: "flicker", body: true })), ns)).toEqual(["a"]);
+    expect(hits(filter((f) => (f.text.query = `#${ns[1].number}`)), ns)).toEqual(["b"]);
+  });
+
+  it("searches the context's comments only while comments are included", () => {
+    const comments = new Map([["b", [create(CommentSchema, { id: "c", body: "Seen on Safari" })]]]);
+    const withComments: MatchContext = { ...ctx, comments };
+    const f = filter((f) => (f.text.query = "safari"));
+    expect(ns.filter((n) => matches(n, f, withComments)).map((n) => n.id)).toEqual([]);
+    f.text.comments = true;
+    expect(ns.filter((n) => matches(n, f, withComments)).map((n) => n.id)).toEqual(["b"]);
   });
 
   it("defers to the context's matcher, passing the toggles", () => {
