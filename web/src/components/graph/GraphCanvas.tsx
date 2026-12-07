@@ -362,7 +362,9 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
             height: pos.height ?? CARD_HEIGHT,
             depth: depthOf(id),
           } satisfies BoxData,
-          style: { width: pos.width, height: pos.height },
+          // Sizes given, not left to be measured; see the card's below.
+          width: pos.width,
+          height: pos.height,
           zIndex: -1,
           draggable: false,
           connectable: false,
@@ -387,6 +389,14 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           onOpen: () => onSelect(id),
           moved,
         } satisfies CardData,
+        // Every refetch builds these nodes afresh, and React Flow takes a
+        // new node object as a new node: with no size on it, it hides the
+        // node (visibility: hidden) until it has measured it again. That
+        // hidden frame under a resting pointer is a mouseleave, which
+        // closed the card's popover on every poll (console#57). A card's
+        // size is fixed, so give it and the node is never unmeasured.
+        width: CARD_WIDTH,
+        height: CARD_HEIGHT,
         draggable: false,
         connectable: false,
       });
