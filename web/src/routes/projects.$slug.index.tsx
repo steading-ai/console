@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
 import { Search as SearchIcon } from "lucide-react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import type { Node } from "@/gen/skift/v1/skift_pb";
@@ -40,6 +40,7 @@ import { useNodeDetail, useProjectComments, useProjectGraph } from "@/services/s
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
 import { StateIcon, stateStyle } from "@/components/graph/state";
 import { cn } from "@/components/ui/cn";
+import { headLayout, type HeadLayout } from "@/components/ui/stickyHead";
 
 // Hops shown around a focused node, each way. "all" is every hop.
 type Depth = 1 | 2 | 3 | "all";
@@ -394,7 +395,7 @@ function ProjectPage() {
           <Legend ref={legendRef} />
         </div>
         {graph && (
-          <aside data-testid="graph-panel" className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
+          <aside data-testid="graph-panel" data-graph-panel className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
             {open ? (
               <FilterPanel
                 graph={graph}
@@ -501,12 +502,60 @@ function NodeLink({ graph, id, onFocus, extra }: { graph: ProjectGraph; id: stri
   );
 }
 
+// The side panel's sticky parts (console#51). The panel scrolls as one
+// block; its top block (the focused node's header, or the whole-project
+// summary) sticks at the top, and each section's heading sticks just below
+// it while its section is in view, until the next section's heading pushes
+// it away. The top block's height varies (title, tags, hold), so it is
+// measured and handed to the headings as --panel-head.
+const stickyTop = "sticky top-0 z-20 border-b border-border bg-surface";
+
+function useStickyHead() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setHeight(el.getBoundingClientRect().height);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el, { box: "border-box" });
+    return () => ro.disconnect();
+  }, []);
+  return { ref, style: { "--panel-head": `${height}px` } as CSSProperties };
+}
+
+// A section of the side panel. Its heading's height is measured too, so a
+// link or button reached by Tab scrolls into view below both sticky parts
+// (styles.css, .panel-section-body), not under them.
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  const heading = useRef<HTMLElement>(null);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = heading.current;
+    if (!el) return;
+    const measure = () => setHeight(el.getBoundingClientRect().height);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el, { box: "border-box" });
+    return () => ro.disconnect();
+  }, []);
   return (
-    <section className="border-t border-border px-3 py-3 first:border-t-0">
-      <h2 className="px-1.5 text-[11px] font-semibold tracking-wide text-muted uppercase">{title}</h2>
-      {hint && <p className="px-1.5 pt-0.5 text-[11px] text-faint">{hint}</p>}
-      <div className="mt-1.5">{children}</div>
+    <section data-testid="panel-section" className="border-t border-border first-of-type:border-t-0" style={{ "--section-head": `${height}px` } as CSSProperties}>
+      {/* One element for the heading and its hint, so it can stick. For
+          console#52's toggle, put a <button aria-expanded> inside the h2
+          (a button may hold only phrasing content, and the h2 must stay a
+          heading), and leave the hint outside it. */}
+      <header
+        ref={heading}
+        data-testid="section-heading"
+        className="sticky z-10 border-b border-border bg-surface px-3 pt-3 pb-1.5"
+        style={{ top: "var(--panel-head, 0px)" }}
+      >
+        <h2 className="px-1.5 text-[11px] font-semibold tracking-wide text-muted uppercase">{title}</h2>
+        {hint && <p className="px-1.5 pt-0.5 text-[11px] text-faint">{hint}</p>}
+      </header>
+      <div className="panel-section-body px-3 pt-1.5 pb-3">{children}</div>
     </section>
   );
 }
@@ -520,6 +569,48 @@ function List({ graph, ids, onFocus, empty }: { graph: ProjectGraph; ids: string
       ))}
     </>
   );
+}
+
+// The focused node's header in its two sticky blocks, the name and the
+// rest, measured for the headings' offset (--panel-head) and laid out by
+// headLayout (stickyHead.ts): clamped when tall, and only the name sticking
+// when compact. Measured afresh for each node, since the panel stays
+// mounted as the focus moves.
+function useNodeHead(nodeId: string) {
+  const name = useRef<HTMLDivElement>(null);
+  const rest = useRef<HTMLDivElement>(null);
+  const [sizes, setSizes] = useState({ name: 0, rest: 0 });
+  const [layout, setLayout] = useState<HeadLayout>({ tall: false, compact: false });
+  useLayoutEffect(() => {
+    const n = name.current;
+    const r = rest.current;
+    const panel = n?.closest<HTMLElement>("[data-graph-panel]");
+    if (!n || !r || !panel) return;
+    const measure = () => {
+      const now = { name: n.getBoundingClientRect().height, rest: r.getBoundingClientRect().height };
+      let hidden = 0;
+      for (const c of [...n.querySelectorAll<HTMLElement>("[data-clamp]"), ...r.querySelectorAll<HTMLElement>("[data-clamp]")]) {
+        hidden += c.scrollHeight - c.clientHeight;
+      }
+      setSizes((prev) => (prev.name === now.name && prev.rest === now.rest ? prev : now));
+      setLayout((prev) => {
+        const next = headLayout(prev, { ...now, hidden, panel: panel.clientHeight });
+        return next.tall === prev.tall && next.compact === prev.compact ? prev : next;
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    // Border boxes: padding and borders count toward what sticks.
+    ro.observe(n, { box: "border-box" });
+    ro.observe(r, { box: "border-box" });
+    ro.observe(panel, { box: "border-box" });
+    return () => ro.disconnect();
+  }, [nodeId]);
+  const style = {
+    "--head-name": `${sizes.name}px`,
+    "--panel-head": `${layout.compact ? sizes.name : sizes.name + sizes.rest}px`,
+  } as CSSProperties;
+  return { name, rest, style, ...layout };
 }
 
 function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node: Node; chain: string[]; onFocus: (id: string | undefined) => void }) {
@@ -538,9 +629,21 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
   const created = toMs(full.createdAt);
   const result = state === "done" ? detail.data?.result?.body : undefined;
   const comments = detail.data?.comments ?? [];
+  const head = useNodeHead(node.id);
+  const { tall, compact } = head;
   return (
-    <div>
-      <div className="px-4 pt-3 pb-2" data-testid="node-detail" data-loaded={detail.isSuccess ? "true" : "false"}>
+    <div style={head.style}>
+      {/* The node's name: always stuck at the top. */}
+      <div
+        ref={head.name}
+        // The same size in both modes, so going compact moves nothing: only
+        // the line under it shows, once it is pinned on its own.
+        className={cn("sticky top-0 z-20 border-b bg-surface px-4 pt-3 pb-2", compact ? "border-border" : "border-transparent")}
+        data-testid="node-detail"
+        data-loaded={detail.isSuccess ? "true" : "false"}
+        data-tall={tall}
+        data-compact={compact}
+      >
         <div className="flex items-center gap-2 text-xs">
           <span className="mono text-accent">{node.reference}</span>
           <StateIcon state={state} />
@@ -549,8 +652,18 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
           <AssigneeIcon node={full} />
           <button onClick={() => onFocus(undefined)} className="ml-auto text-faint hover:text-text">clear focus ✕</button>
         </div>
-        <h2 className="mt-1 text-sm font-semibold leading-snug">{node.title}</h2>
-        <NodeTags node={full} className="mt-1.5" />
+        <h2 data-testid="node-title" data-clamp title={tall ? node.title : undefined} className={cn("mt-1 text-sm font-semibold leading-snug", tall && "line-clamp-2")}>
+          {node.title}
+        </h2>
+      </div>
+      {/* The rest of the header: stuck beneath the name, unless compact. */}
+      <div
+        ref={head.rest}
+        data-testid="node-detail-more"
+        className={cn("panel-head-rest flow-root border-b border-border bg-surface px-4 pb-2", !compact && "sticky z-20")}
+        style={compact ? undefined : { top: "var(--head-name)" }}
+      >
+        <NodeTags node={full} />
         <div className="mt-1.5 flex flex-wrap gap-x-2 text-[11px] text-faint">
           {created > 0 && <span title={exactTime(created)}>created {timeAgo(created, Date.now())}</span>}
           <span>{behind} open node{behind === 1 ? "" : "s"} wait on this, transitively</span>
@@ -571,7 +684,11 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
                 {full.hold.at && <span title={exactTime(toMs(full.hold.at))}> · {timeAgo(toMs(full.hold.at), Date.now())}</span>}
               </span>
             </div>
-            {full.hold.reason && <p className="mt-0.5 text-text">{full.hold.reason}</p>}
+            {full.hold.reason && (
+              <p data-clamp title={tall ? full.hold.reason : undefined} className={cn("mt-0.5 text-text", tall && "line-clamp-1")}>
+                {full.hold.reason}
+              </p>
+            )}
           </div>
         )}
       </div>
@@ -636,9 +753,10 @@ function SummaryPanel({ graph, shown, onFocus }: { graph: ProjectGraph; shown: n
   let edges = 0;
   for (const list of graph.blockers.values()) edges += list.length;
   const blocking = mostBlocking(graph, 12);
+  const head = useStickyHead();
   return (
-    <div>
-      <div className="px-4 pt-3 pb-2">
+    <div style={head.style}>
+      <div ref={head.ref} data-testid="project-summary" className={cn(stickyTop, "px-4 pt-3 pb-2")}>
         <h2 className="text-sm font-semibold">Whole project</h2>
         <p className="mt-1 text-[11px] text-faint">
           {graph.nodes.size} nodes · {edges} blocking edges · {shown} drawn
