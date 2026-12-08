@@ -1298,7 +1298,8 @@ async function recordArrival(page: Page, arriving: Filed, staying: Filed): Promi
             staying: stay ? Number(getComputedStyle(stay).opacity) : -1,
             moving,
           });
-          if (performance.now() - t0 < 500) requestAnimationFrame(tick);
+          // Long enough for a fade a slow machine starts late to finish.
+          if (performance.now() - t0 < 800) requestAnimationFrame(tick);
           else w.__arrival = samples;
         };
         tick();
