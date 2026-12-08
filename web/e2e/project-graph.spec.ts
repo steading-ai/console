@@ -1593,7 +1593,9 @@ test.describe("filter mode", () => {
   test("Filter by label and close: non-hits dim in place, closing clears, reopening and Back restore", async ({ page }) => {
     await visit(page);
     await settled(page);
-    const before = await card(page, f.c).boundingBox();
+    // Where c sits in the layout (the camera may move: console#65 fits hits).
+    const laidAt = () => card(page, f.c).evaluate((el) => (el as HTMLElement).style.transform);
+    const before = await laidAt();
     await page.getByTestId("filter-toggle").click();
     await expect(filterPanel(page)).toBeVisible();
     // The button is an icon, named for both its jobs; the match count sits
@@ -1610,8 +1612,8 @@ test.describe("filter mode", () => {
     // An edge with a dimmed end dims with it; one between hits doesn't.
     await expect(edge(page, f.b, f.c)).toHaveClass(/graph-dimmed/);
     await expect(edge(page, f.a, f.b)).not.toHaveClass(/graph-dimmed/);
-    // Dimming moves nothing.
-    expect(await card(page, f.c).boundingBox()).toEqual(before);
+    // Dimming lays nothing out again.
+    expect(await laidAt()).toBe(before);
 
     await page.getByTestId("filter-close").click();
     await expect(filterPanel(page)).toHaveCount(0);
@@ -2154,3 +2156,364 @@ test.describe("filter mode", () => {
     await expect.poll(() => page.evaluate(() => CSS.highlights.has("graph-search"))).toBe(false);
   });
 });
+
+// The filter's camera (console#65), in a project of its own: a chain long
+// enough that zooming into one end hides the other.
+//   alpha ─► beta s ─► gamma si ─► delta ─► epsilon ─► zeta six ─► omega (dropped)
+// alpha is labeled left, zeta six right.
+test.describe("fit to hits", () => {
+  const titles = ["alpha", "beta s", "gamma si", "delta", "epsilon", "zeta six", "omega, dropped"];
+  let project = "";
+  let n: Filed[] = [];
+  test.beforeAll(async () => {
+    ({ project, n } = await cameraProject("hits", titles, [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6]]));
+    skift(["update", n[0].reference, "--label", "left", "-p", project]);
+    skift(["update", n[5].reference, "--label", "right", "-p", project]);
+    skift(["drop", n[6].reference, "--reason", "no_longer_relevant", "-p", project]);
+  });
+
+  const pane = (page: Page) => page.locator(".react-flow__pane");
+  const viewportStyle = (page: Page) => page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
+  const zoomOf = async (page: Page) => Number(/scale\(([\d.]+)\)/.exec(await viewportStyle(page))![1]);
+
+  // The same chain in a project of its own, for a scenario that changes
+  // the graph's shape.
+  async function ownChain(tag: string) {
+    const own = await cameraProject(tag, titles, [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6]]);
+    skift(["drop", own.n[6].reference, "--reason", "no_longer_relevant", "-p", own.project]);
+    return own;
+  }
+
+  // Opens the project in filter mode, then zooms well into its left end, so
+  // the right end is out of view.
+  async function zoomedIntoLeft(page: Page, where = { project, n }) {
+    const { project: p, n: nodes } = where;
+    await page.goto(`${state.baseURL}/projects/${p}?filter=1`);
+    await expect(card(page, nodes[0])).toBeVisible();
+    await settled(page);
+    const box = (await card(page, nodes[0]).boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(400);
+    await settled(page);
+    expect(await within(card(page, nodes[5]), pane(page)), "zeta six starts out of view").toBe(false);
+  }
+
+  // Fits the hits of label "right" (zeta six), then the user zooms out a
+  // little, so the camera is theirs.
+  async function fittedThenMoved(page: Page) {
+    await zoomedIntoLeft(page);
+    await page.getByTestId("filter-labels-right").click();
+    await settled(page);
+    await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
+    await page.mouse.move(400, 400);
+    await page.mouse.wheel(0, 200);
+    await page.waitForTimeout(400);
+    await settled(page);
+    return zoomOf(page);
+  }
+
+  // Counts the camera's moves from now: bursts of viewport changes with no
+  // gap longer than 300ms between them (a slow frame mid-glide is not a
+  // second move).
+  async function countMoves(page: Page) {
+    await page.evaluate(() => {
+      const w = window as unknown as { __moves: number[] };
+      w.__moves = [];
+      const vp = document.querySelector(".react-flow__viewport")!;
+      new MutationObserver(() => w.__moves.push(performance.now())).observe(vp, { attributes: true, attributeFilter: ["style"] });
+    });
+    return async () => {
+      const times = await page.evaluate(() => (window as unknown as { __moves: number[] }).__moves);
+      return times.filter((t, i) => i === 0 || t - times[i - 1] > 300).length;
+    };
+  }
+
+  test("Fit to the hits: zoomed into one corner, a filter matching across the graph brings every hit into view", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    await page.getByTestId("filter-labels-left").click();
+    await page.getByTestId("filter-labels-right").click();
+    await settled(page);
+    await expect.poll(() => within(card(page, n[0]), pane(page))).toBe(true);
+    await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
+  });
+
+  test("typing a word letter by letter fits once, for the settled query", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    const moves = await countMoves(page);
+    // Each camera change, with the address's query at that moment.
+    await page.evaluate(() => {
+      const w = window as unknown as { __queries: string[] };
+      w.__queries = [];
+      const vp = document.querySelector(".react-flow__viewport")!;
+      new MutationObserver(() => w.__queries.push(new URLSearchParams(location.search).get("q") ?? "")).observe(vp, {
+        attributes: true,
+        attributeFilter: ["style"],
+      });
+    });
+    // "s", "si" and "six" each match a different set, so a fit per keystroke
+    // would start moving before the query settled on "six".
+    await page.getByTestId("filter-text").pressSequentially("six", { delay: 60 });
+    await expect(page).toHaveURL(/[?&]q=six(&|$)/);
+    await page.waitForTimeout(800);
+    const queries = await page.evaluate(() => (window as unknown as { __queries: string[] }).__queries);
+    expect(queries.length).toBeGreaterThan(0);
+    expect(new Set(queries)).toEqual(new Set(["six"]));
+    expect(await moves()).toBe(1);
+    expect(await within(card(page, n[5]), pane(page))).toBe(true);
+  });
+
+  test("a filter with no hits leaves the camera where it is, and doesn't count as a fit", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    await page.getByTestId("filter-labels-right").click();
+    await settled(page);
+    await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
+    await page.mouse.move(400, 400);
+    await page.mouse.wheel(0, 200);
+    await page.waitForTimeout(400);
+    await settled(page);
+    const before = await viewportStyle(page);
+    await page.getByTestId("filter-text").fill("no such title");
+    await expect(page).toHaveURL(/[?&]q=no/);
+    await page.waitForTimeout(800);
+    expect(await viewportStyle(page)).toBe(before);
+    // Clearing the text returns to the hits last fitted: no fit either.
+    await page.getByTestId("filter-text").fill("");
+    await expect(page).not.toHaveURL(/q=/);
+    await page.waitForTimeout(800);
+    expect(await viewportStyle(page)).toBe(before);
+  });
+
+  test("after a fit, a new filter with the same hits, a refresh that changes the hits, and closing all leave the camera alone", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    await page.getByTestId("filter-labels-right").click();
+    await settled(page);
+    await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
+    // The user moves the camera off the fit.
+    await page.mouse.move(400, 400);
+    await page.mouse.wheel(0, 200);
+    await page.waitForTimeout(400);
+    await settled(page);
+    const placed = await viewportStyle(page);
+
+    // A new filter with the same hits.
+    await page.getByTestId("filter-labelsMode-all").click();
+    await expect(page).toHaveURL(/labelsMode=all/);
+    await page.waitForTimeout(600);
+    expect(await viewportStyle(page)).toBe(placed);
+
+    // A refresh adds a hit under the same filter (a label, so nothing is
+    // laid out again).
+    skift(["update", n[2].reference, "--label", "right", "-p", project]);
+    await refetch(page);
+    await expect(dimFlagOf(page, n[2])).toHaveAttribute("data-dimmed", "false", { timeout: 20000 });
+    await page.waitForTimeout(600);
+    expect(await viewportStyle(page)).toBe(placed);
+
+    await page.getByTestId("filter-close").click();
+    await expect(page).not.toHaveURL(/filter=/);
+    await page.waitForTimeout(600);
+    expect(await viewportStyle(page)).toBe(placed);
+    skift(["update", n[2].reference, "--label", "", "-p", project]);
+  });
+
+  test("the fit closes an open popover, and opens none on the card it brings under a resting pointer", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    // Away from where the zoom left the pointer resting, then onto a card.
+    const p = (await pane(page).boundingBox())!;
+    await page.mouse.move(p.x + p.width / 2, p.y + p.height - 12, { steps: 5 });
+    await card(page, n[0]).hover();
+    const popover = page.getByTestId("node-popover");
+    await expect(popover).toBeVisible();
+    // Type without moving the pointer: "/" puts the cursor in the text box.
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.type("six", { delay: 40 });
+    await expect(page).toHaveURL(/[?&]q=six(&|$)/);
+    await expect(popover).toHaveCount(0);
+    await settled(page);
+    await page.waitForTimeout(800);
+    await expect(popover).toHaveCount(0);
+  });
+
+  test("no popover opens on a card while the fit is still moving the camera", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    const p = (await pane(page).boundingBox())!;
+    await page.mouse.move(p.x + p.width / 2, p.y + p.height - 12, { steps: 5 });
+    await page.evaluate(() => {
+      const w = window as unknown as { __vp: number[]; __pop?: number };
+      w.__vp = [];
+      new MutationObserver(() => w.__vp.push(performance.now())).observe(document.querySelector(".react-flow__viewport")!, {
+        attributes: true,
+        attributeFilter: ["style"],
+      });
+      new MutationObserver(() => {
+        if (w.__pop === undefined && document.querySelector('[data-testid="node-popover"]')) w.__pop = performance.now();
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.keyboard.press("/");
+    await page.keyboard.type("six", { delay: 40 });
+    await expect(page).toHaveURL(/[?&]q=six(&|$)/);
+    // Onto the middle as the fit starts, then keep the pointer moving so
+    // every card that passes under it gets an enter.
+    const cx = p.x + p.width / 2;
+    const cy = p.y + p.height / 2;
+    await page.mouse.move(cx, cy, { steps: 2 });
+    for (let i = 0; i < 3; i++) await nudgeThroughGlide(page, cx, cy);
+    await settled(page);
+    await page.waitForTimeout(600);
+    const { vp, pop } = await page.evaluate(() => {
+      const w = window as unknown as { __vp: number[]; __pop?: number };
+      return { vp: w.__vp, pop: w.__pop };
+    });
+    expect(vp.length).toBeGreaterThan(0);
+    if (pop !== undefined) expect(pop).toBeGreaterThanOrEqual(Math.max(...vp));
+  });
+
+  test("a filter that also brings closed nodes in fits its hits, not the whole graph", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    await page.getByTestId("filter-state-dropped").click();
+    await expect(card(page, n[6])).toBeVisible();
+    await settled(page);
+    await expect.poll(() => within(card(page, n[6]), pane(page))).toBe(true);
+    // One card fits at the fit's maximum zoom; the whole chain could not.
+    expect(await zoomOf(page)).toBeCloseTo(1, 2);
+    expect(await within(card(page, n[0]), pane(page))).toBe(false);
+  });
+  for (const after of [80, 160]) {
+    test(`a relayout landing ${after}ms into the fit's glide still ends with every hit in view`, async ({ page }) => {
+      const own = await ownChain(`glide${after}`);
+      await zoomedIntoLeft(page, own);
+      // A change of shape, read on the next refresh.
+      unlink(own.project, own.n[1], own.n[2]);
+      await page.getByTestId("filter-text").fill("six");
+      await expect(page).toHaveURL(/[?&]q=six(&|$)/);
+      await page.waitForTimeout(after);
+      await refetch(page);
+      await page.waitForTimeout(1200);
+      await settled(page);
+      await expect.poll(() => within(card(page, own.n[5]), pane(page))).toBe(true);
+      // One hit fits at the fit's maximum zoom; a glide cut short by the
+      // relayout stops anywhere.
+      expect(await zoomOf(page)).toBeCloseTo(1, 2);
+    });
+  }
+
+  test("a filter change that also hides closed nodes frames its new hits, not the whole graph", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    await page.getByTestId("filter-state-dropped").click();
+    await settled(page);
+    await expect.poll(() => within(card(page, n[6]), pane(page))).toBe(true);
+    await page.getByTestId("filter-labels-left").click();
+    await page.waitForTimeout(400);
+    // Dropped becomes excluded: the hits are alpha, and omega leaves.
+    await page.getByTestId("filter-state-dropped").click();
+    await expect(card(page, n[6])).toHaveCount(0);
+    await page.waitForTimeout(800);
+    await settled(page);
+    await expect.poll(() => within(card(page, n[0]), pane(page))).toBe(true);
+    expect(await zoomOf(page)).toBeCloseTo(1, 2);
+  });
+
+  test("bringing closed nodes in with no hits, or the same hits, keeps the user's zoom", async ({ page }) => {
+    const zoom = await fittedThenMoved(page);
+    // Blocked and dropped: zeta six is blocked, so the hits stay the same.
+    await page.getByTestId("filter-state-blocked").click();
+    await page.getByTestId("filter-state-dropped").click();
+    await expect(card(page, n[6])).toBeVisible();
+    await page.waitForTimeout(800);
+    await settled(page);
+    expect(await zoomOf(page)).toBeCloseTo(zoom, 3);
+    // Only dropped: nothing labeled right is dropped, so no hits.
+    await page.getByTestId("filter-state-blocked").click();
+    await page.getByTestId("filter-state-blocked").click();
+    await expect(page).not.toHaveURL(/blocked/);
+    await page.waitForTimeout(800);
+    await settled(page);
+    expect(await zoomOf(page)).toBeCloseTo(zoom, 3);
+  });
+
+  test("closing a filter that brought closed nodes in leaves the zoom where the fit put it", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    await page.getByTestId("filter-state-dropped").click();
+    await settled(page);
+    await expect.poll(() => within(card(page, n[6]), pane(page))).toBe(true);
+    const zoom = await zoomOf(page);
+    await page.getByTestId("filter-close").click();
+    await expect(card(page, n[6])).toHaveCount(0);
+    await page.waitForTimeout(800);
+    await settled(page);
+    expect(await zoomOf(page)).toBeCloseTo(zoom, 3);
+  });
+
+  test("Back from a focus to the filter frames the hits, not the whole graph", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    await page.getByTestId("filter-labels-right").click();
+    await settled(page);
+    await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
+    await card(page, n[5]).click();
+    await expect(page).toHaveURL(/focus=/);
+    await settled(page);
+    await page.goBack();
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await page.waitForTimeout(800);
+    await settled(page);
+    await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
+    expect(await zoomOf(page)).toBeCloseTo(1, 2);
+  });
+  // Two clicks a moment apart, from inside the page: the first one's filter
+  // renders and asks for its fit, and the second lands before that fit's
+  // layout does.
+  const clickTogether = (page: Page, ...ids: string[]) =>
+    page.evaluate(async (testIds) => {
+      for (const [i, id] of testIds.entries()) {
+        if (i > 0) await new Promise((r) => setTimeout(r, 0));
+        (document.querySelector(`[data-testid="${id}"]`) as HTMLElement).click();
+      }
+    }, ids);
+
+  test("with the camera untouched, a filter whose hits wait for a relayout fits them, not the whole graph", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1`);
+    await expect(card(page, n[0])).toBeVisible();
+    await settled(page);
+    await page.getByTestId("filter-state-dropped").click();
+    await expect(card(page, n[6])).toBeVisible();
+    await page.waitForTimeout(800);
+    await settled(page);
+    await expect.poll(() => within(card(page, n[6]), pane(page))).toBe(true);
+    expect(await zoomOf(page)).toBeCloseTo(1, 2);
+  });
+
+  test("a fit dropped before its layout landed still happens for the same hits later", async ({ page }) => {
+    await zoomedIntoLeft(page);
+    // Dropped asks to fit omega once it's drawn; left, at once, makes it no
+    // hits and drops that request before it ran.
+    await clickTogether(page, "filter-state-dropped", "filter-labels-left");
+    await expect(page).toHaveURL(/labels=left/);
+    await page.waitForTimeout(800);
+    // Left excluded: the hits are omega again, never actually fitted.
+    await page.getByTestId("filter-labels-left").click();
+    await expect(page).toHaveURL(/labels=-left/);
+    await page.waitForTimeout(800);
+    await settled(page);
+    await expect.poll(() => within(card(page, n[6]), pane(page))).toBe(true);
+    expect(await zoomOf(page)).toBeCloseTo(1, 2);
+  });
+
+  test("a fit still waiting when the filter stops applying never fires later", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1`);
+    await expect(card(page, n[0])).toBeVisible();
+    await settled(page);
+    await clickTogether(page, "filter-state-dropped", "filter-reset");
+    await page.getByTestId("filter-close").click();
+    await expect(page).not.toHaveURL(/filter=/);
+    await page.getByLabel("show done").check();
+    await expect(card(page, n[6])).toBeVisible();
+    await page.waitForTimeout(800);
+    await settled(page);
+    // "show done" frames the whole graph; the old request would fly to omega.
+    expect(await zoomOf(page)).toBeLessThan(0.9);
+  });
+});
+
+const dimFlagOf = (page: Page, n: Filed) => card(page, n).locator("[data-dimmed]");

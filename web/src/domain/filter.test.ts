@@ -4,6 +4,7 @@ import { defaultParseSearch, defaultStringifySearch } from "@tanstack/react-rout
 import { AssigneeKind, CommentSchema, NodeSchema, Priority, Status, type Node } from "@/gen/skift/v1/skift_pb";
 import { buildGraph, nodeStates } from "./graph";
 import {
+  nextHitsFit,
   cycleValue,
   modeOf,
   emptyFilter,
@@ -465,5 +466,37 @@ describe("cycleValue", () => {
     }
     expect(seen).toEqual(["off", "include", "exclude", "off"]);
     expect(f).toEqual({ include: ["a"], exclude: ["b"] });
+  });
+});
+
+describe("nextHitsFit", () => {
+  const start = { key: "", hits: "" };
+
+  it("fits a new filter's hits, sorted, and remembers them", () => {
+    const { state, fit } = nextHitsFit(start, "labels=ui", ["b", "a"]);
+    expect(fit).toEqual(["a", "b"]);
+    expect(state).toEqual({ key: "labels=ui", hits: "a,b" });
+  });
+
+  it("doesn't fit again for the same filter, whatever a refresh does to the hits", () => {
+    const { state } = nextHitsFit(start, "labels=ui", ["a"]);
+    expect(nextHitsFit(state, "labels=ui", ["a", "c"])).toEqual({ state });
+    expect(nextHitsFit(state, "labels=ui", ["a", "c"]).state).toBe(state);
+  });
+
+  it("doesn't fit a new filter with the same hits as the last fit, but takes it as settled", () => {
+    const { state } = nextHitsFit(start, "labels=ui", ["a", "b"]);
+    const next = nextHitsFit(state, "labels=ui&labelsMode=all", ["b", "a"]);
+    expect(next.fit).toBeUndefined();
+    expect(next.state).toEqual({ key: "labels=ui&labelsMode=all", hits: "a,b" });
+  });
+
+  it("never fits to no hits, and keeps the last fitted set for comparison", () => {
+    const { state } = nextHitsFit(start, "labels=ui", ["a"]);
+    const none = nextHitsFit(state, "q=zzz", []);
+    expect(none.fit).toBeUndefined();
+    expect(none.state).toEqual({ key: "q=zzz", hits: "a" });
+    expect(nextHitsFit(none.state, "labels=ui&q=", ["a"]).fit).toBeUndefined();
+    expect(nextHitsFit(none.state, "kind=bug", ["b"]).fit).toEqual(["b"]);
   });
 });

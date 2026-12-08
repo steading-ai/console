@@ -196,6 +196,26 @@ export function filterHits(
   return { hits, dimmed: new Set(all.filter((id) => !lit.has(id))) };
 }
 
+// The settled filter last seen, and the hits last fitted (sorted, joined).
+export interface HitsFitState {
+  key: string;
+  hits: string;
+}
+
+// When the camera fits a filter's hits (console#65). Once per settled
+// filter: `key` names the filter (its URL params), and a refresh that
+// changes the hits under the same filter moves nothing. A new filter fits
+// only if its hits differ from the last set fitted, and never to no hits.
+// Returns the state to keep and the ids to fit, if any; the same state
+// object when the filter hasn't changed.
+export function nextHitsFit(last: HitsFitState, key: string, hits: Iterable<string>): { state: HitsFitState; fit?: string[] } {
+  if (key === last.key) return { state: last };
+  const ids = [...hits].sort();
+  const sig = ids.join(",");
+  if (ids.length === 0 || sig === last.hits) return { state: { ...last, key } };
+  return { state: { key, hits: sig }, fit: ids };
+}
+
 // ── URL ─────────────────────────────────────────────────────────────────────
 //
 // One param per facet, values comma-separated, an excluded value prefixed

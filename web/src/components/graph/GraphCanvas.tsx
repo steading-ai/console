@@ -217,6 +217,8 @@ const edgeTypes = { routed: RoutedEdge };
 // How long a relayout's glide lasts, plus a little for the last frame;
 // the transition itself is in styles.css (.graph-animating).
 const GRAPH_ANIMATION_MS = 340;
+// How long the camera takes to fit a filter's hits (console#65).
+const HITS_FIT_MS = 400;
 
 export interface FitOptions {
   // Fit these nodes rather than the whole drawn graph.
@@ -286,6 +288,16 @@ export interface GraphCanvasProps {
   // The project drawn. A relayout within it glides (a refresh or a view
   // change); switching to another project cuts straight to its layout.
   project?: string;
+  // The filter's hits among the drawn ids, while a filter applies. While
+  // they exist they steer the camera (console#65): a view change frames
+  // them rather than the whole graph.
+  hits?: ReadonlySet<string>;
+  // Hits for the camera to fit (console#65): fitted once per key, as soon as
+  // a layout drawing all of them has rendered. The caller changes the key
+  // only when a settled filter's hits differ from the last ones fitted.
+  fitHits?: { key: string; ids: string[] };
+  // Called when a requested fit actually runs, with its key.
+  onHitsFitted?: (key: string) => void;
   // Drawn ids the filter dims: faded in place, never moved or hidden, so
   // filtering leaves the layout and the camera alone. An edge with a dimmed
   // end is dimmed too.
@@ -296,7 +308,7 @@ export interface GraphCanvasProps {
   highlight?: string;
 }
 
-function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", dimmed, highlight }: GraphCanvasProps) {
+function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", hits, fitHits, onHitsFitted, dimmed, highlight }: GraphCanvasProps) {
   // The latest layout and the view it was computed for. ReactFlow stays
   // mounted across layouts, so its viewport, wherever the user (or a filter
   // camera) left it, survives a relayout.
@@ -349,11 +361,14 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // still there, the user hasn't moved it, whatever input they might have
   // used (drag, wheel, the zoom buttons, the minimap).
   const lastFit = useRef<Viewport | undefined>(undefined);
+  // Whether any fit has placed the camera yet: the first one cuts.
+  const cameraPlaced = useRef(false);
   // A fit asked for and not yet run: the camera can't have been moved by
   // the user in between, so it still counts as untouched.
   const fitting = useRef(false);
   const autoFit = useCallback(() => {
     fitting.current = true;
+    cameraPlaced.current = true;
     void fitClear().then(() => {
       lastFit.current = getViewport();
       fitting.current = false;
@@ -365,17 +380,80 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // before the new nodes reach it fits the old ones (seen on CI, where the
   // race went the other way from a fast laptop).
   const fitPending = useRef(false);
-  useEffect(() => {
-    if (!laid || !fitPending.current) return;
-    fitPending.current = false;
-    autoFit();
-  }, [laid, autoFit]);
   // A relayout within the project glides rather than jumps: for a moment
   // the canvas carries .graph-animating (styles.css), which transitions the
   // cards and the viewport alike and hides edges until the move ends. That
   // covers a refresh (console#68) and a view change: a toggle, a focus or a
   // depth (console#73). Switching projects cuts straight to its layout.
   const [animating, setAnimating] = useState(false);
+  // The filter's camera (console#65). While a filter applies, its hits
+  // steer the camera: a settled filter with new hits fits them, a view
+  // change frames them rather than the whole graph, and a relayout landing
+  // mid-fit fits them again on the new positions rather than anchoring (it
+  // would cut the glide short). A fit closes popovers and holds them shut
+  // until it ends, as a user's camera move does; during a relayout's glide,
+  // or on the first layout, it cuts and the glide (or nothing) carries it.
+  // Declared before the view fit below so that a layout both want frames
+  // the hits.
+  const hitsRef = useRef(hits);
+  hitsRef.current = hits;
+  const fittedHits = useRef<string | undefined>(undefined);
+  // The ids a fit is on its way to, while it is; the latest fit's token, so
+  // an earlier, interrupted one settling doesn't end the latest.
+  const hitsInFlight = useRef<string[] | undefined>(undefined);
+  const hitsToken = useRef(0);
+  // Hits to frame on the next layout: a view change while filtering, or a
+  // relayout that landed mid-fit.
+  const refitHits = useRef<string[] | undefined>(undefined);
+  const hitsMoveEnd = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!laid) return;
+    const drawn = (id: string) => id in laid.layout.positions;
+    let ids: string[] | undefined;
+    if (fitHits && fitHits.key !== fittedHits.current) {
+      // A request waits for the layout that draws every hit.
+      if (fitHits.ids.every(drawn)) {
+        ids = fitHits.ids;
+        fittedHits.current = fitHits.key;
+        onHitsFitted?.(fitHits.key);
+      }
+    }
+    if (!ids && refitHits.current) {
+      ids = refitHits.current.filter(drawn);
+      // None drawn any more: frame the whole graph, as any view change does.
+      if (ids.length === 0) {
+        ids = undefined;
+        fitPending.current = true;
+      }
+    }
+    refitHits.current = undefined;
+    if (!ids) return;
+    fitPending.current = false;
+    const glide = cameraPlaced.current && !animating && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    cameraPlaced.current = true;
+    const token = ++hitsToken.current;
+    hitsInFlight.current = ids;
+    closePopovers();
+    setCameraMoving(true);
+    window.clearTimeout(hitsMoveEnd.current);
+    void fitClear({ nodes: ids.map((id) => ({ id })), duration: glide ? HITS_FIT_MS : 0 }).then(() => {
+      if (token !== hitsToken.current) return;
+      hitsInFlight.current = undefined;
+      hitsMoveEnd.current = window.setTimeout(() => {
+        // A user's gesture that began meanwhile ends itself (onMoveEnd).
+        if (token !== hitsToken.current) return;
+        noteRest();
+        setCameraMoving(false);
+      }, glide ? 50 : 0);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [laid, fitHits]);
+  useEffect(() => () => window.clearTimeout(hitsMoveEnd.current), []);
+  useEffect(() => {
+    if (!laid || !fitPending.current) return;
+    fitPending.current = false;
+    autoFit();
+  }, [laid, autoFit]);
   // Cards and boxes that weren't drawn before this relayout: they fade in
   // (.graph-entering) rather than pop in, for the animation window only, so
   // a card already on the canvas never replays the fade.
@@ -437,6 +515,19 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         animate(new Set(Object.keys(l.positions).filter((id) => !(id in prev.layout.positions))));
       } else {
         stopAnimation();
+      }
+      // The filter's hits steer the camera (console#65): a relayout mid-fit
+      // fits the same hits again; a view change frames the current hits.
+      const hitsNow = hitsRef.current;
+      if (hitsInFlight.current) {
+        refitHits.current = hitsInFlight.current;
+        setLaid(next);
+        return;
+      }
+      if (!sameView && hitsNow && hitsNow.size > 0) {
+        refitHits.current = [...hitsNow];
+        setLaid(next);
+        return;
       }
       if (!sameView || untouched) {
         fitPending.current = true;
@@ -575,6 +666,9 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         onSelect(n.id);
       }}
       onMoveStart={() => {
+        // A user's gesture takes the camera from any fit on its way.
+        hitsToken.current++;
+        hitsInFlight.current = undefined;
         closePopovers();
         setCameraMoving(true);
       }}
