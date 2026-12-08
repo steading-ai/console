@@ -7,7 +7,8 @@
 //   a ─► b ─► c          e stands alone
 //   a ─► d ◄─ f(dropped)
 // e is a gate (assignee_kind user), c is explicitly an agent's, the rest
-// are unset (agent-eligible).
+// are unset (agent-eligible). Kinds: e is a bug, c a spike, d a chore, b
+// explicitly a task, the rest filed with skift's default.
 import { execFileSync } from "node:child_process";
 import { fromBinary } from "@bufbuild/protobuf";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -89,6 +90,10 @@ test.beforeAll(() => {
   skift(["update", g.e.reference, "--body", long, "-p", slug]);
   skift(["update", g.e.reference, "--assignee-kind", "user", "-p", slug]);
   skift(["update", g.c.reference, "--assignee-kind", "agent", "-p", slug]);
+  skift(["update", g.e.reference, "--kind", "bug", "-p", slug]);
+  skift(["update", g.c.reference, "--kind", "spike", "-p", slug]);
+  skift(["update", g.d.reference, "--kind", "chore", "-p", slug]);
+  skift(["update", g.b.reference, "--kind", "task", "-p", slug]);
 
   skift(["project", "create", skipSlug, "--slug", skipSlug]);
   const epicE = create("E", undefined, skipSlug);
@@ -110,6 +115,10 @@ test.beforeAll(() => {
   skift(["update", lay.parent.reference, "--assignee-kind", "user", "-p", layoutSlug]);
   lay.inEpic = create(longTitle("Inside an epic"), lay.parent, layoutSlug);
   lay.loose = create(longTitle("No parent"), undefined, layoutSlug);
+  // Kind icons on the hard text's cards, so the sweep checks them too: one
+  // conventional kind and one skift doesn't name.
+  skift(["update", lay.inEpic.reference, "--kind", "bug", "-p", layoutSlug]);
+  skift(["update", lay.loose.reference, "--kind", "research", "-p", layoutSlug]);
   lay.code = create("a body with long unbreakable code", undefined, layoutSlug);
   skift(["update", lay.code.reference, "--body", codeBody, "-p", layoutSlug]);
   skift(["link", lay.inEpic.reference, lay.loose.reference, "-p", layoutSlug]);
@@ -641,6 +650,96 @@ test("the popover says who may complete the hovered node, and still opens on a g
   await card(page, g.b).hover();
   await expect(assignee(popover)).toHaveAttribute("data-assignee-kind", "agent");
   await expect(assignee(popover).locator("svg")).toHaveClass(/lucide-bot/);
+});
+
+// console#80: a node's kind as an icon. A card marks every kind but task,
+// skift's default; the panel and popover mark every node's.
+const kindIcon = (scope: Locator): Locator => scope.getByTestId("kind-icon");
+
+test("a card shows its kind when it isn't a task, right after the state word", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}?isolated=1`);
+  for (const [n, kind, glyph] of [
+    [g.e, "bug", /lucide-bug/],
+    [g.d, "chore", /lucide-wrench/],
+    [g.c, "spike", /lucide-flask-conical/],
+  ] as const) {
+    const icon = kindIcon(card(page, n));
+    await expect(icon).toBeVisible();
+    await expect(icon).toHaveAttribute("data-kind", kind);
+    await expect(icon).toHaveAccessibleName(`Kind: ${kind}`);
+    // No tooltip: the kind is the accessible name alone.
+    await expect(icon).not.toHaveAttribute("title");
+    await expect(icon.locator("svg")).toHaveClass(glyph);
+    // In the top row, immediately after the state word.
+    const state = await card(page, n).getByTestId("state-bar").getAttribute("data-state");
+    expect(await icon.evaluate((el) => el.previousElementSibling?.textContent)).toBe(state);
+  }
+});
+
+test("task cards carry no kind icon", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}?isolated=1`);
+  await expect(card(page, g.b)).toBeVisible();
+  await expect(kindIcon(card(page, g.b))).toHaveCount(0); // task, set explicitly
+  await expect(kindIcon(card(page, g.a))).toHaveCount(0); // skift's default
+});
+
+test("a kind skift doesn't name gets the generic icon, named by its own string", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${layoutSlug}`);
+  const icon = kindIcon(card(page, lay.loose));
+  await expect(icon).toHaveAttribute("data-kind", "other");
+  await expect(icon).toHaveAccessibleName("Kind: research");
+  await expect(icon.locator("svg")).toHaveClass(/lucide-shapes/);
+});
+
+test("a kind icon keeps the card's size and its top row on one line", async ({ page }) => {
+  // Layout heights, unaffected by the canvas's zoom.
+  const height = (l: Locator) => l.evaluate((el: HTMLElement) => el.offsetHeight);
+  const rowHeight = (c: Locator) => height(c.getByTestId("card-reference").locator("xpath=.."));
+  await page.goto(`${state.baseURL}/projects/${slug}?isolated=1`);
+  // e carries the most in its top row: state, kind, gate and priority. b
+  // is a task, with no kind icon.
+  const e = card(page, g.e);
+  const b = card(page, g.b);
+  await expect(kindIcon(e)).toBeVisible();
+  expect(await height(e.locator("[data-card]"))).toBe(await height(b.locator("[data-card]")));
+  expect(await rowHeight(e)).toBe(18);
+  await expectWithin(kindIcon(e), "[data-card]", "kind icon");
+  await expectWithin(assignee(e), "[data-card]", "gate icon");
+  await expectWithin(e.getByTestId("priority-tag"), "[data-card]", "priority tag");
+
+  // The fixture's long references would wrap the row; the reference gives
+  // way instead, and the kind icon stays whole.
+  await page.goto(`${state.baseURL}/projects/${layoutSlug}`);
+  const loose = card(page, lay.loose);
+  await expect(kindIcon(loose)).toBeVisible();
+  expect(await rowHeight(loose)).toBe(18);
+  expect(await kindIcon(loose).evaluate((el) => el.getBoundingClientRect().width > 0)).toBe(true);
+});
+
+test("the panel shows the focused node's kind, task included", async ({ page }) => {
+  for (const [n, kind] of [
+    [g.b, "task"],
+    [g.e, "bug"],
+  ] as const) {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${n.number}`);
+    const icon = kindIcon(panel(page).getByTestId("node-detail"));
+    await expect(icon).toHaveAttribute("data-kind", kind);
+    await expect(icon).toHaveAccessibleName(`Kind: ${kind}`);
+  }
+});
+
+test("the popover shows the hovered node's kind, task included", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects/${slug}?isolated=1`);
+  const popover = page.getByTestId("node-popover");
+  await card(page, g.e).hover();
+  await expect(kindIcon(popover)).toHaveAttribute("data-kind", "bug");
+  await expect(kindIcon(popover).locator("svg")).toHaveClass(/lucide-bug/);
+
+  await page.mouse.move(0, 0);
+  await expect(popover).toHaveCount(0);
+  await card(page, g.b).hover();
+  await expect(kindIcon(popover)).toHaveAttribute("data-kind", "task");
+  await expect(kindIcon(popover).locator("svg")).toHaveClass(/lucide-list-todo/);
 });
 
 // console#63: a refresh that changes the drawn shape must not throw away

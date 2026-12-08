@@ -8,6 +8,7 @@ import {
   downstream,
   groupByParent,
   isGate,
+  kindClass,
   longestOpenChain,
   mostBlocking,
   nodeState,
@@ -182,5 +183,21 @@ describe("assigneeKindOf and isGate", () => {
     const n = create(NodeSchema, { id: "n", assigneeKind: kind });
     expect(assigneeKindOf(n)).toBe(name);
     expect(isGate(n)).toBe(gate);
+  });
+});
+
+describe("kindClass", () => {
+  it.each([
+    // Empty is skift's default, task.
+    ["", "task"],
+    ["task", "task"],
+    ["bug", "bug"],
+    ["spike", "spike"],
+    ["chore", "chore"],
+    ["research", "other"],
+    // Matched exactly, as skift writes it.
+    ["Bug", "other"],
+  ] as const)("kind %j is %s", (kind, cls) => {
+    expect(kindClass(create(NodeSchema, { id: "n", kind }))).toBe(cls);
   });
 });

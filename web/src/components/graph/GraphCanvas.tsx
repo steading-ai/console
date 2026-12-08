@@ -20,12 +20,12 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { Node } from "@/gen/skift/v1/skift_pb";
-import { isGate, nodeState, openBlockers, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
+import { isGate, kindClass, nodeState, openBlockers, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layout, type Point } from "./layout";
 import { StateIcon, stateStyle } from "./state";
 import { NodeSummary } from "./NodeSummary";
-import { AssigneeIcon, PriorityTag } from "./attributes";
+import { AssigneeIcon, KindIcon, PriorityTag } from "./attributes";
 import { useSearchHighlights } from "./highlight";
 import { HoverCard, noteRest } from "@/components/ui/HoverCard";
 import { absolutePositions, anchoredViewport, chooseAnchor, fitPadding, sameViewport, type Viewport } from "./fit";
@@ -122,9 +122,16 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
             which is what fits. */}
         <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
           <StateIcon state={state} />
-          <span data-testid="card-reference" className="mono text-accent">{node.reference}</span>
-          <span className={cn("mono", style.label)}>{state}</span>
-          {waiting > 0 && <span className="mono text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
+          {/* One line, whatever the row holds: the reference gives way, cut
+              with an ellipsis (the popover and panel spell it whole), and
+              everything after it keeps its width. */}
+          <span data-testid="card-reference" className="mono min-w-0 truncate text-accent">{node.reference}</span>
+          <span className={cn("mono shrink-0", style.label)}>{state}</span>
+          {/* Like the gate, only the exception is marked: task is skift's
+              default kind, and an icon on nearly every card would say
+              nothing. The panel and popover show every kind. */}
+          {kindClass(node) !== "task" && <KindIcon node={node} />}
+          {waiting > 0 && <span className="mono shrink-0 whitespace-nowrap text-faint" title="open blockers outside this view">· +{waiting} hidden</span>}
           {/* Only gates are marked on the canvas: agent work is the default,
               and an icon on nearly every card would say nothing. */}
           {isGate(node) && <AssigneeIcon node={node} className="ml-auto" />}
