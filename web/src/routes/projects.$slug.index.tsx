@@ -28,6 +28,8 @@ import {
   filterParams,
   filterToSearch,
   isEmpty,
+  nextHitsFit,
+  type HitsFitState,
   parseFilterSearch,
   showsClosed,
   type FilterSearch,
@@ -164,14 +166,47 @@ function ProjectPage() {
         : undefined,
     [graph, filtering, filter, grouping, ids, comments],
   );
+  // The camera fits a settled filter's hits (console#65). The text reaches
+  // the address only once typing pauses, so the key changes once per
+  // settled query; it names the project too, so another project's same
+  // filter is a new one. While comments load the hits aren't settled yet.
+  // Hits count as fitted only once the canvas has fitted them, and a
+  // request still waiting for its layout is dropped when the next settled
+  // filter asks for nothing.
+  const hitsFitState = useRef<HitsFitState>({ key: "", hits: "" });
+  const [fitHits, setFitHits] = useState<{ key: string; ids: string[] }>();
+  const fitHitsRef = useRef(fitHits);
+  fitHitsRef.current = fitHits;
+  const filterKey = filtering ? `${slug}?${new URLSearchParams(filterToSearch(filter) as Record<string, string>).toString()}` : "";
+  useEffect(() => {
+    if (!lit) {
+      // The filter stopped applying: no fit waits any more, and the next
+      // filter is a new one, measured against the hits last fitted.
+      hitsFitState.current = { ...hitsFitState.current, key: "" };
+      setFitHits(undefined);
+      return;
+    }
+    if (commentsState === "loading") return;
+    const last = hitsFitState.current;
+    const { state, fit } = nextHitsFit(last, filterKey, lit.hits);
+    if (state === last) return;
+    hitsFitState.current = { key: state.key, hits: last.hits };
+    setFitHits(fit ? { key: filterKey, ids: fit } : undefined);
+  }, [lit, filterKey, commentsState]);
+  const onHitsFitted = (key: string) => {
+    const asked = fitHitsRef.current;
+    if (asked?.key === key) hitsFitState.current = { ...hitsFitState.current, hits: asked.ids.join(",") };
+  };
   const chain = useMemo(() => (graph && focus ? longestOpenChain(graph, focus) : []), [graph, focus]);
   const chainKeys = useMemo(() => chainEdges(chain), [chain]);
   // The legend is drawn over the canvas; the canvas fits clear of it.
   const legendRef = useRef<HTMLDivElement>(null);
   // What the user chose to draw. The canvas refits when it changes, and
   // only then: a refresh that adds a node keeps the user's pan and zoom.
-  // A filter that brings closed nodes in counts as ticking "show done".
-  const view = [slug, focus, search.up, search.down, closedWanted, search.isolated, search.flat].join("|");
+  // Closed nodes a filter brings in or takes out don't change the view:
+  // the filter's hits steer the camera then (console#65), and closing the
+  // filter leaves it where it is.
+  const view = [slug, focus, search.up, search.down, search.closed, search.isolated, search.flat].join("|");
 
   const set = (patch: Partial<Search>) => void navigate({ search: (s) => ({ ...s, ...patch }) });
   // Focusing a node leaves filter mode, as closing it does: the filter
@@ -350,6 +385,9 @@ function ProjectPage() {
               view={view}
               project={slug}
               dimmed={lit?.dimmed}
+              hits={lit?.hits}
+              fitHits={fitHits}
+              onHitsFitted={onHitsFitted}
               highlight={search.q}
             />
           )}
