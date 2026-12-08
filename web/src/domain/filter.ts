@@ -1,6 +1,8 @@
 import { Priority, type Comment, type Node } from "@/gen/skift/v1/skift_pb";
-import { isGate, nodeState, nodeStates, type NodeState, type ProjectGraph } from "./graph";
+import { isGate, kindOf, nodeState, nodeStates, type NodeState, type ProjectGraph } from "./graph";
 import { textMatches } from "./search";
+
+export { kindOf };
 
 // The project graph's search and filter criteria (console epic #10). Named
 // GraphFilter so it never reads as skift's generated NodeFilter, which is the
@@ -110,8 +112,6 @@ function multi<T>(f: Facet<T>, vs: T[], mode: LabelsMode): boolean {
   if (f.include.length === 0) return true;
   return mode === "all" ? f.include.every((v) => vs.includes(v)) : f.include.some((v) => vs.includes(v));
 }
-
-export const kindOf = (n: Node): string => n.kind || "task";
 
 export const priorityOf = (n: Node): PriorityName =>
   n.priority === Priority.UNSPECIFIED ? "p2" : (`p${n.priority - 1}` as PriorityName);

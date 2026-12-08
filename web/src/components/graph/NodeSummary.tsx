@@ -3,7 +3,7 @@ import type { Node } from "@/gen/skift/v1/skift_pb";
 import type { NodeState } from "@/domain/graph";
 import { Markdown } from "@/components/ui/Markdown";
 import { cn } from "@/components/ui/cn";
-import { AssigneeIcon, NodeTags } from "./attributes";
+import { AssigneeIcon, KindIcon, NodeTags } from "./attributes";
 import { StateIcon, stateStyle } from "./state";
 
 // What a card's hover popover shows: enough to recognize the node without
@@ -27,6 +27,7 @@ export function NodeSummary({ node, state, onOpen }: { node: Node; state: NodeSt
         <StateIcon state={state} />
         <span className="mono text-accent">{node.reference}</span>
         <span className={cn("mono", stateStyle[state].label)}>{state}</span>
+        <KindIcon node={node} />
         <AssigneeIcon node={node} />
       </div>
       <div className="text-sm font-semibold leading-snug text-text">{node.title}</div>
