@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { X } from "lucide-react";
 import { nodeState, nodeStates, type ProjectGraph } from "@/domain/graph";
 import {
@@ -13,6 +13,7 @@ import {
   type LabelsMode,
 } from "@/domain/filter";
 import { shortPrincipal } from "./attributes";
+import { CollapseToggle, useCollapsed } from "./collapse";
 import { cn } from "@/components/ui/cn";
 
 // How long typing pauses before the text reaches the address.
@@ -66,7 +67,35 @@ export interface FilterPanelProps {
 
 // The side panel in filter mode (console#12): the filter's controls, every
 // one of them a view of the address. The results list goes below them.
-export function FilterPanel({ graph, filter, hits, drawn, comments, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose }: FilterPanelProps) {
+export function FilterPanel(props: FilterPanelProps) {
+  const [collapsed, toggle] = useCollapsed("filter");
+  const text = useRef<HTMLInputElement>(null);
+  // An explicit open ("/" or the button) puts the cursor in the text box,
+  // at once so no keystroke is lost; folded, it unfolds first and the
+  // cursor follows a frame later. Coming back by Back does neither.
+  const { textFocus, takeTextFocus } = props;
+  const focusWhenOpen = useRef(false);
+  useEffect(() => {
+    if (!takeTextFocus()) return;
+    if (!collapsed) return text.current?.focus();
+    focusWhenOpen.current = true;
+    toggle();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [textFocus]);
+  // The unfold has rendered: the text box can take the cursor now.
+  useLayoutEffect(() => {
+    if (collapsed || !focusWhenOpen.current) return;
+    focusWhenOpen.current = false;
+    text.current?.focus();
+  }, [collapsed]);
+  return <FilterPanelBody {...props} collapsed={collapsed} toggle={toggle} textRef={text} />;
+}
+
+function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose, collapsed, toggle, textRef }: FilterPanelProps & {
+  collapsed: boolean;
+  toggle: () => void;
+  textRef: RefObject<HTMLInputElement | null>;
+}) {
   const nodes = useMemo(() => [...graph.nodes.values()], [graph]);
   const epics = useMemo(
     () => new Map([...graph.children.keys()].flatMap((id) => (graph.nodes.has(id) ? [[Number(graph.nodes.get(id)!.number), graph.nodes.get(id)!]] : []))),
@@ -96,8 +125,14 @@ export function FilterPanel({ graph, filter, hits, drawn, comments, textFocus, t
   return (
     <div data-testid="filter-panel">
       <div className="flex items-center gap-2 px-4 pt-3 pb-1">
-        <h2 className="text-sm font-semibold">Search / filter</h2>
-        <button data-testid="filter-reset" onClick={onReset} className="ml-auto text-xs text-faint hover:text-text">
+        {/* Folds the controls away (console#52); the filter stays on and its
+            count stays in view. */}
+        <h2 className="min-w-0 flex-1 text-sm font-semibold">
+          <CollapseToggle collapsed={collapsed} onToggle={toggle} controls="panel-section-filter">
+            Search / filter
+          </CollapseToggle>
+        </h2>
+        <button data-testid="filter-reset" onClick={onReset} className="text-xs text-faint hover:text-text">
           reset
         </button>
         <button data-testid="filter-close" onClick={onClose} aria-label="close filter" className="text-faint hover:text-text">
@@ -113,8 +148,10 @@ export function FilterPanel({ graph, filter, hits, drawn, comments, textFocus, t
               ? `Comments couldn't be read: ${hits} of ${drawn} drawn match without them`
               : `${hits} of ${drawn} drawn match`}
       </p>
-      <div className="flex flex-col gap-3 px-4 pt-2 pb-3">
-        <TextBox filter={filter} focus={textFocus} takeFocus={takeTextFocus} pending={pendingText} cancel={cancelText} onEdit={onEdit} />
+      {/* Hidden, not unmounted, so text still waiting to reach the address
+          isn't lost. */}
+      <div id="panel-section-filter" hidden={collapsed} className="flex flex-col gap-3 px-4 pt-2 pb-3">
+        <TextBox filter={filter} input={textRef} pending={pendingText} cancel={cancelText} onEdit={onEdit} />
         {facets.map(
           ({ key, title, options: opts }) =>
             opts.length > 0 && (
@@ -156,15 +193,14 @@ export function FilterPanel({ graph, filter, hits, drawn, comments, textFocus, t
 // left, and must not land on the one arrived at.
 function TextBox({
   filter,
-  focus,
-  takeFocus,
+  input,
   pending,
   cancel,
   onEdit,
 }: {
   filter: GraphFilter;
-  focus: number;
-  takeFocus: () => boolean;
+  // The text box itself, for FilterPanel to put the cursor in.
+  input: RefObject<HTMLInputElement | null>;
   pending: RefObject<string | undefined>;
   cancel: number;
   onEdit: FilterPanelProps["onEdit"];
@@ -173,7 +209,6 @@ function TextBox({
   const [value, setValue] = useState(query);
   const sent = useRef(query);
   const timer = useRef<number | undefined>(undefined);
-  const input = useRef<HTMLInputElement>(null);
   const [popped, setPopped] = useState(0);
   const seenPop = useRef(0);
   // Drops the pending text and shows the address's: on Back or Forward, and
@@ -214,10 +249,6 @@ function TextBox({
   }, [value]);
   // Leaving filter mode some other way (a link away) drops what's pending.
   useEffect(() => () => void (pending.current = undefined), [pending]);
-  useEffect(() => {
-    if (takeFocus()) input.current?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus]);
   return (
     <div className="flex flex-col gap-1.5">
       <input

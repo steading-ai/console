@@ -2828,7 +2828,7 @@ test.describe("sticky panel", () => {
     const { project } = await cameraProject("tabbing", titles, Array.from({ length: 14 }, (_, i) => [2 * i, 2 * i + 1] as [number, number]));
     await page.setViewportSize({ width: 1280, height: 480 });
     await page.goto(`${state.baseURL}/projects/${project}`);
-    const links = panel(page).getByTestId("panel-section").locator("button");
+    const links = panel(page).locator(".panel-section-body button");
     await expect(links).toHaveCount(12);
     await links.last().focus();
     for (let i = 11; i > 0; i--) {
@@ -2836,5 +2836,243 @@ test.describe("sticky panel", () => {
       await expect(links.nth(i - 1)).toBeFocused();
       expect(await uncovered(links.nth(i - 1)), `link ${i - 1} is hidden under a sticky part`).toBe(true);
     }
+  });
+});
+
+// Folding side-panel sections away (console#52).
+test.describe("collapsible sections", () => {
+  const toggleOf = (page: Page, id: string) => page.locator(`[data-section="${id}"]`).getByTestId("section-toggle");
+  const bodyOf = (page: Page, id: string) => page.locator(`#panel-section-${id}`);
+
+  test("collapsing Description hides it, follows the focus to another node, survives a reload, and expands again", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.e.number}`);
+    const toggle = toggleOf(page, "description");
+    await expect(page.getByTestId("node-body")).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(toggle).toHaveAttribute("aria-controls", "panel-section-description");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(bodyOf(page, "description")).toBeHidden();
+    await expect(page.getByTestId("node-body")).toBeHidden();
+
+    await page.getByPlaceholder("focus #…").fill(String(g.b.number));
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("node-detail").getByTestId("node-title")).toHaveText("node b");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("node-body")).toBeHidden();
+
+    await page.reload();
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("node-body")).toBeHidden();
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("node-body")).toBeVisible();
+  });
+
+  test("Fold away the description: Waits on moves up beneath the Description heading", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.e.number}`);
+    await expect(page.getByTestId("node-body")).toBeVisible();
+    const description = page.locator('[data-testid="panel-section"]').filter({ has: page.locator('[data-section="description"]') });
+    const waitsOn = page.locator('[data-section="waits-on"]');
+    const before = (await waitsOn.boundingBox())!.y;
+    await toggleOf(page, "description").click();
+    await expect(page.getByTestId("node-body")).toBeHidden();
+    const heading = (await page.locator('[data-section="description"]').boundingBox())!;
+    const descBox = (await description.boundingBox())!;
+    const after = (await waitsOn.boundingBox())!.y;
+    expect(after).toBeLessThan(before);
+    // Directly beneath: the folded section is just its heading.
+    expect(Math.abs(descBox.y + descBox.height - (heading.y + heading.height))).toBeLessThan(1.5);
+    expect(after - (heading.y + heading.height)).toBeLessThan(3);
+  });
+
+  test("Tab reaches each heading, and Enter and Space toggle it", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    await expect(page.getByTestId("node-comments")).toBeVisible();
+    const toggles = page.getByTestId("graph-panel").getByTestId("section-toggle");
+    const count = await toggles.count();
+    expect(count).toBeGreaterThan(3);
+    // Fold them all, so Tab goes heading to heading.
+    for (let i = 0; i < count; i++) await toggles.nth(i).click();
+    await toggles.first().focus();
+    for (let i = 1; i < count; i++) {
+      await page.keyboard.press("Tab");
+      await expect(toggles.nth(i)).toBeFocused();
+    }
+    const last = toggles.nth(count - 1);
+    await expect(last).toHaveAttribute("aria-expanded", "false");
+    await page.keyboard.press("Enter");
+    await expect(last).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Space");
+    await expect(last).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("a collapsed heading shows its count, and the hint only while expanded", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    const waits = page.locator('[data-section="waits-on"]');
+    await expect(waits.getByTestId("section-toggle")).toHaveText("Waits on · 1");
+    await expect(waits.getByText("open nodes that must finish first")).toBeVisible();
+    await waits.getByTestId("section-toggle").click();
+    await expect(waits.getByTestId("section-toggle")).toHaveText("Waits on · 1");
+    await expect(waits.getByText("open nodes that must finish first")).toHaveCount(0);
+    await waits.getByTestId("section-toggle").click();
+    await expect(waits.getByText("open nodes that must finish first")).toBeVisible();
+    for (const [id, text] of [
+      ["unblocks", "Finishing it unblocks · 1"],
+      ["waited-on-by", "Waited on by · 1"],
+      ["comments", "Comments · 1"],
+    ] as const) {
+      await expect(page.locator(`[data-section="${id}"]`).getByTestId("section-toggle")).toHaveText(text);
+    }
+  });
+
+  test("Holding up the most folds away with nothing focused", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    const toggle = toggleOf(page, "holding-up");
+    await expect(bodyOf(page, "holding-up")).toBeVisible();
+    await toggle.click();
+    await expect(bodyOf(page, "holding-up")).toBeHidden();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("folding Search / filter hides only its controls: the filter stays on and its count in view", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?filter=1&labels=graph-ui`);
+    const toggle = page.getByTestId("filter-panel").getByTestId("section-toggle");
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+    await page.getByTestId("filter-text").fill("node");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("filter-text")).toBeHidden();
+    await expect(page.getByTestId("filter-count")).toBeVisible();
+    await expect(card(page, g.a).locator("[data-dimmed]")).toHaveAttribute("data-dimmed", "true");
+    // The text typed just before folding still reached the address.
+    await expect(page).toHaveURL(/[?&]q=node(&|$)/);
+    // "/" unfolds it, with the cursor in the text box.
+    await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 } });
+    await page.keyboard.press("/");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+  });
+
+  test("The choice follows the reader: Description folded on one node is folded on the next", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    await expect(page.getByTestId("node-body")).toBeVisible();
+    await toggleOf(page, "description").click();
+    await expect(page.getByTestId("node-body")).toBeHidden();
+    await card(page, g.a).click();
+    await expect(page.getByTestId("node-detail").getByTestId("node-title")).toHaveText("node a");
+    await expect(toggleOf(page, "description")).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("node-body")).toBeHidden();
+  });
+
+  test("folding a section whose heading is stuck keeps the heading, and the keyboard's focus, in view under the header", async ({ page }) => {
+    // A description long enough that folding it clamps the panel's scroll:
+    // the browser's own scroll anchoring can't keep the place then.
+    const { project, n } = await cameraProject("fold-stuck", ["long read"], []);
+    skift(["update", n[0].reference, "--body", Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} of a long description.`).join("\n\n"), "-p", project]);
+    // Comments below it, so the fold clamps the scroll partway, not to 0.
+    const words = Array.from({ length: 50 }, (_, i) => `word${i}`).join(" ");
+    for (let i = 1; i <= 4; i++) skift(["comment", n[0].reference, `Comment ${i}: ${words}`, "-p", project]);
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}`);
+    await expect(page.getByTestId("node-body")).toContainText("Paragraph 40");
+    await expect(page.getByTestId("node-comments")).toBeVisible();
+    const panelEl = page.getByTestId("graph-panel");
+    await panelEl.evaluate((el) => (el.scrollTop = 500));
+    const toggle = toggleOf(page, "description");
+    // Clicked where it is stuck (a click focuses it without scrolling first).
+    await toggle.click();
+    await expect(page.getByTestId("node-body")).toBeHidden();
+    await expect(toggle).toBeFocused();
+    const p = (await panelEl.boundingBox())!;
+    const head = (await page.getByTestId("node-detail-more").boundingBox())!;
+    const t = (await toggle.boundingBox())!;
+    expect(t.y).toBeGreaterThanOrEqual(head.y + head.height - 1);
+    expect(t.y + t.height).toBeLessThanOrEqual(p.y + p.height);
+    expect(
+      await toggle.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!top && el.contains(top);
+      }),
+    ).toBe(true);
+  });
+
+  test("with other sections folded, an expanded section's heading still sticks beneath the header", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.e.number}`);
+    await expect(page.getByTestId("node-body")).toBeVisible();
+    for (const id of ["waits-on", "unblocks", "waited-on-by"]) await toggleOf(page, id).click();
+    const panelEl = page.getByTestId("graph-panel");
+    // Partway into Description, which runs on below the fold.
+    await panelEl.evaluate((el) => (el.scrollTop = 300));
+    const head = (await page.getByTestId("node-detail-more").boundingBox())!;
+    const heading = (await page.locator('[data-section="description"]').boundingBox())!;
+    expect(Math.abs(heading.y - (head.y + head.height))).toBeLessThan(1.5);
+  });
+
+  test("the toolbar button unfolds a folded Search / filter with the cursor in its text box", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?filter=1`);
+    const toggle = page.getByTestId("filter-panel").getByTestId("section-toggle");
+    await toggle.click();
+    await expect(page.getByTestId("filter-text")).toBeHidden();
+    await page.getByTestId("filter-close").click();
+    await page.getByTestId("filter-toggle").click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+  });
+
+  test("reset and Escape still work while Search / filter is folded", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?filter=1&labels=graph-ui&q=node`);
+    await page.getByTestId("filter-panel").getByTestId("section-toggle").click();
+    await page.getByTestId("filter-reset").click();
+    await expect(page).not.toHaveURL(/labels=|q=/);
+    await expect(page.locator('[data-dimmed="true"]')).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+    await expect(page).not.toHaveURL(/filter=/);
+  });
+
+  test("a folded section stays findable: the browser's find-in-page match unfolds it", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.e.number}`);
+    await toggleOf(page, "description").click();
+    const body = bodyOf(page, "description");
+    await expect(body).toHaveAttribute("hidden", "until-found");
+    // What the browser fires on a find-in-page match inside it.
+    await body.evaluate((el) => el.dispatchEvent(new Event("beforematch")));
+    await expect(toggleOf(page, "description")).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("node-body")).toBeVisible();
+  });
+
+  test("two tabs folding different sections keep both folds", async ({ page, context }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    const other = await context.newPage();
+    await other.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    // Both tabs up and settled before either folds anything.
+    await expect(toggleOf(page, "comments")).toBeVisible();
+    await expect(toggleOf(other, "comments")).toBeVisible();
+    await toggleOf(page, "description").click();
+    await expect(toggleOf(page, "description")).toHaveAttribute("aria-expanded", "false");
+    await toggleOf(other, "comments").click();
+    await expect(toggleOf(other, "comments")).toHaveAttribute("aria-expanded", "false");
+    // The other tab follows along as it happens, and a reload keeps both.
+    await expect(toggleOf(page, "comments")).toHaveAttribute("aria-expanded", "false");
+    await expect(toggleOf(other, "description")).toHaveAttribute("aria-expanded", "false");
+    await page.reload();
+    await expect(toggleOf(page, "description")).toHaveAttribute("aria-expanded", "false");
+    await expect(toggleOf(page, "comments")).toHaveAttribute("aria-expanded", "false");
+    await other.close();
+  });
+
+  test("anything but section ids in the stored set is dropped, and a bad value folds nothing", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("steading.graph.collapsedSections", JSON.stringify([1, null, "description"])));
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    await expect(toggleOf(page, "description")).toHaveAttribute("aria-expanded", "false");
+    await toggleOf(page, "comments").click();
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem("steading.graph.collapsedSections")))
+      .toBe(JSON.stringify(["description", "comments"]));
   });
 });

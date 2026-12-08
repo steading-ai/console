@@ -36,6 +36,7 @@ import {
   type GraphFilter,
 } from "@/domain/filter";
 import { FilterPanel } from "@/components/graph/FilterPanel";
+import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { useNodeDetail, useProjectComments, useProjectGraph } from "@/services/skift/graph";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
 import { StateIcon, stateStyle } from "@/components/graph/state";
@@ -396,6 +397,7 @@ function ProjectPage() {
         </div>
         {graph && (
           <aside data-testid="graph-panel" data-graph-panel className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
+            <CollapsedSections>
             {open ? (
               <FilterPanel
                 graph={graph}
@@ -416,6 +418,7 @@ function ProjectPage() {
             ) : (
               <SummaryPanel graph={graph} shown={ids.size} onFocus={focusOn} />
             )}
+            </CollapsedSections>
             <div className="border-t border-border px-4 py-2 text-[10px] text-faint">
               read {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "—"}, refreshed every 15s
             </div>
@@ -527,8 +530,32 @@ function useStickyHead() {
 
 // A section of the side panel. Its heading's height is measured too, so a
 // link or button reached by Tab scrolls into view below both sticky parts
-// (styles.css, .panel-section-body), not under them.
-function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+// (styles.css, .panel-section-body), not under them. The heading folds the
+// section away (console#52): collapsed, its hint and body hide, and a count
+// still says what is inside.
+function Section({ id, title, count, hint, children }: { id: string; title: string; count?: number; hint?: string; children: ReactNode }) {
+  const [collapsed, toggle] = useCollapsed(id);
+  const body = `panel-section-${id}`;
+  const section = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useFoldedBody(bodyRef, collapsed, () => {
+    if (collapsed) toggle();
+  });
+  // Folding a section whose heading is stuck would take its body out from
+  // under the reader and leave the heading (and keyboard focus) scrolled
+  // off above the panel. So after a fold or an unfold, a section that
+  // starts above the sticky header is brought back to sit just under it.
+  const toggled = useRef(false);
+  useLayoutEffect(() => {
+    if (!toggled.current) return;
+    toggled.current = false;
+    const el = section.current;
+    const panel = el?.closest<HTMLElement>("[data-graph-panel]");
+    if (!el || !panel) return;
+    const pin = panel.getBoundingClientRect().top + (parseFloat(getComputedStyle(el).getPropertyValue("--panel-head")) || 0);
+    const top = el.getBoundingClientRect().top;
+    if (top < pin) panel.scrollTop -= pin - top;
+  }, [collapsed]);
   const heading = useRef<HTMLElement>(null);
   const [height, setHeight] = useState(0);
   useLayoutEffect(() => {
@@ -541,21 +568,39 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
     return () => ro.disconnect();
   }, []);
   return (
-    <section data-testid="panel-section" className="border-t border-border first-of-type:border-t-0" style={{ "--section-head": `${height}px` } as CSSProperties}>
-      {/* One element for the heading and its hint, so it can stick. For
-          console#52's toggle, put a <button aria-expanded> inside the h2
-          (a button may hold only phrasing content, and the h2 must stay a
-          heading), and leave the hint outside it. */}
+    <section ref={section} data-testid="panel-section" className="border-t border-border first-of-type:border-t-0" style={{ "--section-head": `${height}px` } as CSSProperties}>
+      {/* One element for the heading and its hint, so it can stick. The
+          toggle is a button inside the h2 (a button may hold only phrasing
+          content, and the h2 must stay a heading); the hint stays outside. */}
       <header
         ref={heading}
         data-testid="section-heading"
+        data-section={id}
         className="sticky z-10 border-b border-border bg-surface px-3 pt-3 pb-1.5"
         style={{ top: "var(--panel-head, 0px)" }}
       >
-        <h2 className="px-1.5 text-[11px] font-semibold tracking-wide text-muted uppercase">{title}</h2>
-        {hint && <p className="px-1.5 pt-0.5 text-[11px] text-faint">{hint}</p>}
+        <h2 className="text-[11px] font-semibold tracking-wide text-muted uppercase">
+          <CollapseToggle
+            collapsed={collapsed}
+            onToggle={() => {
+              toggled.current = true;
+              toggle();
+            }}
+            controls={body}
+            className="px-0.5"
+          >
+            {title}
+            {count !== undefined && ` · ${count}`}
+          </CollapseToggle>
+        </h2>
+        {/* In line with the title, past the chevron. */}
+        {hint && !collapsed && <p className="pt-0.5 pr-1.5 pl-[1.125rem] text-[11px] text-faint">{hint}</p>}
       </header>
-      <div className="panel-section-body px-3 pt-1.5 pb-3">{children}</div>
+      {/* Folded, it keeps a box (hidden "until-found" skips only its
+          contents), so its padding goes too. */}
+      <div ref={bodyRef} id={body} className={cn("panel-section-body px-3", collapsed ? "p-0" : "pt-1.5 pb-3")}>
+        {children}
+      </div>
     </section>
   );
 }
@@ -693,40 +738,40 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
         )}
       </div>
       {full.body && (
-        <Section title="Description">
+        <Section id="description" title="Description">
           <div data-testid="node-body" className="px-1.5 text-xs leading-relaxed text-text">
             <Markdown text={full.body} />
           </div>
         </Section>
       )}
       {result && (
-        <Section title="Result">
+        <Section id="result" title="Result">
           <div data-testid="node-result" className="px-1.5 text-xs leading-relaxed text-text">
             <Markdown text={result} />
           </div>
         </Section>
       )}
-      <Section title="Waits on" hint="open nodes that must finish first">
+      <Section id="waits-on" title="Waits on" count={waitsOn.length} hint="open nodes that must finish first">
         <List graph={graph} ids={waitsOn} onFocus={onFocus} empty="Nothing open: no blocker stands in its way." />
       </Section>
-      <Section title="Finishing it unblocks" hint="dependents left with no other open blocker">
+      <Section id="unblocks" title="Finishing it unblocks" count={frees.length} hint="dependents left with no other open blocker">
         <List graph={graph} ids={frees} onFocus={onFocus} empty="Nothing on its own." />
       </Section>
-      <Section title="Waited on by">
+      <Section id="waited-on-by" title="Waited on by" count={waitedOnBy.length}>
         <List graph={graph} ids={waitedOnBy} onFocus={onFocus} empty="Nothing open waits on it." />
       </Section>
       {chain.length > 1 && (
-        <Section title={`Longest open chain · ${chain.length - 1} step${chain.length === 2 ? "" : "s"} before it`} hint="the most nodes that still have to finish one after another">
+        <Section id="chain" title={`Longest open chain · ${chain.length - 1} step${chain.length === 2 ? "" : "s"} before it`} hint="the most nodes that still have to finish one after another">
           <List graph={graph} ids={chain.slice(0, -1)} onFocus={onFocus} empty="" />
         </Section>
       )}
       {children.length > 0 && (
-        <Section title={`Children · ${children.length}`}>
+        <Section id="children" title="Children" count={children.length}>
           <List graph={graph} ids={children} onFocus={onFocus} empty="" />
         </Section>
       )}
       {comments.length > 0 && (
-        <Section title={`Comments · ${comments.length}`}>
+        <Section id="comments" title="Comments" count={comments.length}>
           <ol data-testid="node-comments" className="flex flex-col gap-2 px-1.5">
             {comments.map((c) => (
               <li key={c.id} className={cn("rounded-md border border-border px-2.5 py-1.5", c.resolvedAt && "opacity-70")}>
@@ -774,7 +819,7 @@ function SummaryPanel({ graph, shown, onFocus }: { graph: ProjectGraph; shown: n
             ))}
         </div>
       </div>
-      <Section title="Holding up the most" hint="open nodes ranked by how much open work waits on them; click one to focus">
+      <Section id="holding-up" title="Holding up the most" hint="open nodes ranked by how much open work waits on them; click one to focus">
         {blocking.length === 0 ? (
           <p className="px-1.5 text-xs text-faint">No open node blocks another.</p>
         ) : (
