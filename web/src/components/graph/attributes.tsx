@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { Bot, UserRound } from "lucide-react";
+import { Bot, Bug, FlaskConical, ListTodo, Shapes, UserRound, Wrench, type LucideIcon } from "lucide-react";
 import { Priority, type Node } from "@/gen/skift/v1/skift_pb";
-import { assigneeKindOf } from "@/domain/graph";
+import { assigneeKindOf, kindClass, kindOf, type KindClass } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
 
 // Small pieces for showing a skift node's attributes, shared by the graph's
@@ -65,6 +65,29 @@ export function AssigneeIcon({ node, className }: { node: Node; className?: stri
   return (
     <span role="img" aria-label={text} data-testid="assignee-icon" data-assignee-kind={kind} className={cn("inline-flex shrink-0", className)}>
       <Icon aria-hidden strokeWidth={2.5} className={cn("h-3 w-3", kind === "user" ? "text-text" : "text-faint")} />
+    </span>
+  );
+}
+
+// A glyph per kind skift names, and one for any other kind. None is a state
+// icon or an assignee icon, so a kind never reads as either.
+const kindIcon: Record<KindClass, LucideIcon> = {
+  task: ListTodo,
+  bug: Bug,
+  spike: FlaskConical,
+  chore: Wrench,
+  other: Shapes,
+};
+
+// A node's kind as an icon, muted so it never competes with the state's
+// colors. Like AssigneeIcon, the kind is the accessible name only, with no
+// tooltip over the card's hover popover.
+export function KindIcon({ node, className }: { node: Node; className?: string }) {
+  const cls = kindClass(node);
+  const Icon = kindIcon[cls];
+  return (
+    <span role="img" aria-label={`Kind: ${kindOf(node)}`} data-testid="kind-icon" data-kind={cls} className={cn("inline-flex shrink-0", className)}>
+      <Icon aria-hidden strokeWidth={2.5} className="h-3 w-3 text-muted" />
     </span>
   );
 }

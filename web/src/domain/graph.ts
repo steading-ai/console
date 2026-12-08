@@ -252,3 +252,18 @@ export function assigneeKindOf(n: Node): AssigneeKindName {
 export function isGate(n: Node): boolean {
   return assigneeKindOf(n) === "user";
 }
+
+// A node's kind: a free string skift never interprets, empty meaning its
+// default, task.
+export const kindOf = (n: Node): string => n.kind || "task";
+
+// The kinds the console draws a glyph for: skift's conventional vocabulary,
+// matched exactly as skift writes it, and "other" for any other string.
+export type KindClass = "task" | "bug" | "spike" | "chore" | "other";
+
+const kindClasses: readonly string[] = ["task", "bug", "spike", "chore"];
+
+export function kindClass(n: Node): KindClass {
+  const k = kindOf(n);
+  return kindClasses.includes(k) ? (k as KindClass) : "other";
+}
