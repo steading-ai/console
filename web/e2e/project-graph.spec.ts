@@ -2617,3 +2617,224 @@ test.describe("fit to hits", () => {
 });
 
 const dimFlagOf = (page: Page, n: Filed) => card(page, n).locator("[data-dimmed]");
+
+// The side panel's sticky header and section headings (console#51).
+test.describe("sticky panel", () => {
+  const box = async (l: Locator) => (await l.boundingBox())!;
+  const toBottom = (page: Page) => panel(page).evaluate((el) => (el.scrollTop = el.scrollHeight));
+  const overflows = (page: Page) => panel(page).evaluate((el) => el.scrollHeight > el.clientHeight + 20);
+
+  // The top block sits flush at the panel's top, whole; returns its bottom.
+  async function pinnedAtTop(page: Page, top: Locator) {
+    const p = await box(panel(page));
+    const h = await box(top);
+    expect(Math.abs(h.y - p.y), "the top block sits at the panel's top").toBeLessThan(1.5);
+    expect(h.y + h.height).toBeLessThanOrEqual(p.y + p.height);
+    return h.y + h.height;
+  }
+
+  // The focused node's header: its name pinned at the top and, unless
+  // compact, the rest of it pinned right beneath. Returns the bottom of
+  // what is pinned.
+  async function headerPinned(page: Page) {
+    const nameBottom = await pinnedAtTop(page, page.getByTestId("node-detail"));
+    if ((await page.getByTestId("node-detail").getAttribute("data-compact")) === "true") return nameBottom;
+    const rest = await box(page.getByTestId("node-detail-more"));
+    expect(Math.abs(rest.y - nameBottom), "the rest of the header sits right under the name").toBeLessThan(1.5);
+    return rest.y + rest.height;
+  }
+
+  // Whether the element is drawn where it is, not covered by anything.
+  const uncovered = (l: Locator) =>
+    l.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(4, r.height / 2));
+      return !!top && (el === top || el.contains(top));
+    });
+
+  test("a long body scrolled to the end keeps the node's header on top, the section in view pinned below it, and the footer showing", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.e.number}`);
+    const header = page.getByTestId("node-detail");
+    await expect(header).toHaveAttribute("data-loaded", "true");
+    expect(await overflows(page)).toBe(true);
+    await toBottom(page);
+    const under = await headerPinned(page);
+    await expect(header.getByText(g.e.reference, { exact: true })).toBeVisible();
+    const tops = await page.getByTestId("section-heading").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+    expect(tops.some((t) => Math.abs(t - under) < 1.5), `a section heading sits at ${under}: ${tops.join(", ")}`).toBe(true);
+    const footer = await box(panel(page).getByText(/refreshed every/));
+    const p = await box(panel(page));
+    expect(footer.y).toBeGreaterThanOrEqual(under);
+    expect(footer.y + footer.height).toBeLessThanOrEqual(p.y + p.height + 1);
+  });
+
+  test("The node stays named while reading its body: scrolled to the comments, the header and the Comments heading stay pinned", async ({ page }) => {
+    // A node whose comments run longer than the panel, so their heading has
+    // to stick to stay in view.
+    const { project, n } = await cameraProject("comments", ["talked about"], []);
+    const words = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
+    const long = Array.from({ length: 8 }, (_, i) => `Paragraph ${i + 1}: ${words}`).join("\n\n");
+    skift(["update", n[0].reference, "--body", long, "-p", project]);
+    for (let i = 1; i <= 6; i++) skift(["comment", n[0].reference, `Comment ${i}: ${words}`, "-p", project]);
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}`);
+    const header = page.getByTestId("node-detail");
+    await expect(page.getByTestId("node-comments")).toBeVisible();
+    expect(await overflows(page)).toBe(true);
+    await expect(page.getByTestId("node-body")).toContainText("Paragraph 8");
+    await toBottom(page);
+    const under = await headerPinned(page);
+    // State, reference and title, all still in view at the top.
+    await expect(header.getByText("ready", { exact: true })).toBeVisible();
+    await expect(header.locator('svg[data-state="ready"]')).toBeVisible();
+    expect(await uncovered(header.getByText("ready", { exact: true }))).toBe(true);
+    await expect(header.getByText(n[0].reference, { exact: true })).toBeVisible();
+    await expect(header.getByTestId("node-title")).toHaveText("talked about");
+    const comments = page.getByTestId("section-heading").filter({ hasText: /Comments/ });
+    expect(Math.abs((await box(comments)).y - under)).toBeLessThan(1.5);
+  });
+
+  test("The project summary stays visible: with nothing focused, scrolling the long list keeps Whole project on top", async ({ page }) => {
+    // Fourteen nodes that each hold one up: more than the list's twelve.
+    const titles = Array.from({ length: 14 }, (_, i) => [`blocker ${i}`, `waiting ${i}`]).flat();
+    const { project } = await cameraProject("summary", titles, Array.from({ length: 14 }, (_, i) => [2 * i, 2 * i + 1] as [number, number]));
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    const summary = page.getByTestId("project-summary");
+    await expect(summary).toBeVisible();
+    expect(await overflows(page)).toBe(true);
+    await toBottom(page);
+    await pinnedAtTop(page, summary);
+    await expect(summary.getByRole("heading", { name: "Whole project" })).toBeVisible();
+  });
+
+  test("a header taller than a third of the panel clamps its title and hold reason, each whole in its title attribute", async ({ page }) => {
+    const reason = "Parked until the design settles, which needs the review of the layout, the panel and the filter, and a word from everyone involved in all three";
+    const { project, n } = await cameraProject("tall", [longTitle("Held")], []);
+    skift(["hold", n[0].reference, "--reason", reason, "-p", project]);
+    const title = page.getByTestId("node-title");
+    const held = page.getByTestId("node-hold").locator("p");
+
+    await page.setViewportSize({ width: 1280, height: 1600 });
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}`);
+    await expect(page.getByTestId("node-hold")).toBeVisible();
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-tall", "false");
+    await expect(title).not.toHaveAttribute("title");
+
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-tall", "true");
+    await expect(title).toHaveAttribute("title", longTitle("Held"));
+    expect(await title.evaluate((el) => getComputedStyle(el).webkitLineClamp)).toBe("2");
+    await expect(held).toHaveAttribute("title", reason);
+    expect(await held.evaluate((el) => getComputedStyle(el).webkitLineClamp)).toBe("1");
+  });
+
+  // A held node with labels and an epic, whose header is tall.
+  async function heldNode(tag: string) {
+    const reason = "Parked until the design settles, which needs the review of the layout, the panel and the filter, and a word from everyone involved";
+    const { project, n } = await cameraProject(tag, ["the epic it is in", longTitle("Held")], []);
+    skift(["update", n[1].reference, "--parent", n[0].reference, "--label", "ui", "--label", "panel", "--label", "layout", "-p", project]);
+    skift(["hold", n[1].reference, "--reason", reason, "-p", project]);
+    const words = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
+    skift(["update", n[1].reference, "--body", Array.from({ length: 6 }, (_, i) => `Paragraph ${i + 1}: ${words}`).join("\n\n"), "-p", project]);
+    return { project, n };
+  }
+
+  // Scrolled to the bottom, the header is pinned as its mode says and a
+  // section heading sits right beneath what is pinned.
+  async function offsetsHold(page: Page, compact: boolean) {
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-compact", String(compact));
+    expect(await overflows(page), "the panel scrolls").toBe(true);
+    await toBottom(page);
+    const under = await headerPinned(page);
+    if (compact) {
+      const rest = await box(page.getByTestId("node-detail-more"));
+      expect(rest.y + rest.height, "the rest of the header has scrolled away").toBeLessThanOrEqual((await box(panel(page))).y + 1);
+    }
+    const tops = await page.getByTestId("section-heading").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+    expect(tops.some((t) => Math.abs(t - under) < 1.5), `a section heading sits at ${under}: ${tops.join(", ")}`).toBe(true);
+  }
+
+  test("in a short panel only the node's name stays pinned; the rest of the header scrolls away, and resizing in and out keeps every offset", async ({ page }) => {
+    const { project, n } = await heldNode("compact");
+    await page.setViewportSize({ width: 1280, height: 360 });
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[1].number}`);
+    await expect(page.getByTestId("node-hold")).toBeVisible();
+    await offsetsHold(page, true);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await offsetsHold(page, false);
+    await page.setViewportSize({ width: 1280, height: 360 });
+    await offsetsHold(page, true);
+  });
+
+  test("a fresh load and a resize to the same height agree on compact", async ({ page }) => {
+    const { project, n } = await heldNode("agree");
+    const url = `${state.baseURL}/projects/${project}?focus=${n[1].number}`;
+    const name = page.getByTestId("node-detail");
+    const settledCompact = async () => {
+      await expect(page.getByTestId("node-hold")).toBeVisible();
+      await page.waitForTimeout(200);
+      return name.getAttribute("data-compact");
+    };
+    for (const height of [360, 480, 560, 640, 760]) {
+      await page.setViewportSize({ width: 1280, height });
+      await page.goto(url);
+      const fresh = await settledCompact();
+      await page.setViewportSize({ width: 1280, height: 1100 });
+      await page.goto(url);
+      await settledCompact();
+      await page.setViewportSize({ width: 1280, height });
+      expect(await settledCompact(), `at ${height}px`).toBe(fresh);
+    }
+  });
+
+  test("moving the focus to a node whose full header fits unclamps it, even when both clamp to the same height", async ({ page }) => {
+    // Two nodes alike but for their titles' length, both long enough to
+    // clamp to the same two lines: clamped, their headers are the same
+    // height, so nothing resizes when the focus moves between them.
+    const { project, n } = await cameraProject("refocus", ["refocus epic", longTitle("Long"), `${"Shorter, but still more than two lines on a card's header: ".repeat(2)}the end`], []);
+    for (const i of [1, 2]) skift(["update", n[i].reference, "--parent", n[0].reference, "--label", "ui", "-p", project]);
+    const name = page.getByTestId("node-detail");
+    const fullHeight = async (i: number) => {
+      await page.goto(`${state.baseURL}/projects/${project}?focus=${n[i].number}`);
+      await expect(name).toHaveAttribute("data-loaded", "true");
+      await expect(name).toHaveAttribute("data-tall", "false");
+      return (await box(name)).height + (await box(page.getByTestId("node-detail-more"))).height;
+    };
+    await page.setViewportSize({ width: 1280, height: 1600 });
+    const long = await fullHeight(1);
+    const shorter = await fullHeight(2);
+    expect(long - shorter, "the long title takes more lines than the shorter one").toBeGreaterThan(30);
+    // A panel whose third falls halfway between the two full headers.
+    const chrome = 1600 - (await box(panel(page))).height;
+    await page.setViewportSize({ width: 1280, height: Math.round(1.5 * (long + shorter) + chrome) });
+    await expect(name).toHaveAttribute("data-tall", "false");
+    await page.getByPlaceholder("focus #…").fill(String(n[1].number));
+    await page.keyboard.press("Enter");
+    await expect(name.getByTestId("node-title")).toHaveAttribute("title", longTitle("Long"));
+    await expect(name).toHaveAttribute("data-tall", "true");
+    // Details in, so nothing about the header is still settling.
+    await expect(name).toHaveAttribute("data-loaded", "true");
+    await expect(page.getByText("loading details…")).toHaveCount(0);
+    await page.goBack();
+    await expect(name.getByTestId("node-title")).toContainText("Shorter");
+    // At once: nothing else is going to re-measure it later.
+    await expect(name).toHaveAttribute("data-tall", "false", { timeout: 500 });
+    await expect(name.getByTestId("node-title")).not.toHaveAttribute("title");
+  });
+
+  test("keyboard focus moving up the list is never hidden under the sticky parts", async ({ page }) => {
+    const titles = Array.from({ length: 14 }, (_, i) => [`blocker ${i}`, `waiting ${i}`]).flat();
+    const { project } = await cameraProject("tabbing", titles, Array.from({ length: 14 }, (_, i) => [2 * i, 2 * i + 1] as [number, number]));
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    const links = panel(page).getByTestId("panel-section").locator("button");
+    await expect(links).toHaveCount(12);
+    await links.last().focus();
+    for (let i = 11; i > 0; i--) {
+      await page.keyboard.press("Shift+Tab");
+      await expect(links.nth(i - 1)).toBeFocused();
+      expect(await uncovered(links.nth(i - 1)), `link ${i - 1} is hidden under a sticky part`).toBe(true);
+    }
+  });
+});

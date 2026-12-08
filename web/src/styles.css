@@ -141,3 +141,13 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
   background-color: #fde047;
   color: #0a0a0b;
 }
+
+/* The graph's side panel (console#51): anything reached by Tab (a link, a
+   button, a wide code block the browser makes focusable) scrolls into view
+   below the sticky parts, not under them. */
+.panel-section-body * {
+  scroll-margin-top: calc(var(--panel-head, 0px) + var(--section-head, 0px));
+}
+.panel-head-rest * {
+  scroll-margin-top: var(--head-name, 0px);
+}
