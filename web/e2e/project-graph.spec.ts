@@ -182,6 +182,36 @@ test("the panel ranks what holds up the most open work", async ({ page }) => {
   await expect(first).toContainText("3 behind");
 });
 
+// Tailwind v4 dropped the pointer its preflight gave buttons (console#81).
+test("clickable buttons show the pointing hand, and a disabled one doesn't", async ({ page }) => {
+  const cursor = (l: Locator) => l.evaluate((el) => getComputedStyle(el).cursor);
+  await page.goto(`${state.baseURL}/projects/${slug}`);
+  const link = panel(page).getByRole("button").filter({ hasText: "behind" }).first();
+  await expect(link).toBeVisible();
+  expect(await cursor(link), "a side-panel node link").toBe("pointer");
+  expect(await cursor(panel(page).getByTestId("section-toggle").first()), "a section toggle").toBe("pointer");
+  expect(await cursor(page.getByTestId("filter-toggle")), "the filter toolbar button").toBe("pointer");
+
+  await page.getByTestId("filter-toggle").click();
+  const chip = page.getByTestId(/^filter-state-/).first();
+  await expect(chip).toBeVisible();
+  expect(await cursor(chip), "a filter chip").toBe("pointer");
+
+  // The project page has no disabled button of its own (React Flow styles
+  // its controls itself, and a disabled one passes the pointer through), so
+  // put one on the page: the console's base styles leave it the arrow.
+  await page.evaluate(() => {
+    const b = document.createElement("button");
+    b.disabled = true;
+    b.dataset.testid = "disabled-probe";
+    b.textContent = "disabled";
+    document.querySelector("[data-testid=graph-panel]")!.append(b);
+  });
+  const disabled = page.getByTestId("disabled-probe");
+  await expect(disabled).toBeDisabled();
+  expect(await cursor(disabled), "a disabled button").toBe("default");
+});
+
 test("the filters bring back unconnected and closed nodes", async ({ page }) => {
   await page.goto(`${state.baseURL}/projects/${slug}`);
   await page.getByLabel("show unconnected").check();
