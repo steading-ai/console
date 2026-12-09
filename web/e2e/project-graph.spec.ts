@@ -2254,14 +2254,16 @@ test.describe("filter mode", () => {
         }),
       );
 
+    // Only hits are highlighted (console#84): a title holding one of two
+    // terms isn't a hit, so "GAMM epic" boxes nothing, though gamma holds
+    // "gamm" and the epic's title "epic".
     await visit(page, "?filter=1&q=GAMM%20epic");
-    await expect.poll(painted).toEqual(
-      expect.arrayContaining([
-        { text: "gamm", in: "card-title", node: f.c.id },
-        { text: "epic", in: "box-title", node: f.epic.id },
-      ]),
-    );
-    expect(await painted()).toHaveLength(2);
+    await expect(dimFlag(page, f.c)).toHaveAttribute("data-dimmed", "true");
+    await expect.poll(painted).toEqual([]);
+    await page.getByTestId("filter-text").fill("GAMM");
+    await expect.poll(painted).toEqual([{ text: "gamm", in: "card-title", node: f.c.id }]);
+    await page.getByTestId("filter-text").fill("epic");
+    await expect.poll(painted).toEqual([{ text: "epic", in: "box-title", node: f.epic.id }]);
     const rule = await page.evaluate(() => {
       for (const sheet of document.styleSheets)
         for (const r of sheet.cssRules) if (r.cssText.startsWith("::highlight(graph-search)")) return r.cssText;
@@ -3620,5 +3622,40 @@ test.describe("filter results", () => {
     await settled(page);
     expect((await offCenter(page, r.date)).x).toBeLessThan(0.1);
     expect(await referencePx(page, r.date)).toBeGreaterThanOrEqual(10);
+  });
+});
+
+// Search highlights mark hits only (console#84): a card another facet dims
+// shows none, whatever its title holds.
+test.describe("search highlights on dimmed cards", () => {
+  test("A dimmed card loses its highlight: excluding the state of one of three title hits unboxes it, and clearing the exclusion boxes it again", async ({ page }) => {
+    // "panel three" waits on the other two, so it is blocked; they
+    // are ready.
+    const { project, n } = await cameraProject("dim-highlight", ["panel one", "panel two", "panel three"], [[0, 2]]);
+    skift(["link", n[1].reference, n[2].reference, "-p", project]);
+    // Each painted range, by the node it sits in (see console#13's test).
+    const paintedIn = () =>
+      page.evaluate(() =>
+        [...(CSS.highlights.get("graph-search") ?? [])].map((r) => (r as Range).startContainer.parentElement?.closest(".react-flow__node")?.getAttribute("data-id")),
+      );
+    const dimmed = (x: Filed) => card(page, x).locator("[data-dimmed]");
+
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=panel`);
+    await expect(card(page, n[2]).getByTestId("state-bar")).toHaveAttribute("data-state", "blocked");
+    await expect.poll(async () => (await paintedIn()).sort()).toEqual([n[0].id, n[1].id, n[2].id].sort());
+
+    // Include, then exclude, "blocked".
+    const blocked = page.getByTestId("filter-state-blocked");
+    await blocked.click();
+    await blocked.click();
+    await expect(blocked).toHaveAttribute("data-mode", "exclude");
+    await expect(dimmed(n[2])).toHaveAttribute("data-dimmed", "true");
+    await expect.poll(async () => (await paintedIn()).sort()).toEqual([n[0].id, n[1].id].sort());
+
+    // Clearing the exclusion boxes it again.
+    await blocked.click();
+    await expect(blocked).toHaveAttribute("data-mode", "off");
+    await expect(dimmed(n[2])).toHaveAttribute("data-dimmed", "false");
+    await expect.poll(async () => (await paintedIn()).sort()).toEqual([n[0].id, n[1].id, n[2].id].sort());
   });
 });
