@@ -200,6 +200,14 @@ function ProjectPage() {
     if (asked?.key === key) hitsFitState.current = { ...hitsFitState.current, hits: asked.ids.join(",") };
   };
   const chain = useMemo(() => (graph && focus ? longestOpenChain(graph, focus) : []), [graph, focus]);
+  // Another node in the panel starts at its top, however far down the last
+  // one was read (console#58): on a change of the focused id, to or from
+  // the whole project included, and so on Back and Forward too. A refresh
+  // of the same node keeps the reader's place.
+  const panelRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    panelRef.current?.scrollTo({ top: 0 });
+  }, [focus]);
   const chainKeys = useMemo(() => chainEdges(chain), [chain]);
   // The legend is drawn over the canvas; the canvas fits clear of it.
   const legendRef = useRef<HTMLDivElement>(null);
@@ -396,7 +404,7 @@ function ProjectPage() {
           <Legend ref={legendRef} />
         </div>
         {graph && (
-          <aside data-testid="graph-panel" data-graph-panel className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
+          <aside ref={panelRef} data-testid="graph-panel" data-graph-panel className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
             <CollapsedSections>
             {open ? (
               <FilterPanel
