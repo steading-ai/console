@@ -24,9 +24,9 @@ import { isGate, kindClass, nodeState, openBlockers, type Grouping, type NodeSta
 import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layout, type Point } from "./layout";
 import { StateIcon, stateStyle } from "./state";
-import { NodeSummary } from "./NodeSummary";
+import { NodeSummary, type PopoverSearch } from "./NodeSummary";
 import { AssigneeIcon, KindIcon, PriorityTag } from "./attributes";
-import { useSearchHighlights } from "./highlight";
+import { highlightsNode, useSearchHighlights } from "./highlight";
 import { HoverCard, noteRest } from "@/components/ui/HoverCard";
 import { absolutePositions, anchoredViewport, chooseAnchor, fitPadding, locateCenter, readingOrder, sameViewport, type Viewport } from "./fit";
 
@@ -57,6 +57,9 @@ interface CardData extends Record<string, unknown> {
   // moment, in place) and holds a ring, so it can be found before the
   // camera moves to it.
   preview: boolean;
+  // The search its popover highlights: set only while it is a hit
+  // (console#85).
+  search?: PopoverSearch;
 }
 
 // Sized in pixels, not rem, so it is always HANDLE: nodeHandles gives
@@ -89,7 +92,7 @@ function nodeHandles(width: number, height: number, inset: number): NodeHandle[]
 const CARD_HANDLES = nodeHandles(CARD_WIDTH, CARD_HEIGHT, 1);
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
-  const { node, state, parent, focused, onChain, waiting, onOpen, moved, moving, dimmed, pulse, preview } = data;
+  const { node, state, parent, focused, onChain, waiting, onOpen, moved, moving, dimmed, pulse, preview, search } = data;
   const style = stateStyle[state];
   const closed = state === "done" || state === "dropped";
   return (
@@ -99,7 +102,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       closeDelay={150}
       closeKey={moved}
       moving={moving}
-      card={<NodeSummary node={node} state={state} onOpen={onOpen} />}
+      card={<NodeSummary node={node} state={state} onOpen={onOpen} search={search} />}
     >
       <div
         data-card
@@ -338,8 +341,11 @@ export interface GraphCanvasProps {
   dimmed?: Set<string>;
   // The search text, whose terms are highlighted in card and epic titles,
   // and the references of the nodes it names, find-in-page style, on the
-  // filter's hits only (useSearchHighlights, console#84).
+  // filter's hits only (useSearchHighlights, console#84). A hit's hover
+  // popover highlights it too, in its body excerpt when bodies are searched
+  // (highlightBody; console#85).
   highlight?: string;
+  highlightBody?: boolean;
   // A node to center on, at a zoom where its text is legible, then mark
   // with a brief ring (console#64): the results list's click. Each new key
   // moves the camera once; a node not drawn is ignored. Like a user's move,
@@ -353,7 +359,7 @@ export interface GraphCanvasProps {
   preview?: string;
 }
 
-function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", hits, fitHits, onHitsFitted, dimmed, highlight, locate, onOrder, preview }: GraphCanvasProps) {
+function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", hits, fitHits, onHitsFitted, dimmed, highlight, highlightBody, locate, onOrder, preview }: GraphCanvasProps) {
   // The latest layout and the view it was computed for. ReactFlow stays
   // mounted across layouts, so its viewport, wherever the user (or a filter
   // camera) left it, survives a relayout.
@@ -756,6 +762,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           dimmed: !!dimmed?.has(id),
           pulse: pulse?.id === id ? pulse.n : 0,
           preview: id === preview,
+          search: highlight && highlightsNode(hits, id) ? { query: highlight, body: !!highlightBody } : undefined,
         } satisfies CardData,
         // Above its neighbors while it jumps.
         zIndex: id === preview ? 10 : undefined,
@@ -770,7 +777,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       });
     }
     return out;
-  }, [laid, graph, focus, chain, onSelect, moved, entering, animating, cameraMoving, dimmed, pulse, preview]);
+  }, [laid, graph, focus, chain, onSelect, moved, entering, animating, cameraMoving, dimmed, pulse, preview, highlight, highlightBody, hits]);
 
   const flowEdges = useMemo<FlowEdge[]>(
     () =>

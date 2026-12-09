@@ -80,3 +80,63 @@ export function useSearchHighlights(root: RefObject<HTMLElement | null>, query: 
     };
   }, [root, query, graph, hits]);
 }
+
+// useMarkedText paints a search's terms, find-in-page style, in the text of
+// the `find` elements under root, and the whole text of its `whole` ones (a
+// reference a term names), in the highlight `name`. For text outside the
+// canvas, the hover popover and the focused node's panel (console#85), each
+// under its own name so neither clears the other's. It searches the rendered
+// text, so Markdown (a body, a comment) is matched as it reads, not as it is
+// written. The caller decides whether the node is one to highlight at all
+// (highlightsNode, or the panel's own rule). Nothing is painted without the
+// API, or without terms.
+export function useMarkedText(root: RefObject<HTMLElement | null>, name: string, query: string | undefined, find: string, whole?: string) {
+  const terms = searchTerms(query ?? "");
+  const key = terms.join("\u0000");
+  useEffect(() => {
+    const el = root.current;
+    const words = key ? key.split("\u0000") : [];
+    if (!el || words.length === 0 || typeof CSS === "undefined" || !CSS.highlights) return;
+    // The highlight this one put under the name: a popover closing after the
+    // next has opened (they share the name) must not clear the newer one's.
+    let mine: Highlight | undefined;
+    const paint = () => {
+      const ranges: Range[] = [];
+      for (const target of el.querySelectorAll(find))
+        for (const t of textNodes(target)) for (const [start, end] of findRanges(t.data, words)) ranges.push(range(t, start, end));
+      if (whole) for (const target of el.querySelectorAll(whole)) for (const t of textNodes(target)) ranges.push(range(t, 0, t.length));
+      mine = new Highlight(...ranges);
+      CSS.highlights.set(name, mine);
+    };
+    let frame = 0;
+    const observer = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(paint);
+    });
+    observer.observe(el, { childList: true, subtree: true, characterData: true });
+    paint();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      if (CSS.highlights.get(name) === mine) CSS.highlights.delete(name);
+    };
+  }, [root, name, key, find, whole]);
+}
+
+// The highlights' names outside the canvas, styled as graph-search is.
+export const POPOVER_HIGHLIGHT = "popover-search";
+export const PANEL_HIGHLIGHT = "panel-search";
+
+// The first occurrence of any of a search's terms in the text of the `find`
+// elements under root, in document order, as a Range: where the panel
+// scrolls to when a node is focused from a search (console#85).
+export function firstMatch(root: Element, find: string, query: string): Range | undefined {
+  const terms = searchTerms(query);
+  if (terms.length === 0) return undefined;
+  for (const target of root.querySelectorAll(find))
+    for (const t of textNodes(target)) {
+      const [first] = findRanges(t.data, terms);
+      if (first) return range(t, first[0], first[1]);
+    }
+  return undefined;
+}

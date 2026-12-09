@@ -2314,6 +2314,135 @@ test.describe("filter mode", () => {
     await page.getByTestId("filter-close").click();
     await expect.poll(() => page.evaluate(() => CSS.highlights.has("graph-search"))).toBe(false);
   });
+
+  // Highlights outside the canvas (console#85), read from the registry by
+  // name, as the canvas's are: each range's text and the element it sits in.
+  const marks = (page: Page, name: string) =>
+    page.evaluate(
+      (n) =>
+        [...(CSS.highlights.get(n) ?? [])].map((r) => ({
+          text: r.toString(),
+          in: (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid"),
+        })),
+      name,
+    );
+
+  test("a hit's hover popover highlights the search in its title, and in its excerpt when bodies are searched", async ({ page }) => {
+    await visit(page, "?filter=1&q=gamm");
+    await card(page, f.c).hover();
+    await expect(page.getByTestId("node-popover")).toBeVisible();
+    await expect.poll(() => marks(page, "popover-search")).toEqual([{ text: "gamm", in: "node-popover-title" }]);
+    // A word only in the body: the card is a hit through its body, and the
+    // popover's excerpt shows where.
+    await page.mouse.move(5, 5);
+    await expect(page.getByTestId("node-popover")).toHaveCount(0);
+    await visit(page, "?filter=1&q=project-graph&qBody=true");
+    await card(page, f.c).hover();
+    await expect(page.getByTestId("node-popover-excerpt")).toBeVisible();
+    await expect.poll(() => marks(page, "popover-search")).toEqual([{ text: "project-graph", in: "node-popover-excerpt" }]);
+  });
+
+  test("a dimmed card's hover popover shows no highlight", async ({ page }) => {
+    // "GAMM epic": gamma holds one term, not both, so it is no hit.
+    await visit(page, "?filter=1&q=GAMM%20epic");
+    await expect(dimFlag(page, f.c)).toHaveAttribute("data-dimmed", "true");
+    await card(page, f.c).hover();
+    await expect(page.getByTestId("node-popover")).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await marks(page, "popover-search")).toEqual([]);
+  });
+
+  test("a node focused from a search highlights it in the panel: the body only when bodies were searched", async ({ page }) => {
+    await visit(page, "?filter=1&q=project-graph&qBody=true");
+    await card(page, f.c).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
+    // The search is carried for the panel, not as a filter: nothing dims.
+    await expect(page).toHaveURL(/[?&]hl=project-graph/);
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(card(page, f.c).locator("[data-dimmed]")).toHaveAttribute("data-dimmed", "false");
+    await expect(page.locator('[data-dimmed="true"]')).toHaveCount(0);
+    await expect(page.getByTestId("node-body")).toBeVisible();
+    await expect.poll(() => marks(page, "panel-search")).toEqual([{ text: "project-graph", in: "node-body" }]);
+    // Back returns to the filter.
+    await page.goBack();
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(page).toHaveURL(/[?&]q=project-graph/);
+
+    // The same word with bodies not searched: gamma isn't a hit, so its
+    // panel marks nothing, though its body holds the word.
+    await visit(page, "?filter=1&q=project-graph");
+    await card(page, f.c).click();
+    await expect(page.getByTestId("node-body")).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await marks(page, "panel-search")).toEqual([]);
+  });
+
+  test("a node focused from a search of comments highlights the word in its comment, only when comments were searched; another focus drops it", async ({ page }) => {
+    await visit(page, "?filter=1&q=marmalade&qComments=true");
+    await expect(dimFlag(page, f.c)).toHaveAttribute("data-dimmed", "false");
+    await card(page, f.c).click();
+    await expect(page.getByTestId("node-comments")).toBeVisible();
+    await expect.poll(() => marks(page, "panel-search")).toEqual([{ text: "marmalade", in: "comment-body" }]);
+    // Focusing another node from the panel drops the carried search.
+    await panel(page).getByRole("button").filter({ hasText: "beta" }).first().click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.b.number}(&|$)`));
+    await expect(page).not.toHaveURL(/[?&]hl=/);
+    await expect.poll(() => marks(page, "panel-search")).toEqual([]);
+
+    // Comments not searched: no highlight in them.
+    await visit(page, "?filter=1&q=marmalade");
+    await card(page, f.c).click();
+    await expect(page.getByTestId("node-comments")).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await marks(page, "panel-search")).toEqual([]);
+  });
+
+  test("a term naming the node boxes its reference whole, in the popover and in the panel", async ({ page }) => {
+    await visit(page, `?filter=1&q=%23${f.c.number}`);
+    await card(page, f.c).hover();
+    await expect(page.getByTestId("node-popover")).toBeVisible();
+    await expect.poll(() => marks(page, "popover-search")).toEqual([{ text: f.c.reference, in: "node-popover-reference" }]);
+    await card(page, f.c).click();
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect.poll(() => marks(page, "panel-search")).toEqual([{ text: f.c.reference, in: "node-reference" }]);
+  });
+
+  test("the search is carried by every way of focusing a hit, and only a hit; a view toggle keeps it, clear focus drops it", async ({ page }) => {
+    // The popover's Open.
+    await visit(page, "?filter=1&q=gamm");
+    await card(page, f.c).hover();
+    await page.getByTestId("node-popover-open").click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
+    await expect(page).toHaveURL(/[?&]hl=gamm/);
+    // One focus, one history entry: Back is the filter again.
+    await page.goBack();
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    // The "focus #" box, to a hit and to a node that isn't one.
+    await visit(page, "?filter=1&q=gamm");
+    await page.getByPlaceholder("focus #…").fill(String(f.c.number));
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/[?&]hl=gamm/);
+    await visit(page, "?filter=1&q=gamm");
+    await page.getByPlaceholder("focus #…").fill(String(f.a.number));
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.a.number}(&|$)`));
+    await expect(page).not.toHaveURL(/[?&]hl=/);
+    // A dimmed card, matching the text but not another facet: no carry.
+    await visit(page, "?filter=1&q=gamm&kind=-chore");
+    await expect(dimFlag(page, f.c)).toHaveAttribute("data-dimmed", "true");
+    await card(page, f.c).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
+    await expect(page).not.toHaveURL(/[?&]hl=/);
+    // A view toggle keeps it; clear focus drops it.
+    await visit(page, "?filter=1&q=gamm");
+    await card(page, f.c).click();
+    await expect(page).toHaveURL(/[?&]hl=gamm/);
+    await page.getByLabel("show done").check();
+    await expect(page).toHaveURL(/[?&]closed=true/);
+    await expect(page).toHaveURL(/[?&]hl=gamm/);
+    await panel(page).getByRole("button", { name: /clear focus/ }).click();
+    await expect(page).not.toHaveURL(/[?&](hl|focus)=/);
+  });
 });
 
 // The filter's camera (console#65), in a project of its own: a chain long
@@ -3684,5 +3813,228 @@ test.describe("search highlights on dimmed cards", () => {
     await expect(blocked).toHaveAttribute("data-mode", "off");
     await expect(dimmed(n[2])).toHaveAttribute("data-dimmed", "false");
     await expect.poll(async () => (await paintedIn()).sort()).toEqual([n[0].id, n[1].id, n[2].id].sort());
+  });
+});
+
+// A node focused from a search opens its panel at the first match
+// (console#85), however far down its description or comments put it.
+test.describe("panel opens at the search's first match", () => {
+  let project = "";
+  let n: Filed[] = [];
+  test.beforeAll(async () => {
+    ({ project, n } = await cameraProject("first-match", ["long reader", "quetzal in the title", "neighbor", "zephyr everywhere", "numbat in a link"], [[0, 2], [1, 2], [3, 2], [4, 2]]));
+    // A description long enough to push its match, and the comment after
+    // it, far below the panel's first screen, with plenty after the match
+    // too, so the panel can scroll it right up to the sticky parts (and a
+    // scroll that ignored them would leave it underneath).
+    const filler = (from: number) => Array.from({ length: 40 }, (_, i) => `Filler paragraph ${from + i}, nothing to find here.`);
+    const body = [...filler(1), "Then, the quetzal.", ...filler(41)].join("\n\n");
+    skift(["update", n[0].reference, "--body", body, "-p", project]);
+    skift(["comment", n[0].reference, "A zephyr went by, for project-graph.spec.ts", "-p", project]);
+    // A title hit that holds the word in its body and a comment too.
+    skift(["update", n[3].reference, "--body", "The zephyr in the body.", "-p", project]);
+    skift(["comment", n[3].reference, "The zephyr in a comment.", "-p", project]);
+    // A word only in a link's address: a hit by the source, nothing drawn.
+    skift(["update", n[4].reference, "--title", "a node with a link", "--body", "See [the docs](https://example.com/numbat).", "-p", project]);
+  });
+
+  const scrollTop = (page: Page) => panel(page).evaluate((el) => el.scrollTop);
+  // Whether the first panel highlight is on view: inside the panel, and the
+  // topmost thing at its middle (not under the sticky header or a heading).
+  const firstMarkOnView = (page: Page) =>
+    page.evaluate(() => {
+      const r = [...(CSS.highlights.get("panel-search") ?? [])][0] as Range | undefined;
+      if (!r) return "no highlight";
+      const box = r.getBoundingClientRect();
+      const p = document.querySelector("[data-graph-panel]")!.getBoundingClientRect();
+      if (box.height === 0 || box.top < p.top || box.bottom > p.bottom) return "outside the panel";
+      const hit = document.elementFromPoint(box.left + 1, box.top + box.height / 2);
+      return hit && r.startContainer.parentElement?.contains(hit) ? "on view" : `covered by ${hit?.closest("[data-testid]")?.getAttribute("data-testid")}`;
+    });
+  const focusFrom = async (page: Page, query: string, target: Filed) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&${query}`);
+    await card(page, target).click();
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+  };
+
+  test("a match deep in the description: the panel opens scrolled to it, just under the sticky parts, again on Back and Forward or a second click", async ({ page }) => {
+    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    const first = await scrollTop(page);
+    expect(first).toBeGreaterThan(300);
+    // The node's details are cached now, so these scroll on the panel's
+    // first render: the same place, not under the header.
+    await page.goBack();
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    expect(Math.abs((await scrollTop(page)) - first)).toBeLessThan(2);
+    await page.goBack();
+    await card(page, n[0]).click();
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    expect(Math.abs((await scrollTop(page)) - first)).toBeLessThan(2);
+  });
+
+  test("a match in a comment below a long description: the panel opens scrolled to the comment", async ({ page }) => {
+    await focusFrom(page, "q=zephyr&qComments=true", n[0]);
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    expect(await scrollTop(page)).toBeGreaterThan(300);
+  });
+
+  test("a match in a folded section unfolds that section only, and the panel opens at it", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    await page.evaluate(() => localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["description", "waits-on"])));
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=quetzal&qBody=true`);
+    // Watch whether the description's body is ever folded on the way: it
+    // should show unfolded from its first render, never hidden and then
+    // revealed (Chrome painted such a body out of step mid-scroll).
+    await page.evaluate(() => {
+      const w = window as unknown as { __folded: boolean };
+      w.__folded = false;
+      new MutationObserver(() => {
+        if (document.getElementById("panel-section-description")?.hasAttribute("hidden")) w.__folded = true;
+      }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+    });
+    await card(page, n[0]).click();
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    const toggle = (id: string) => page.locator(`[data-section="${id}"]`).getByTestId("section-toggle");
+    await expect(toggle("description")).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    expect(await page.evaluate(() => (window as unknown as { __folded: boolean }).__folded), "the description was never folded").toBe(false);
+    // The other fold stays put.
+    await expect(toggle("waits-on")).toHaveAttribute("aria-expanded", "false");
+  });
+
+
+  // Each mark in the panel, by what it sits in.
+  const panelMarks = (page: Page) =>
+    page.evaluate(() =>
+      [...(CSS.highlights.get("panel-search") ?? [])].map((r) => (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid")),
+    );
+
+  test("a title hit marks its description and comments only when they were searched, and never a comment's author or marks", async ({ page }) => {
+    await focusFrom(page, "q=zephyr", n[3]);
+    await expect.poll(() => panelMarks(page)).toEqual(["node-title"]);
+    await focusFrom(page, "q=zephyr&qBody=true", n[3]);
+    await expect.poll(() => panelMarks(page)).toEqual(["node-title", "node-body"]);
+    await focusFrom(page, "q=zephyr&qComments=true", n[3]);
+    await expect.poll(() => panelMarks(page)).toEqual(["node-title", "comment-body"]);
+    // A comment's author isn't its text. Put the author's id, as the panel
+    // shows it (its last six characters), in the title, so the node is a
+    // hit on it: the title is marked, the comment's author label is not.
+    const author = (await panel(page).getByTestId("node-comments").locator(".mono").first().textContent())!.replace("…", "");
+    skift(["update", n[3].reference, "--title", `zephyr ${author}`, "-p", project]);
+    await focusFrom(page, `q=${author}&qComments=true`, n[3]);
+    await expect.poll(() => panelMarks(page)).toEqual(["node-title"]);
+  });
+
+  test("the unfold is kept when the match is drawn in it; with nothing drawn, the fold returns and the preference is untouched", async ({ page }) => {
+    const pref = () => page.evaluate(() => JSON.parse(localStorage.getItem("steading.graph.collapsedSections") ?? "[]") as string[]);
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    await page.evaluate(() => localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["description"])));
+    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    expect(await pref()).toEqual([]);
+    // A word only in a link's address.
+    await page.evaluate(() => localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["description"])));
+    await focusFrom(page, "q=numbat&qBody=true", n[4]);
+    const toggle = page.locator('[data-section="description"]').getByTestId("section-toggle");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(await pref()).toEqual(["description"]);
+    expect(await panelMarks(page)).toEqual([]);
+  });
+
+  test("Back to a node focused from a search, after folding its section on another node, opens it unfolded again", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    await page.evaluate(() => localStorage.removeItem("steading.graph.collapsedSections"));
+    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    // To the neighbor through the panel, and fold its description there.
+    await panel(page).getByRole("button").filter({ hasText: "neighbor" }).first().click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${n[2].number}(&|$)`));
+    const toggle = page.locator('[data-section="description"]').getByTestId("section-toggle");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    // Drawn folded and then unfolded, the section would need the fallback,
+    // a beforematch fired at it: watched for at the document.
+    await page.evaluate(() => {
+      const w = window as unknown as { __unfolded: number };
+      w.__unfolded = 0;
+      document.addEventListener("beforematch", () => w.__unfolded++, true);
+    });
+    await page.goBack();
+    await expect(page.getByTestId("node-title")).toHaveText("long reader");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    expect(await page.evaluate(() => (window as unknown as { __unfolded: number }).__unfolded), "unfolded after being drawn folded").toBe(0);
+  });
+
+  test("a refresh keeps the reader's place, a failed one too: the panel doesn't go back to the match", async ({ page }) => {
+    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    await panel(page).evaluate((el) => (el.scrollTop = 0));
+    // The node's details fail to read, then come back.
+    await page.route("**/skift.v1.GraphService/GetNode", (route) => route.abort());
+    await expect.poll(async () => { await refetch(page); return page.getByTestId("node-detail").getAttribute("data-loaded"); }, { timeout: 30000 }).toBe("false");
+    await page.unroute("**/skift.v1.GraphService/GetNode");
+    await refetch(page);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true", { timeout: 30000 });
+    await page.waitForTimeout(500);
+    expect(await scrollTop(page)).toBe(0);
+  });
+  test("details that fail to load: the section opened for the match folds back to the reader's fold, and folds when they ask", async ({ page }) => {
+    const toggle = page.locator('[data-section="description"]').getByTestId("section-toggle");
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    // The node's own read in full fails; the graph's reads (refs) go through.
+    const isFull = (body: Buffer | null) => !!body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL;
+    await page.route("**/skift.v1.GraphService/GetNode", (route) => (isFull(route.request().postDataBuffer()) ? route.abort() : route.continue()));
+    // Folded before: with nothing to open at, the fold returns.
+    await page.evaluate(() => localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["description"])));
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=quetzal&qBody=true`);
+    await card(page, n[0]).click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false", { timeout: 30000 });
+    // Not folded before, and the read neither arrives nor fails (held):
+    // open, and the reader can fold it, though nothing settled the opening.
+    await page.unroute("**/skift.v1.GraphService/GetNode");
+    await page.route("**/skift.v1.GraphService/GetNode", (route) => (isFull(route.request().postDataBuffer()) ? new Promise<void>(() => {}) : route.continue()));
+    await page.evaluate(() => localStorage.removeItem("steading.graph.collapsedSections"));
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=quetzal&qBody=true`);
+    await card(page, n[0]).click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(await page.evaluate(() => localStorage.getItem("steading.graph.collapsedSections"))).toBe(JSON.stringify(["description"]));
+  });
+
+  test("returning to an earlier search's address opens at its match again, and the reader can fold it", async ({ page }) => {
+    const toggle = page.locator('[data-section="description"]').getByTestId("section-toggle");
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    await page.evaluate(() => localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["description"])));
+    // Two carried-search addresses next to each other in history (a pasted
+    // link), the second not a hit.
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=quetzal&hlBody=true`);
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    await page.evaluate((url) => {
+      history.pushState(history.state, "", url);
+      dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+    }, `/projects/${project}?focus=${n[2].number}&hl=quetzal&hlBody=true`);
+    await expect(page.getByTestId("node-title")).toHaveText("neighbor");
+    await page.goBack();
+    await expect(page.getByTestId("node-title")).toHaveText("long reader");
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("a match in the title: the panel doesn't scroll; and a focus that wasn't from a search opens at the top", async ({ page }) => {
+    await focusFrom(page, "q=quetzal", n[1]);
+    await expect.poll(() => page.evaluate(() => (CSS.highlights.get("panel-search")?.size ?? 0) > 0)).toBe(true);
+    expect(await scrollTop(page)).toBe(0);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.waitForTimeout(300);
+    expect(await scrollTop(page)).toBe(0);
   });
 });
