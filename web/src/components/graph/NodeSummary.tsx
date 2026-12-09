@@ -5,12 +5,33 @@ import { Markdown } from "@/components/ui/Markdown";
 import { cn } from "@/components/ui/cn";
 import { AssigneeIcon, KindIcon, NodeTags } from "./attributes";
 import { StateIcon, stateStyle } from "./state";
+import { namesNode, searchTerms } from "@/domain/search";
+import { POPOVER_HIGHLIGHT, useMarkedText } from "./highlight";
+
+// The search to highlight in a popover (console#85): set only for a node the
+// filter counts a hit (highlightsNode), with the body toggle, since the
+// excerpt is the body.
+export interface PopoverSearch {
+  query: string;
+  body: boolean;
+}
 
 // What a card's hover popover shows: enough to recognize the node without
 // leaving the canvas, and "Open" to focus it, which puts the rest in the
 // side panel. Everything here is already in the graph's own read of the
 // node, so hovering fetches nothing.
-export function NodeSummary({ node, state, onOpen }: { node: Node; state: NodeState; onOpen: () => void }) {
+export function NodeSummary({ node, state, onOpen, search }: { node: Node; state: NodeState; onOpen: () => void; search?: PopoverSearch }) {
+  // The search's terms in the title, and in the excerpt when bodies are
+  // searched; the reference whole when a term names the node.
+  const root = useRef<HTMLDivElement>(null);
+  const named = !!search && searchTerms(search.query).some((t) => namesNode(node, t));
+  useMarkedText(
+    root,
+    POPOVER_HIGHLIGHT,
+    search?.query,
+    search?.body ? '[data-testid="node-popover-title"], [data-testid="node-popover-excerpt"]' : '[data-testid="node-popover-title"]',
+    named ? '[data-testid="node-popover-reference"]' : undefined,
+  );
   // Whether the body overflows the excerpt's height, measured from the
   // rendered Markdown, since lists and code blocks make the length of the
   // text a poor guide to its height.
@@ -22,15 +43,17 @@ export function NodeSummary({ node, state, onOpen }: { node: Node; state: NodeSt
   }, [node.body]);
 
   return (
-    <div data-testid="node-popover" className="flex flex-col gap-2">
+    <div ref={root} data-testid="node-popover" className="flex flex-col gap-2">
       <div className="flex items-center gap-1.5">
         <StateIcon state={state} />
-        <span className="mono text-accent">{node.reference}</span>
+        <span data-testid="node-popover-reference" className="mono text-accent">{node.reference}</span>
         <span className={cn("mono", stateStyle[state].label)}>{state}</span>
         <KindIcon node={node} />
         <AssigneeIcon node={node} />
       </div>
-      <div className="text-sm font-semibold leading-snug text-text">{node.title}</div>
+      <div data-testid="node-popover-title" className="text-sm font-semibold leading-snug text-text">
+        {node.title}
+      </div>
       <NodeTags node={node} />
       {node.body && (
         <div>
@@ -52,7 +75,14 @@ export function NodeSummary({ node, state, onOpen }: { node: Node; state: NodeSt
         <button
           type="button"
           data-testid="node-popover-open"
-          onClick={onOpen}
+          // The popover renders in a portal, but React still passes its
+          // clicks up to the card it belongs to, whose own click focuses the
+          // node: stopped here, Open focuses once (one history entry, and the
+          // search it carries isn't dropped by a second focus).
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpen();
+          }}
           className="rounded-md border border-border px-2.5 py-1 text-xs text-text hover:border-accent hover:text-accent"
         >
           Open

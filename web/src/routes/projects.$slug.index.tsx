@@ -44,6 +44,8 @@ import { FilterResults } from "@/components/graph/FilterResults";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { useNodeDetail, useProjectComments, useProjectGraph } from "@/services/skift/graph";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
+import { PANEL_HIGHLIGHT, firstMatch, useMarkedText } from "@/components/graph/highlight";
+import { namesNode, searchTerms, textMatches } from "@/domain/search";
 import { StateIcon, stateStyle } from "@/components/graph/state";
 import { cn } from "@/components/ui/cn";
 import { headLayout, type HeadLayout } from "@/components/ui/stickyHead";
@@ -73,6 +75,14 @@ interface Search extends FilterSearch {
   isolated?: true;
   // Draw nodes loose instead of inside the epics they belong to.
   flat?: true;
+  // The search a node was focused from (console#85): filter mode's text and
+  // its toggles, carried over when a click focuses a node, for the side
+  // panel to highlight. Not a filter: it dims nothing and draws nothing.
+  // Any other focus change, and filter mode, drop it; Back returns to the
+  // filter itself.
+  hl?: string;
+  hlBody?: true;
+  hlComments?: true;
 }
 
 const flag = (v: unknown): true | undefined => (v === true || v === "1" || v === 1 ? true : undefined);
@@ -88,6 +98,10 @@ export const Route = createFileRoute("/projects/$slug/")({
     isolated: flag(s.isolated),
     flat: flag(s.flat),
     filter: flag(s.filter),
+    // Parsed as q is: a numeric or boolean-looking search arrives typed.
+    hl: ["string", "number", "boolean"].includes(typeof s.hl) && String(s.hl).trim() !== "" ? String(s.hl) : undefined,
+    hlBody: flag(s.hlBody),
+    hlComments: flag(s.hlComments),
     ...parseFilterSearch(s),
   }),
   component: ProjectPage,
@@ -95,13 +109,21 @@ export const Route = createFileRoute("/projects/$slug/")({
 
 const hops = (d: Depth | undefined) => (d === "all" ? Infinity : (d ?? 2));
 
-// The search without filter mode or any filter param.
+// The search without filter mode, any filter param, or a carried search.
 function withoutFilter(s: Search): Search {
   const out = { ...s };
   delete out.filter;
   for (const k of filterParams) delete out[k];
+  delete out.hl;
+  delete out.hlBody;
+  delete out.hlComments;
   return out;
 }
+
+// The filter's text, carried into a focus for the side panel to highlight
+// (console#85); nothing when there is none.
+const carriedSearch = (s: Search): Pick<Search, "hl" | "hlBody" | "hlComments"> =>
+  (s.q ?? "").trim() !== "" ? { hl: s.q, hlBody: s.qBody, hlComments: s.qComments } : {};
 
 // The last filter used in each project, for this page load only: closing
 // filter mode takes the filter out of the address, and reopening brings it
@@ -278,7 +300,20 @@ function ProjectPage() {
   // Focusing a node leaves filter mode, as closing it does: the filter
   // searches the whole project, and a focus narrows it to one node's
   // neighborhood. Each is a history entry, so Back returns to the filter.
-  const focusNumber = (n: number | undefined) => void flushText().then(() => navigate({ search: (s) => ({ ...withoutFilter(s), focus: n }) }));
+  // A focus made while the filter searches text carries that text along for
+  // the panel to highlight; any other focus drops it.
+  // Only from a hit of the whole filter, as it stands when the focus is made
+  // (pending text written first): a highlight marks a hit (console#84).
+  const focusNumber = (n: number | undefined) =>
+    void flushText().then(() =>
+      navigate({
+        search: (s) => {
+          const target = n ? byNumber.get(n) : undefined;
+          const hit = !!graph && !!target && matches(target, filterFromSearch(s), { graph, comments });
+          return { ...withoutFilter(s), focus: n, ...(hit ? carriedSearch(s) : {}) };
+        },
+      }),
+    );
   const focusOn = (id: string | undefined) => {
     const n = id ? graph?.nodes.get(id) : undefined;
     focusNumber(n ? Number(n.number) : undefined);
@@ -455,6 +490,7 @@ function ProjectPage() {
               fitHits={fitHits}
               onHitsFitted={onHitsFitted}
               highlight={search.q}
+              highlightBody={!!search.qBody}
               locate={located}
               onOrder={setOrder}
               preview={open ? previewed : undefined}
@@ -500,7 +536,13 @@ function ProjectPage() {
                 )}
               </>
             ) : focusNode ? (
-              <FocusPanel graph={graph} node={focusNode} chain={chain} onFocus={focusOn} />
+              <FocusPanel
+                graph={graph}
+                node={focusNode}
+                chain={chain}
+                onFocus={focusOn}
+                search={search.hl ? { query: search.hl, body: !!search.hlBody, comments: !!search.hlComments } : undefined}
+              />
             ) : (
               <SummaryPanel graph={graph} shown={ids.size} onFocus={focusOn} />
             )}
@@ -623,8 +665,32 @@ function useStickyHead() {
 // (styles.css, .panel-section-body), not under them. The heading folds the
 // section away (console#52): collapsed, its hint and body hide, and a count
 // still says what is inside.
-function Section({ id, title, count, hint, children }: { id: string; title: string; count?: number; hint?: string; children: ReactNode }) {
-  const [collapsed, toggle] = useCollapsed(id);
+// `open`: shown unfolded whatever the reader's fold, while the focused
+// node's panel is opening at a search match in it (console#85). Unfolded
+// before it is ever drawn folded: unfolding a body Chrome had hidden
+// (hidden="until-found") left it painting out of step with the sticky header
+// mid-scroll. The panel then keeps the unfold, or lets the fold return.
+// While it is open so, a toggle by the reader folds it (whatever their
+// stored fold) and ends the opening (`onSettle`): theirs is the last word.
+function Section({
+  id,
+  title,
+  count,
+  hint,
+  open,
+  onSettle,
+  children,
+}: {
+  id: string;
+  title: string;
+  count?: number;
+  hint?: string;
+  open?: boolean;
+  onSettle?: () => void;
+  children: ReactNode;
+}) {
+  const [folded, toggle] = useCollapsed(id);
+  const collapsed = folded && !open;
   const body = `panel-section-${id}`;
   const section = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -674,7 +740,9 @@ function Section({ id, title, count, hint, children }: { id: string; title: stri
             collapsed={collapsed}
             onToggle={() => {
               toggled.current = true;
-              toggle();
+              if (!open) return toggle();
+              if (!folded) toggle();
+              onSettle?.();
             }}
             controls={body}
             className="px-0.5"
@@ -748,7 +816,27 @@ function useNodeHead(nodeId: string) {
   return { name, rest, style, ...layout };
 }
 
-function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node: Node; chain: string[]; onFocus: (id: string | undefined) => void }) {
+// The search a focused node was reached from, for its panel to highlight
+// (console#85): the text and the toggles it searched with.
+interface PanelSearch {
+  query: string;
+  body: boolean;
+  comments: boolean;
+}
+
+function FocusPanel({
+  graph,
+  node,
+  chain,
+  onFocus,
+  search,
+}: {
+  graph: ProjectGraph;
+  node: Node;
+  chain: string[];
+  onFocus: (id: string | undefined) => void;
+  search?: PanelSearch;
+}) {
   const state = nodeState(node);
   const parent = node.parentId ? graph.nodes.get(node.parentId) : undefined;
   const waitsOn = openBlockers(graph, node.id);
@@ -766,8 +854,110 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
   const comments = detail.data?.comments ?? [];
   const head = useNodeHead(node.id);
   const { tall, compact } = head;
+  // Highlights only a hit, as everywhere (highlightsNode): the search is
+  // carried in only from a hit of the whole filter (focusNumber), and here
+  // is all the filter there is, so a hit is a node it still matches,
+  // searching its body and comments as the toggles said. The title, the
+  // description and the comments' bodies (not their authors or marks) are
+  // marked per the same toggles; the reference whole when a term names the
+  // node. One match serves the highlight and the opening below.
+  const panel = useRef<HTMLDivElement>(null);
+  const match = useMemo(
+    () => (search ? textMatches(full, search.query, { body: search.body, comments: search.comments ? comments : undefined }) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [full, comments, search?.query, search?.body, search?.comments],
+  );
+  const marked = match?.hit ? search : undefined;
+  const markedIn = ['[data-testid="node-title"]', marked?.body && '[data-testid="node-body"]', marked?.comments && '[data-testid="comment-body"]']
+    .filter(Boolean)
+    .join(", ");
+  useMarkedText(
+    panel,
+    PANEL_HIGHLIGHT,
+    marked?.query,
+    markedIn,
+    marked && searchTerms(marked.query).some((t) => namesNode(node, t)) ? '[data-testid="node-reference"]' : undefined,
+  );
+  // And the panel opens at the first match, once per focus from a search,
+  // once the node's description and comments have arrived: a match only in a
+  // long description or a late comment is in view without scrolling for it.
+  // One in the title is in view already. It lands just under the sticky
+  // header and the section's heading, measured as they are drawn (not their
+  // CSS offsets, console#51: a node whose details are cached, Back then
+  // Forward, scrolls on its first render, before those are set), so a
+  // resized panel is fine. Refreshes leave the reader's place alone, failed
+  // ones included: only another node or another search opens it again.
+  const visit = search ? `${node.id}|${search.query}|${search.body}|${search.comments}` : "";
+  // The section the source says holds the first match outside the title
+  // shows unfolded from its first render (Section's open). Once drawn, the
+  // match is looked for in the rendered text, which is what is marked: if
+  // the section holds it, the unfold is kept as the reader's own (not on a
+  // phone, where the panel isn't shown); if not (a word only in a link's
+  // address, say), the reader's fold returns and nothing is kept.
+  const [first] = match?.fields ?? [];
+  const revealIn = first?.field === "body" ? "description" : first?.field === "comment" ? "comments" : undefined;
+  const [descriptionFolded, toggleDescription] = useCollapsed("description");
+  const [commentsFolded, toggleComments] = useCollapsed("comments");
+  const [settled, setSettled] = useState<string | undefined>();
+  const [seenVisit, setSeenVisit] = useState(visit);
+  if (seenVisit !== visit) {
+    setSeenVisit(visit);
+    setSettled(undefined);
+  }
+  const opening = revealIn && settled !== visit ? revealIn : undefined;
+  const loaded = detail.data !== undefined;
+  const scrolledFor = useRef("");
+  const scrollKey = marked && loaded ? visit : "";
+  // Another node, or another search, opens at its match again, a return to
+  // an earlier one included. Before the scroll below, so a visit that
+  // changes and can scroll in the same render does.
+  useEffect(() => {
+    scrolledFor.current = "";
+  }, [visit]);
+  useEffect(() => {
+    if (!scrollKey || scrolledFor.current === scrollKey) return;
+    const root = panel.current;
+    const scroller = root?.closest<HTMLElement>("[data-graph-panel]");
+    if (!root || !scroller || !marked) return;
+    scrolledFor.current = scrollKey;
+    const hit = firstMatch(root, markedIn, marked.query);
+    const at = hit?.startContainer.parentElement;
+    // Keep the unfold the opening made, if the match is in that section.
+    if (opening) {
+      const holds = !!at?.closest(`#panel-section-${opening}`);
+      const shown = scroller.offsetParent !== null;
+      if (holds && shown) {
+        if (opening === "description" && descriptionFolded) toggleDescription();
+        if (opening === "comments" && commentsFolded) toggleComments();
+      }
+      setSettled(visit);
+    }
+    if (!hit || !at || at.closest('[data-testid="node-detail"]')) return;
+    const go = () => {
+      let margin = 0;
+      for (const el of root.querySelectorAll<HTMLElement>('[data-testid="node-detail"], [data-testid="node-detail-more"]'))
+        if (getComputedStyle(el).position === "sticky") margin += el.getBoundingClientRect().height;
+      margin += at.closest("section")?.querySelector("header")?.getBoundingClientRect().height ?? 0;
+      scroller.scrollTop += hit.getBoundingClientRect().top - scroller.getBoundingClientRect().top - margin - 8;
+    };
+    // A match in a section folded after all (not the one the source
+    // pointed to) unfolds as the browser's find-in-page does.
+    const folded = at.closest<HTMLElement>("[hidden]");
+    if (!folded) return go();
+    folded.dispatchEvent(new Event("beforematch"));
+    let frames = 0;
+    const wait = () => (!folded.hasAttribute("hidden") || ++frames > 10 ? go() : requestAnimationFrame(wait));
+    requestAnimationFrame(wait);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollKey]);
+  // Details arrived and the node is no hit after all (a stale or hand-made
+  // link), or they failed to arrive at all: nothing to open at, so the
+  // reader's fold returns.
+  useEffect(() => {
+    if (opening && ((loaded && !marked) || (!loaded && detail.isError))) setSettled(visit);
+  }, [loaded, marked, opening, visit, detail.isError]);
   return (
-    <div style={head.style}>
+    <div ref={panel} style={head.style}>
       {/* The node's name: always stuck at the top. */}
       <div
         ref={head.name}
@@ -780,7 +970,7 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
         data-compact={compact}
       >
         <div className="flex items-center gap-2 text-xs">
-          <span className="mono text-accent">{node.reference}</span>
+          <span data-testid="node-reference" className="mono text-accent">{node.reference}</span>
           <StateIcon state={state} />
           <span className={cn("mono", stateStyle[state].label)}>{state}</span>
           <KindIcon node={full} />
@@ -828,7 +1018,7 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
         )}
       </div>
       {full.body && (
-        <Section id="description" title="Description">
+        <Section id="description" title="Description" open={opening === "description"} onSettle={() => setSettled(visit)}>
           <div data-testid="node-body" className="px-1.5 text-xs leading-relaxed text-text">
             <Markdown text={full.body} />
           </div>
@@ -861,7 +1051,7 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
         </Section>
       )}
       {comments.length > 0 && (
-        <Section id="comments" title="Comments" count={comments.length}>
+        <Section id="comments" title="Comments" count={comments.length} open={opening === "comments"} onSettle={() => setSettled(visit)}>
           <ol data-testid="node-comments" className="flex flex-col gap-2 px-1.5">
             {comments.map((c) => (
               <li key={c.id} className={cn("rounded-md border border-border px-2.5 py-1.5", c.resolvedAt && "opacity-70")}>
@@ -870,7 +1060,7 @@ function FocusPanel({ graph, node, chain, onFocus }: { graph: ProjectGraph; node
                   {c.revisions.length > 1 && <span>edited</span>}
                   {c.resolvedAt && <span className="ml-auto text-state-done">resolved</span>}
                 </div>
-                <div className="mt-0.5 text-xs leading-relaxed text-text">
+                <div data-testid="comment-body" className="mt-0.5 text-xs leading-relaxed text-text">
                   <Markdown text={c.body} />
                 </div>
               </li>

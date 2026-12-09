@@ -147,7 +147,9 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
    or epic title, boxed in yellow like a browser's find-in-page. Painted with
    the CSS Custom Highlight API (components/graph/highlight.ts), so the
    titles' markup and truncation are untouched. */
-::highlight(graph-search) {
+::highlight(graph-search),
+::highlight(popover-search),
+::highlight(panel-search) {
   background-color: #fde047;
   color: #0a0a0b;
 }
