@@ -1,17 +1,19 @@
-# Steading
+# console
 
-The console for the software factory: one web application that shows every service in the factory in one place and lets the operator act on what it shows.
+The monolithic web UI of [Steading](https://stead.ing/)'s suite: one web application that shows every service in the factory in one place and lets the operator act on what it shows. [The web UI](https://github.com/steading-ai/wiki/blob/main/pages/web-ui.md) on Steading's wiki says what it is for and where it is going.
 
 > [!NOTE]
-> Working title. The name lives in two constants and a module path, and changes when a better one turns up.
+> The binary and its Go module are named `steading`, as is the name the UI shows by default, and Steading is the name of the whole suite. The web UI needs a rebrand that keeps its most successful parts.
 
-[Skift](https://github.com/steading-ai/skift) holds the plan and [mill](https://github.com/steading-ai/mill) does the work. Between them they record every fact worth knowing about a run, and every one of those facts reaches a person through a terminal, one command at a time. Steading reads both services directly, stores nothing of its own, and renders their facts as the loop they describe: the node, the plan, the commit, the verdict, the revise, the check, the merge, and what each cost.
+[skift](https://github.com/steading-ai/skift) holds the plan and [mill](https://github.com/steading-ai/mill) does the work. Between them they record every fact worth knowing about a run, and every one of those facts reaches a person through a terminal, one command at a time. The console reads both services directly, stores nothing of its own, and renders their facts as the loop they describe: the node, the plan, the commit, the verdict, the revise, the check, the merge, and what each cost.
 
 Design first, code second. Read [docs/vision.md](docs/vision.md), then [docs/core-principles.md](docs/core-principles.md), [docs/domain-model.md](docs/domain-model.md), and [docs/architecture.md](docs/architecture.md). Decisions are in [docs/adrs/](docs/adrs/); milestones in [docs/roadmap.md](docs/roadmap.md).
 
 ## Status
 
-`cmd/steading` builds and serves the bundle, in local mode over a reverse proxy to mill's and skift's unix sockets and in tailnet mode as a tsnet node; see [docs/adrs/002-one-artifact-two-deployments.md](docs/adrs/002-one-artifact-two-deployments.md). The console itself — what it shows and lets an operator do — is still being built out node by node, decomposed across this project and the two services it reads.
+The console is dormant: it is built, and nobody is working on it. It didn't reach the full vision in [docs/vision.md](docs/vision.md), and whether to archive it is undecided. The wiki's [web UI status](https://github.com/steading-ai/wiki/blob/main/pages/web-ui.md#status) says where it stands.
+
+`cmd/steading` builds and serves the bundle, in local mode over a reverse proxy to mill's and skift's unix sockets and in tailnet mode as a tsnet node; see [docs/adrs/002-one-artifact-two-deployments.md](docs/adrs/002-one-artifact-two-deployments.md).
 
 ## The paper test
 
@@ -108,3 +110,11 @@ resolves mill's head with `git ls-remote` and skift's with `go get`. `make
 check` runs `gen-protos` and fails if the result doesn't match the committed
 `web/src/gen`, so a bump that regenerated locally but was never committed
 fails the build.
+
+## Contributing
+
+[Contributing](https://github.com/steading-ai/wiki/blob/main/pages/contributing.md) on Steading's wiki says where to talk, how to find work, and how to send it; [governance](https://github.com/steading-ai/wiki/blob/main/pages/governance.md) says how changes merge.
+
+## License
+
+The console is released under the [ISC license](LICENSE.md).
