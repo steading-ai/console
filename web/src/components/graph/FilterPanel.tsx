@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { X } from "lucide-react";
-import { nodeState, nodeStates, type ProjectGraph } from "@/domain/graph";
+import { nodeState, nodeStates, type NodeState, type ProjectGraph } from "@/domain/graph";
 import {
   cycleValue,
   kindOf,
@@ -12,7 +12,8 @@ import {
   type GraphFilter,
   type LabelsMode,
 } from "@/domain/filter";
-import { shortPrincipal } from "./attributes";
+import { kindGlyph, shortPrincipal } from "./attributes";
+import { stateStyle } from "./state";
 import { CollapseToggle, useCollapsed } from "./collapse";
 import { cn } from "@/components/ui/cn";
 
@@ -101,10 +102,33 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
     () => new Map([...graph.children.keys()].flatMap((id) => (graph.nodes.has(id) ? [[Number(graph.nodes.get(id)!.number), graph.nodes.get(id)!]] : []))),
     [graph],
   );
-  const facets: { key: "labels" | "kind" | "state" | "priority" | "epic" | "assignee"; title: string; options: Option<string | number>[] }[] = [
+  const facets: {
+    key: "labels" | "kind" | "state" | "priority" | "epic" | "assignee";
+    title: string;
+    options: Option<string | number>[];
+    // Shown in place of the value's name, which becomes the chip's tooltip
+    // (console#87): kinds and states have icons the canvas already uses.
+    icon?: (value: string | number) => ReactNode;
+  }[] = [
     { key: "labels", title: "Labels", options: options(nodes.flatMap((n) => n.labels), filter.labels, String, byText) },
-    { key: "kind", title: "Kind", options: options(nodes.map(kindOf), filter.kind, String, byText) },
-    { key: "state", title: "State", options: options(nodes.map(nodeState), filter.state, String, inOrder(nodeStates)) },
+    {
+      key: "kind",
+      title: "Kind",
+      options: options(nodes.map(kindOf), filter.kind, String, byText),
+      icon: (k) => {
+        const Icon = kindGlyph(String(k));
+        return <Icon aria-hidden strokeWidth={2.5} className="size-3.5 text-muted" />;
+      },
+    },
+    {
+      key: "state",
+      title: "State",
+      options: options(nodes.map(nodeState), filter.state, String, inOrder(nodeStates)),
+      icon: (s) => {
+        const { icon: Icon, label } = stateStyle[s as NodeState];
+        return <Icon aria-hidden data-state={s} strokeWidth={2.5} className={cn("size-3.5", label)} />;
+      },
+    },
     { key: "priority", title: "Priority", options: options(nodes.map(priorityOf), filter.priority, (p) => p.toUpperCase(), inOrder(priorityNames)) },
     {
       key: "epic",
@@ -153,7 +177,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
       <div id="panel-section-filter" hidden={collapsed} className="flex flex-col gap-3 px-4 pt-2 pb-3">
         <TextBox filter={filter} input={textRef} pending={pendingText} cancel={cancelText} onEdit={onEdit} />
         {facets.map(
-          ({ key, title, options: opts }) =>
+          ({ key, title, options: opts, icon }) =>
             opts.length > 0 && (
               <Group key={key} title={title} extra={key === "labels" && <LabelsModePicker value={filter.labels.mode} onChange={(m) => onEdit((f) => (f.labels.mode = m))} />}>
                 {opts.map((o) => (
@@ -162,6 +186,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
                     testId={`filter-${key}-${o.value}`}
                     mode={modeOf(filter[key] as Facet<string | number>, o.value)}
                     label={o.label}
+                    icon={icon?.(o.value)}
                     count={o.count}
                     onClick={() => onEdit((f) => cycleValue(f[key] as Facet<string | number>, o.value))}
                   />
@@ -292,13 +317,29 @@ const modeHint = { off: "click to include", include: "included: click to exclude
 
 const modeName = { off: "not filtered", include: "included", exclude: "excluded" };
 
-function Chip({ testId, mode, label, count, onClick }: { testId: string; mode: "include" | "exclude" | "off"; label: string; count: number; onClick: () => void }) {
+// A value's chip: its name, or with an icon the icon alone, the name then in
+// the tooltip (console#87). The accessible name always spells it out.
+function Chip({
+  testId,
+  mode,
+  label,
+  icon,
+  count,
+  onClick,
+}: {
+  testId: string;
+  mode: "include" | "exclude" | "off";
+  label: string;
+  icon?: ReactNode;
+  count: number;
+  onClick: () => void;
+}) {
   return (
     <button
       data-testid={testId}
       data-mode={mode}
       onClick={onClick}
-      title={modeHint[mode]}
+      title={icon ? `${label} (${modeHint[mode]})` : modeHint[mode]}
       aria-label={`${label}, ${count} node${count === 1 ? "" : "s"}, ${modeName[mode]}`}
       aria-pressed={mode === "include" ? true : mode === "exclude" ? "mixed" : false}
       className={cn(
@@ -309,7 +350,13 @@ function Chip({ testId, mode, label, count, onClick }: { testId: string; mode: "
       )}
     >
       {mode === "exclude" && <span aria-hidden>−</span>}
-      <span className={cn("truncate", mode === "exclude" && "line-through")}>{label}</span>
+      {icon ? (
+        // An excluded icon can't be struck through, so it fades as well as
+        // carrying the chip's minus and its red.
+        <span className={cn("flex", mode === "exclude" && "opacity-50")}>{icon}</span>
+      ) : (
+        <span className={cn("truncate", mode === "exclude" && "line-through")}>{label}</span>
+      )}
       <span className="mono text-faint">{count}</span>
     </button>
   );

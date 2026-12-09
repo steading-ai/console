@@ -264,6 +264,8 @@ export type KindClass = "task" | "bug" | "spike" | "chore" | "other";
 const kindClasses: readonly string[] = ["task", "bug", "spike", "chore"];
 
 export function kindClass(n: Node): KindClass {
-  const k = kindOf(n);
-  return kindClasses.includes(k) ? (k as KindClass) : "other";
+  return kindClassOf(kindOf(n));
 }
+
+// The same, for a kind by name (the filter's Kind chips have no node).
+export const kindClassOf = (kind: string): KindClass => (kindClasses.includes(kind) ? (kind as KindClass) : "other");

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Bot, Bug, FlaskConical, ListTodo, Shapes, UserRound, Wrench, type LucideIcon } from "lucide-react";
 import { Priority, type Node } from "@/gen/skift/v1/skift_pb";
-import { assigneeKindOf, kindClass, kindOf, type KindClass } from "@/domain/graph";
+import { assigneeKindOf, kindClass, kindClassOf, kindOf, type KindClass } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
 
 // Small pieces for showing a skift node's attributes, shared by the graph's
@@ -78,6 +78,10 @@ const kindIcon: Record<KindClass, LucideIcon> = {
   chore: Wrench,
   other: Shapes,
 };
+
+// A kind's glyph by name, for the filter's Kind chips (console#87): any kind
+// skift doesn't name gets the "other" glyph.
+export const kindGlyph = (kind: string): LucideIcon => kindIcon[kindClassOf(kind)];
 
 // A node's kind as an icon, muted so it never competes with the state's
 // colors. Like AssigneeIcon, the kind is the accessible name only, with no
