@@ -3106,3 +3106,95 @@ test.describe("collapsible sections", () => {
       .toBe(JSON.stringify(["description", "comments"]));
   });
 });
+
+// A new focus starts the side panel at its top; a refresh keeps the place
+// (console#58).
+test.describe("panel scroll on a new focus", () => {
+  const scrollTop = (page: Page) => panel(page).evaluate((el) => el.scrollTop);
+  const toBottom = async (page: Page) => {
+    await panel(page).evaluate((el) => (el.scrollTop = el.scrollHeight));
+    expect(await scrollTop(page), "the panel scrolled down").toBeGreaterThan(100);
+  };
+  const titled = (page: Page, title: string) => expect(page.getByTestId("node-detail").getByTestId("node-title")).toHaveText(title);
+  const longBody = (who: string) => Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} of ${who}'s long description.`).join("\n\n");
+
+  // Two long reads, the first blocking the second, so each one's panel
+  // overflows and links to the other.
+  async function longReads(tag: string) {
+    const { project, n } = await cameraProject(tag, ["first read", "second read"], [[0, 1]]);
+    for (const m of n) skift(["update", m.reference, "--body", longBody(m.reference), "-p", project]);
+    return { project, first: n[0], second: n[1] };
+  }
+  async function openRead(page: Page, project: string, node: Filed, title: string) {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${node.number}`);
+    await titled(page, title);
+    await expect(page.getByTestId("node-body")).toContainText("Paragraph 40");
+  }
+
+  test("A new focus starts at the top: a link in the panel", async ({ page }) => {
+    const { project, first, second } = await longReads("scroll-link");
+    await openRead(page, project, first, "first read");
+    await toBottom(page);
+    // Clicked where it is, without Playwright scrolling the panel to it first.
+    const link = panel(page).locator("section", { hasText: "Finishing it unblocks" }).getByRole("button", { name: /second read/ });
+    await link.evaluate((el) => (el as HTMLElement).click());
+    await expect(page).toHaveURL(new RegExp(`focus=${second.number}`));
+    await titled(page, "second read");
+    await expect.poll(() => scrollTop(page)).toBe(0);
+  });
+
+  test("A new focus starts at the top: a card click", async ({ page }) => {
+    const { project, first, second } = await longReads("scroll-card");
+    await openRead(page, project, first, "first read");
+    await toBottom(page);
+    await card(page, second).click();
+    await titled(page, "second read");
+    await expect.poll(() => scrollTop(page)).toBe(0);
+  });
+
+  test("A new focus starts at the top: the focus box, and back to the whole project", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.e.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await toBottom(page);
+    await page.getByPlaceholder("focus #…").fill(g.b.reference);
+    await page.getByPlaceholder("focus #…").press("Enter");
+    await titled(page, "node b");
+    await expect.poll(() => scrollTop(page)).toBe(0);
+
+    // From a focused node to none: e's card again, then clicked to unfocus.
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.e.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await toBottom(page);
+    await card(page, g.e).click();
+    await expect(page).not.toHaveURL(/focus=/);
+    await expect.poll(() => scrollTop(page)).toBe(0);
+  });
+
+  test("Back and Forward start each node at its top", async ({ page }) => {
+    const { project, first, second } = await longReads("scroll-history");
+    await openRead(page, project, first, "first read");
+    await card(page, second).click();
+    await titled(page, "second read");
+    await expect(page.getByTestId("node-body")).toContainText("Paragraph 40");
+    await toBottom(page);
+    await page.goBack();
+    await titled(page, "first read");
+    await expect.poll(() => scrollTop(page)).toBe(0);
+    await toBottom(page);
+    await page.goForward();
+    await titled(page, "second read");
+    await expect.poll(() => scrollTop(page)).toBe(0);
+  });
+
+  test("A refresh keeps your place", async ({ page }) => {
+    const { project, first, second } = await longReads("scroll-refresh");
+    await openRead(page, project, first, "first read");
+    await panel(page).evaluate((el) => (el.scrollTop = 300));
+    // The graph data changes under the focused node, and the page reads
+    // it: the node it unblocks is renamed, a row of the same height.
+    skift(["update", second.reference, "--title", "second read, renamed", "-p", project]);
+    await refetch(page);
+    await expect(panel(page)).toContainText("second read, renamed");
+    expect(await scrollTop(page)).toBe(300);
+  });
+});
