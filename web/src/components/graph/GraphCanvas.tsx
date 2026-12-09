@@ -324,7 +324,7 @@ export interface GraphCanvasProps {
   project?: string;
   // The filter's hits among the drawn ids, while a filter applies. While
   // they exist they steer the camera (console#65): a view change frames
-  // them rather than the whole graph.
+  // them rather than the whole graph. Only they carry search highlights.
   hits?: ReadonlySet<string>;
   // Hits for the camera to fit (console#65): fitted once per key, as soon as
   // a layout drawing all of them has rendered. The caller changes the key
@@ -337,8 +337,8 @@ export interface GraphCanvasProps {
   // end is dimmed too.
   dimmed?: Set<string>;
   // The search text, whose terms are highlighted in card and epic titles,
-  // and the references of the nodes it names, find-in-page style
-  // (useSearchHighlights).
+  // and the references of the nodes it names, find-in-page style, on the
+  // filter's hits only (useSearchHighlights, console#84).
   highlight?: string;
   // A node to center on, at a zoom where its text is legible, then mark
   // with a brief ring (console#64): the results list's click. Each new key
@@ -377,7 +377,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   }, []);
   // ReactFlow's own wrapper: the box the fit fills.
   const canvasRef = useRef<HTMLDivElement>(null);
-  useSearchHighlights(canvasRef, highlight, graph);
+  useSearchHighlights(canvasRef, highlight, graph, hits);
 
   const drawn = grouping?.ids ?? ids;
   const boxes = grouping?.boxes;

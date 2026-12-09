@@ -14,6 +14,14 @@ const TITLES = '[data-testid="card-title"], [data-testid="box-title"]';
 // ("#12", "console#12"), so the card shows why it matched.
 const REFERENCES = '[data-testid="card-reference"], [data-testid="box-reference"]';
 
+// Whose text a search highlights (console#84): only the filter's hits, the
+// nodes that pass the whole filter, every facet included. A node the filter
+// dims shows no highlight, whatever its text holds, and neither does one
+// matching only some of the terms: a highlight marks a hit. Every place that
+// highlights a node's text (the canvas, and the popover and side panel when
+// they do) asks this.
+export const highlightsNode = (hits: ReadonlySet<string> | undefined, id: string): boolean => !!hits?.has(id);
+
 const textNodes = (el: Element): Text[] => {
   const out: Text[] = [];
   const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -30,27 +38,30 @@ const range = (t: Text, start: number, end: number): Range => {
 
 // useSearchHighlights paints every occurrence of the query's terms in the
 // titles under root, like a browser's find-in-page, and the reference of
-// every node a term names. It uses the CSS Custom Highlight API rather than
+// every node a term names, on the filter's hits only (highlightsNode). It uses the CSS Custom Highlight API rather than
 // wrapping text in <mark>, so the cards' markup, and the line clamp that
 // truncates a title, are untouched. The canvas mounts and replaces cards as
 // layouts land, so the ranges are rebuilt on every change under root.
 // Without the API (an older browser) nothing is painted.
-export function useSearchHighlights(root: RefObject<HTMLElement | null>, query: string | undefined, graph: ProjectGraph) {
+export function useSearchHighlights(root: RefObject<HTMLElement | null>, query: string | undefined, graph: ProjectGraph, hits: ReadonlySet<string> | undefined) {
   useEffect(() => {
     const el = root.current;
     const terms = searchTerms(query ?? "");
     if (!el || terms.length === 0 || typeof CSS === "undefined" || !CSS.highlights) return;
     const named = new Set([...graph.nodes.values()].filter((n) => terms.some((t) => namesNode(n, t))).map((n) => n.id));
 
+    // React Flow's node wrapper carries the node's id.
+    const nodeOf = (target: Element) => target.closest(".react-flow__node")?.getAttribute("data-id") ?? "";
     const paint = () => {
       const ranges: Range[] = [];
-      for (const target of el.querySelectorAll(TITLES))
+      for (const target of el.querySelectorAll(TITLES)) {
+        if (!highlightsNode(hits, nodeOf(target))) continue;
         for (const t of textNodes(target)) for (const [start, end] of findRanges(t.data, terms)) ranges.push(range(t, start, end));
+      }
       if (named.size > 0)
         for (const target of el.querySelectorAll(REFERENCES)) {
-          // React Flow's node wrapper carries the node's id.
-          const id = target.closest(".react-flow__node")?.getAttribute("data-id");
-          if (id && named.has(id)) for (const t of textNodes(target)) ranges.push(range(t, 0, t.length));
+          const id = nodeOf(target);
+          if (named.has(id) && highlightsNode(hits, id)) for (const t of textNodes(target)) ranges.push(range(t, 0, t.length));
         }
       CSS.highlights.set(SEARCH_HIGHLIGHT, new Highlight(...ranges));
     };
@@ -67,5 +78,5 @@ export function useSearchHighlights(root: RefObject<HTMLElement | null>, query: 
       cancelAnimationFrame(frame);
       CSS.highlights.delete(SEARCH_HIGHLIGHT);
     };
-  }, [root, query, graph]);
+  }, [root, query, graph, hits]);
 }
