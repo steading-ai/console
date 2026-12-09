@@ -161,3 +161,42 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
 .panel-head-rest * {
   scroll-margin-top: var(--head-name, 0px);
 }
+
+/* A node located from the filter's results list (console#64): a ring that
+   swells out from the card and fades, once, so the eye finds it after the
+   camera's glide. With reduced motion it simply shows, then goes. */
+@keyframes graph-located {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 80%, transparent); opacity: 1; }
+  100% { box-shadow: 0 0 0 14px color-mix(in srgb, var(--color-accent) 0%, transparent); opacity: 0; }
+}
+.graph-located {
+  border: 2px solid var(--color-accent);
+  animation: graph-located 1.1s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .graph-located {
+    animation: none;
+  }
+}
+
+/* A node whose row in the filter's results list is hovered (console#64): a
+   ring held while the row is, and on a card a jump, a moment's growth in
+   place, so it shows even zoomed far out. A transform moves nothing else:
+   edges and neighbors keep their places. */
+@keyframes graph-jump {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.5); }
+  100% { transform: scale(1); }
+}
+.graph-preview {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 70%, transparent);
+  outline-offset: 3px;
+}
+.graph-jump {
+  animation: graph-jump 450ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .graph-jump {
+    animation: none;
+  }
+}

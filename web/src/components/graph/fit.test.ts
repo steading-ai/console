@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIT_MARGIN, absolutePositions, anchoredViewport, chooseAnchor, fitPadding, sameViewport } from "./fit";
+import { FIT_MARGIN, absolutePositions, anchoredViewport, chooseAnchor, fitPadding, locateCenter, readingOrder, sameViewport } from "./fit";
 
 const canvas = { top: 100, bottom: 900 };
 
@@ -85,5 +85,51 @@ describe("keeping the user's place across a relayout", () => {
     expect(after.x * next.zoom + next.x).toBe(before.x * viewport.zoom + viewport.x);
     expect(after.y * next.zoom + next.y).toBe(before.y * viewport.zoom + viewport.y);
     expect(next.zoom).toBe(2);
+  });
+});
+
+describe("readingOrder", () => {
+  it("reads rows top to bottom, each left to right", () => {
+    const at = new Map([
+      ["c", { x: 300, y: 0 }],
+      ["a", { x: 0, y: 5 }],
+      ["d", { x: 0, y: 100 }],
+      ["b", { x: 150, y: -10 }],
+    ]);
+    expect(readingOrder(at, 34)).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("starts a new row once a node is a row height below the row's first", () => {
+    const at = new Map([
+      ["a", { x: 100, y: 0 }],
+      ["b", { x: 0, y: 30 }],
+      ["c", { x: 50, y: 60 }],
+    ]);
+    // b is within 34 of a; c is 60 below a, so it starts the next row.
+    expect(readingOrder(at, 34)).toEqual(["b", "a", "c"]);
+  });
+
+  it("is stable for nodes at the same place", () => {
+    const at = new Map([
+      ["y", { x: 0, y: 0 }],
+      ["x", { x: 0, y: 0 }],
+    ]);
+    expect(readingOrder(at, 34)).toEqual(["x", "y"]);
+  });
+});
+
+describe("locateCenter", () => {
+  const view = { width: 800, height: 600 };
+
+  it("centers a node that fits", () => {
+    expect(locateCenter({ x: 100, y: 200 }, { width: 248, height: 68 }, view, 1, 48)).toEqual({ x: 224, y: 234 });
+  });
+
+  it("keeps the start of a node too big for the view in from its edge", () => {
+    // 2000 wide at zoom 1 can't fit in 800: its left edge sits 48px in, so
+    // the view's center is 400 - 48 = 352 canvas units right of it.
+    expect(locateCenter({ x: 0, y: 0 }, { width: 2000, height: 100 }, view, 1, 48)).toEqual({ x: 352, y: 50 });
+    // At zoom 2 the same 352 screen pixels are 176 canvas units.
+    expect(locateCenter({ x: 0, y: 0 }, { width: 248, height: 1000 }, view, 2, 48)).toEqual({ x: 124, y: (300 - 48) / 2 });
   });
 });

@@ -3198,3 +3198,427 @@ test.describe("panel scroll on a new focus", () => {
     expect(await scrollTop(page)).toBe(300);
   });
 });
+
+test.describe("filter results", () => {
+  const rp = `${slug}-results`;
+  // A long chain, so fitting the whole graph zooms well out: locating a
+  // node then has to move and zoom the camera. Linked last to first, so the
+  // canvas draws it right to left by number, and the list's order can't
+  // pass for number order. Three "fruit" cards are drawn; a done one and
+  // one with no edges match but aren't.
+  const chain = ["red apple", "plain one", "red berry", "plain two", "plain three", "red cherry", "plain four", "plain five"];
+  const r = {} as Record<"apple" | "berry" | "cherry" | "two" | "date" | "elder" | "fig", Filed>;
+  let n: Filed[] = [];
+  test.beforeAll(() => {
+    skift(["project", "create", rp, "--slug", rp]);
+    n = chain.map((t) => create(t, undefined, rp));
+    for (let i = 1; i < n.length; i++) skift(["link", n[i].reference, n[i - 1].reference, "-p", rp]);
+    [r.apple, r.berry, r.two, r.cherry] = [n[0], n[2], n[3], n[5]];
+    r.date = create("red date", undefined, rp);
+    skift(["link", r.apple.reference, r.date.reference, "-p", rp]);
+    r.elder = create("red elder", undefined, rp);
+    // Open, its one edge to the done node: hidden for having no drawn edge,
+    // though Show done would draw it by drawing that neighbor.
+    r.fig = create("red fig", undefined, rp);
+    skift(["link", r.date.reference, r.fig.reference, "-p", rp]);
+    for (const x of [r.date, r.elder, r.fig]) skift(["update", x.reference, "--label", "fruit", "-p", rp]);
+    // "pick" too (--label sets the whole list): exactly three matches, all drawn.
+    for (const x of [r.apple, r.berry, r.cherry]) skift(["update", x.reference, "--label", "fruit", "--label", "pick", "-p", rp]);
+    skift(["complete", r.date.reference, "--result", "eaten, for project-graph.spec.ts", "-p", rp]);
+    // A word found nowhere but this comment.
+    skift(["comment", r.two.reference, "a quokka was seen here, for project-graph.spec.ts", "-p", rp]);
+  });
+
+  const visit = async (page: Page, query: string) => {
+    await page.goto(`${state.baseURL}/projects/${rp}${query}`);
+    await expect(page.getByTestId("filter-results")).toBeVisible();
+    await settled(page);
+  };
+  const rows = (page: Page) => page.getByTestId("filter-result");
+  const heading = (page: Page) => page.locator('[data-section="results"]').getByTestId("section-toggle");
+  const zoomOf = async (page: Page) =>
+    Number(/scale\(([\d.]+)\)/.exec(await page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform))![1]);
+  // The smallest text on a card, its reference (11px), as drawn on screen:
+  // its font size times the canvas's zoom.
+  const referencePx = async (page: Page, x: Filed) =>
+    parseFloat(await card(page, x).getByTestId("card-reference").evaluate((el) => getComputedStyle(el).fontSize)) * (await zoomOf(page));
+  // How far a card's center is from the canvas's, as fractions of its size.
+  async function offCenter(page: Page, x: Filed) {
+    const c = (await card(page, x).boundingBox())!;
+    const v = (await page.locator(".react-flow").boundingBox())!;
+    return {
+      x: Math.abs(c.x + c.width / 2 - (v.x + v.width / 2)) / v.width,
+      y: Math.abs(c.y + c.height / 2 - (v.y + v.height / 2)) / v.height,
+    };
+  }
+
+  test("a label filter matching three drawn nodes lists them as three matches, in the canvas's order", async ({ page }) => {
+    await visit(page, "?filter=1&labels=pick");
+    await expect(heading(page)).toHaveText("3 matches");
+    await expect(rows(page)).toHaveCount(3);
+    // The chain runs left to right on one row, from the last node created
+    // to the first, so the list reads cherry, berry, apple, as the cards do.
+    await expect(rows(page)).toHaveText([/red cherry/, /red berry/, /red apple/]);
+    const xs = await Promise.all([r.cherry, r.berry, r.apple].map(async (x) => (await card(page, x).boundingBox())!.x));
+    expect(xs).toEqual([...xs].sort((a, b) => a - b));
+    // Each row shows the node's reference and title.
+    await expect(rows(page).nth(1)).toContainText(r.berry.reference);
+  });
+
+  test("Locate a hit without focusing it: the second row centers its card at a legible zoom and rings it", async ({ page }) => {
+    await visit(page, "?filter=1&labels=fruit");
+    const url = page.url();
+    // Fitted to its hits, the chain is too wide to read.
+    expect(await referencePx(page, r.berry)).toBeLessThan(10);
+
+    await rows(page).nth(1).click();
+    await expect(card(page, r.berry).getByTestId("card-located")).toBeAttached();
+    await settled(page);
+    const off = await offCenter(page, r.berry);
+    expect(off.x, "centered across").toBeLessThan(0.1);
+    expect(off.y, "centered down").toBeLessThan(0.1);
+    expect(await referencePx(page, r.berry)).toBeGreaterThanOrEqual(10);
+    // No node is focused, filter mode stays open, and the address is as it
+    // was: camera position is not address state.
+    expect(page.url()).toBe(url);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(page.getByTestId("node-detail")).toHaveCount(0);
+    await expect(rows(page).nth(1)).toHaveAttribute("aria-current", "true");
+    await expect(rows(page).nth(0)).not.toHaveAttribute("aria-current");
+    // The ring goes once it has played.
+    await expect(card(page, r.berry).getByTestId("card-located")).toHaveCount(0, { timeout: 3000 });
+
+    // Another row moves the camera on, and becomes the current one.
+    await rows(page).nth(2).click();
+    await expect(card(page, r.apple).getByTestId("card-located")).toBeAttached();
+    await settled(page);
+    expect((await offCenter(page, r.apple)).x).toBeLessThan(0.1);
+    await expect(rows(page).nth(2)).toHaveAttribute("aria-current", "true");
+    await expect(rows(page).nth(1)).not.toHaveAttribute("aria-current");
+  });
+
+  test("hovering a row points its node out in place: a jump and a ring, with nothing else moving", async ({ page }) => {
+    await visit(page, "?filter=1&labels=fruit");
+    const viewport = () => page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
+    // Where every card is laid, and every edge's path.
+    const placed = () =>
+      page.evaluate(() => [
+        ...[...document.querySelectorAll<HTMLElement>(".react-flow__node")].map((el) => `${el.dataset.id} ${el.style.transform}`),
+        ...[...document.querySelectorAll(".react-flow__edge path")].map((el) => el.getAttribute("d")),
+      ]);
+    const [camera, layout] = [await viewport(), await placed()];
+    const berry = card(page, r.berry).locator("[data-card]");
+
+    await rows(page).nth(1).hover();
+    await expect(berry).toHaveAttribute("data-preview", "true");
+    // The jump: an animation that scales the card up and back.
+    expect(await berry.evaluate((el) => el.getAnimations().map((a) => (a as CSSAnimation).animationName))).toContain("graph-jump");
+    await expect(berry).toHaveCSS("outline-style", "solid");
+    await expect(card(page, r.apple).locator("[data-card]")).not.toHaveAttribute("data-preview");
+    // Only the hovered row's card: the camera, the layout and the edges stay.
+    await page.waitForTimeout(500);
+    expect(await viewport()).toBe(camera);
+    expect(await placed()).toEqual(layout);
+    await expect(page).not.toHaveURL(/focus=/);
+
+    // Leaving the row lets the card go.
+    await page.getByTestId("filter-text").hover();
+    await expect(berry).not.toHaveAttribute("data-preview");
+  });
+
+  test("Hits hidden by a view toggle: a done match is counted, and turning on Show done lists it", async ({ page }) => {
+    await visit(page, "?filter=1&labels=fruit");
+    const line = page.getByTestId("filter-hidden-done");
+    await expect(line).toHaveText(/^1 more node matches but is hidden by Show done\./);
+    await expect(rows(page).filter({ hasText: "red date" })).toHaveCount(0);
+    // The heading counts every match, drawn or hidden: three drawn, the
+    // done one, and two open ones with no drawn edge.
+    await expect(heading(page)).toHaveText("6 matches");
+    await line.getByRole("button").click();
+    await expect(page.getByLabel("show done")).toBeChecked();
+    await expect(page).toHaveURL(/[?&]closed=true/);
+    await expect(rows(page).filter({ hasText: "red date" })).toHaveCount(1);
+    // Drawing the done node draws fig, its open neighbor, too; elder is
+    // still hidden, and still counted.
+    await expect(rows(page).filter({ hasText: "red fig" })).toHaveCount(1);
+    await expect(heading(page)).toHaveText("6 matches");
+    await expect(line).toHaveCount(0);
+  });
+
+  test("with no match drawn, the hidden line says how many match, not how many more, and no empty state shows", async ({ page }) => {
+    await visit(page, "?filter=1&q=date");
+    await expect(rows(page)).toHaveCount(0);
+    // The heading counts it, so it agrees with the line below.
+    await expect(heading(page)).toHaveText("1 match");
+    await expect(page.getByTestId("filter-hidden-done")).toHaveText(/^1 node matches but is hidden by Show done\./);
+    await expect(page.getByTestId("filter-results-empty")).toHaveCount(0);
+  });
+
+  test("open matches with no drawn edge are counted under Show unconnected, even one Show done would draw, and turning it on lists them", async ({ page }) => {
+    await visit(page, "?filter=1&labels=fruit");
+    const line = page.getByTestId("filter-hidden-unconnected");
+    // Elder has no edges; fig's only edge is to the done node. Both are
+    // open, so neither is counted under Show done.
+    await expect(line).toHaveText(/^2 more nodes match but are hidden by Show unconnected\./);
+    await expect(page.getByTestId("filter-hidden-done")).toHaveText(/^1 more node matches/);
+    await line.getByRole("button").click();
+    await expect(page.getByLabel("show unconnected")).toBeChecked();
+    await expect(rows(page).filter({ hasText: "red elder" })).toHaveCount(1);
+    await expect(rows(page).filter({ hasText: "red fig" })).toHaveCount(1);
+    await expect(line).toHaveCount(0);
+    // The done match is still hidden, by Show done alone.
+    await expect(page.getByTestId("filter-hidden-done")).toBeVisible();
+  });
+
+  test("a text match in a comment says so, with the snippet and the match marked", async ({ page }) => {
+    await visit(page, "?filter=1&q=quokka&qComments=true");
+    await expect(rows(page)).toHaveCount(1);
+    const row = rows(page).first();
+    await expect(row).toContainText(r.two.reference);
+    const where = row.getByTestId("filter-result-where");
+    // An icon says where, its words kept for screen readers and the tooltip.
+    await expect(where).toHaveText(/^in a comment: a quokka was seen here/);
+    await expect(where.locator('[title="in a comment"] svg')).toBeVisible();
+    await expect(where.locator("mark")).toHaveText("quokka");
+    // A title match is marked in the title, with no "in ..." line.
+    await page.goto(`${state.baseURL}/projects/${rp}?filter=1&q=berry`);
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page).first().locator("mark")).toHaveText("berry");
+    await expect(rows(page).first().getByTestId("filter-result-where")).toHaveCount(0);
+  });
+
+  test("no matches: the list says so, and its reset clears the filter", async ({ page }) => {
+    await visit(page, "?filter=1&q=nowhereatall");
+    await expect(heading(page)).toHaveText("0 matches");
+    await expect(page.getByTestId("filter-results-empty")).toContainText("No matches");
+    await page.getByTestId("filter-results-reset").click();
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+    // Nothing filters, so there is no list.
+    await expect(page.getByTestId("filter-results")).toHaveCount(0);
+  });
+
+  test("a long unbroken snippet or title wraps: the panel never scrolls sideways in filter mode", async ({ page }) => {
+    // The hard-text fixture's body holds a long URL with no spaces.
+    await page.goto(`${state.baseURL}/projects/${layoutSlug}?filter=1&q=github&qBody=true`);
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page).first().getByTestId("filter-result-where")).toContainText("github.com/steading-ai");
+    await expectNoHorizontalOverflow(panel(page), "side panel listing a URL snippet");
+    // A title that is one long word.
+    const own = await cameraProject("wrap", ["x".repeat(160), "plain"], [[0, 1]]);
+    await page.goto(`${state.baseURL}/projects/${own.project}?filter=1&q=${"x".repeat(20)}`);
+    await expect(rows(page)).toHaveCount(1);
+    await expectNoHorizontalOverflow(panel(page), "side panel listing a 160-character title");
+  });
+
+  test("a hovered row that stops matching lets its card go, though no pointer left it", async ({ page }) => {
+    const { project, n } = await cameraProject("stuck-hover", ["kiwi one", "kiwi two", "kiwi three"], [[0, 1], [1, 2]]);
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=kiwi`);
+    await expect(rows(page)).toHaveCount(3);
+    const two = card(page, n[1]).locator("[data-card]");
+    await rows(page).filter({ hasText: "kiwi two" }).hover();
+    await expect(two).toHaveAttribute("data-preview", "true");
+    // Typing (fill moves no pointer) takes the row away from under it.
+    await page.getByTestId("filter-text").fill("kiwi one");
+    await expect(rows(page)).toHaveCount(1);
+    await expect(two).toHaveAttribute("data-dimmed", "true");
+    await expect(two).not.toHaveAttribute("data-preview");
+    // Forgotten, not just hidden: with the pointer gone from the list, the
+    // row coming back brings no preview with it.
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + 20, pane.y + pane.height - 20);
+    await page.getByTestId("filter-text").fill("kiwi");
+    await expect(rows(page)).toHaveCount(3);
+    await expect(two).not.toHaveAttribute("data-preview");
+  });
+
+  test("a focused row whose node a refresh stops matching lets its card go", async ({ page }) => {
+    const { project, n } = await cameraProject("stuck-focus", ["kiwi one", "kiwi two", "kiwi three"], [[0, 1], [1, 2]]);
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=kiwi`);
+    await expect(rows(page)).toHaveCount(3);
+    const two = card(page, n[1]).locator("[data-card]");
+    await rows(page).filter({ hasText: "kiwi two" }).focus();
+    await expect(two).toHaveAttribute("data-preview", "true");
+    skift(["update", n[1].reference, "--title", "plum two", "-p", project]);
+    await refetch(page);
+    await expect(rows(page)).toHaveCount(2);
+    await expect(two).not.toHaveAttribute("data-preview");
+  });
+
+  test("a row reached by keyboard keeps its card pointed out after the pointer leaves; a clicked one doesn't", async ({ page }) => {
+    await visit(page, "?filter=1&labels=pick");
+    const [cherry, berry] = [card(page, r.cherry).locator("[data-card]"), card(page, r.berry).locator("[data-card]")];
+    // A click focuses the button (in Chrome), but the preview follows the
+    // pointer: once it leaves, the card is let go.
+    await rows(page).nth(0).click();
+    await page.getByTestId("filter-text").hover();
+    await expect(rows(page).nth(0)).toBeFocused();
+    await expect(cherry).not.toHaveAttribute("data-preview");
+    // Tab to the next row: keyboard focus holds its preview, wherever the
+    // pointer is.
+    await page.keyboard.press("Tab");
+    await expect(rows(page).nth(1)).toBeFocused();
+    await expect(berry).toHaveAttribute("data-preview", "true");
+    await page.getByTestId("filter-text").hover();
+    await expect(berry).toHaveAttribute("data-preview", "true");
+    // Focus moving on lets it go.
+    await page.getByTestId("filter-text").focus();
+    await expect(berry).not.toHaveAttribute("data-preview");
+  });
+
+  // An 8-card chain, half of it labeled "even", fitted to its hits, for the
+  // scenarios where something else takes the camera from a locate.
+  async function evenChain(tag: string) {
+    const titles = Array.from({ length: 8 }, (_, i) => `kiwi ${i + 1}`);
+    const own = await cameraProject(tag, titles, titles.slice(1).map((_, i) => [i, i + 1] as [number, number]));
+    for (const x of [own.n[1], own.n[3], own.n[5], own.n[7]]) skift(["update", x.reference, "--label", "even", "-p", own.project]);
+    return own;
+  }
+  // A refresh that changes the graph's shape: a new first link in the chain.
+  async function reshape(page: Page, project: string, first: Filed) {
+    const added = create("kiwi added", undefined, project);
+    skift(["link", added.reference, first.reference, "-p", project]);
+    await refetch(page);
+    await expect(card(page, added)).toBeVisible();
+    await page.waitForTimeout(800);
+    await settled(page);
+  }
+
+  test("a locate a hits fit takes the camera from is dropped: a later refresh doesn't bring the camera back to it", async ({ page }) => {
+    const { project, n } = await evenChain("taken-by-fit");
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=kiwi`);
+    await expect(rows(page)).toHaveCount(8);
+    await settled(page);
+    // Click a row, and before its glide ends, include a label: a new
+    // settled filter, whose hits fit takes the camera.
+    await rows(page).filter({ hasText: "kiwi 7" }).click();
+    await page.getByTestId("filter-labels-even").click();
+    await expect(page).toHaveURL(/[?&]labels=even/);
+    await page.waitForTimeout(800);
+    await settled(page);
+    await expect(card(page, n[6]).getByTestId("card-located")).toHaveCount(0);
+    await reshape(page, project, n[0]);
+    // Still no ring on kiwi 7, and the camera hasn't gone back to it.
+    await expect(card(page, n[6]).getByTestId("card-located")).toHaveCount(0);
+    expect((await offCenter(page, n[6])).x).toBeGreaterThan(0.2);
+  });
+
+  test("a locate the zoom buttons cut short is dropped: no ring, and a later refresh doesn't bring the camera back to it", async ({ page }) => {
+    const { project, n } = await evenChain("taken-by-zoom");
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=kiwi`);
+    await expect(rows(page)).toHaveCount(8);
+    await settled(page);
+    await rows(page).filter({ hasText: "kiwi 7" }).click();
+    await page.locator(".react-flow__controls-zoomout").click();
+    await page.waitForTimeout(800);
+    await settled(page);
+    await expect(card(page, n[6]).getByTestId("card-located")).toHaveCount(0);
+    const off = (await offCenter(page, n[6])).x;
+    await reshape(page, project, n[0]);
+    await expect(card(page, n[6]).getByTestId("card-located")).toHaveCount(0);
+    // Where the zoom left it, give or take the refresh keeping the middle
+    // card in place: not pulled back to the middle.
+    expect((await offCenter(page, n[6])).x).toBeGreaterThan(Math.min(0.1, off / 2));
+  });
+
+  test("a locate made while comments load isn't pulled away by the hits fit that follows", async ({ page }) => {
+    // Hold every comment read for a while, so the filter's hits aren't
+    // settled, and its fit waits, when the row is clicked.
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      await new Promise((done) => setTimeout(done, 3000));
+      await route.continue();
+    });
+    await page.goto(`${state.baseURL}/projects/${rp}?filter=1&labels=pick&q=red&qComments=true`);
+    await expect(page.getByTestId("filter-count")).toHaveAttribute("data-comments", "loading");
+    await rows(page).nth(1).click();
+    await expect(card(page, r.berry).getByTestId("card-located")).toBeAttached();
+    await expect(page.getByTestId("filter-count")).not.toHaveAttribute("data-comments", { timeout: 15000 });
+    await page.waitForTimeout(800);
+    await settled(page);
+    expect((await offCenter(page, r.berry)).x).toBeLessThan(0.1);
+    expect(await referencePx(page, r.berry)).toBeGreaterThanOrEqual(10);
+  });
+
+  test("a relayout landing mid-glide doesn't leave the locate short: the card still ends up centered", async ({ page }) => {
+    const titles = Array.from({ length: 8 }, (_, i) => `glide ${i + 1}`);
+    const { project, n } = await cameraProject("mid-glide", titles, titles.slice(1).map((_, i) => [i, i + 1] as [number, number]));
+    // A refresh's per-node reads can be held, so its relayout lands the
+    // moment they are let go: just after the click, inside the 400ms glide.
+    let hold = false;
+    let held = 0;
+    const waiting: (() => void)[] = [];
+    const release = () => waiting.splice(0).forEach((go) => go());
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      if (hold) {
+        held++;
+        await new Promise<void>((go) => waiting.push(go));
+      }
+      await route.continue();
+    });
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=glide`);
+    await expect(rows(page)).toHaveCount(8);
+    await settled(page);
+    // A change of shape waiting in skift, read the moment the row is
+    // clicked: a new first link in the chain, which moves every card a
+    // column along, the clicked one included.
+    const added = create("glide added", undefined, project);
+    skift(["link", added.reference, n[0].reference, "-p", project]);
+    hold = true;
+    await refetch(page);
+    await expect.poll(() => held).toBeGreaterThan(0);
+    // When the new card appears, and when the camera last moved: the
+    // relayout must land while the glide is still going, or this test
+    // proves nothing.
+    await page.evaluate((id) => {
+      const w = window as unknown as { __added?: number; __moved?: number };
+      new MutationObserver(() => (w.__moved = performance.now())).observe(document.querySelector(".react-flow__viewport")!, { attributes: true, attributeFilter: ["style"] });
+      new MutationObserver((_, watch) => {
+        if (!document.querySelector(`[data-id="${id}"]`)) return;
+        w.__added = performance.now();
+        watch.disconnect();
+      }).observe(document.body, { childList: true, subtree: true });
+    }, added.id);
+    await rows(page).nth(6).click();
+    hold = false;
+    release();
+    await expect(card(page, added)).toBeVisible();
+    await expect(card(page, n[6]).getByTestId("card-located")).toBeAttached();
+    await settled(page);
+    const { __added, __moved } = await page.evaluate(() => {
+      const w = window as unknown as { __added?: number; __moved?: number };
+      return { __added: w.__added, __moved: w.__moved };
+    });
+    expect(__added! + 50, "the relayout landed mid-glide").toBeLessThan(__moved!);
+    const off = await offCenter(page, n[6]);
+    expect(off.x).toBeLessThan(0.1);
+    expect(off.y).toBeLessThan(0.1);
+  });
+
+  test("a row clicked before its node is laid out locates it once the layout lands", async ({ page }) => {
+    await visit(page, "?filter=1&labels=fruit");
+    // Turn on Show done, and click the date's row the moment it is listed,
+    // before the layout that draws its card can land (ELK lays out
+    // asynchronously): the row comes with the toggle, the card after.
+    const drawnAtClick = await page.evaluate(
+      ({ title, id }) =>
+        new Promise<boolean>((done) => {
+          const row = () => [...document.querySelectorAll<HTMLElement>('[data-testid="filter-result"]')].find((e) => e.textContent?.includes(title));
+          new MutationObserver((_, watch) => {
+            const found = row();
+            if (!found) return;
+            watch.disconnect();
+            const drawn = !!document.querySelector(`[data-id="${id}"]`);
+            found.click();
+            done(drawn);
+          }).observe(document.body, { childList: true, subtree: true });
+          document.querySelector<HTMLElement>('[data-testid="filter-show-done"]')!.click();
+        }),
+      { title: "red date", id: r.date.id },
+    );
+    expect(drawnAtClick, "the card isn't drawn yet when its row is clicked").toBe(false);
+    await expect(card(page, r.date).getByTestId("card-located")).toBeAttached();
+    await settled(page);
+    expect((await offCenter(page, r.date)).x).toBeLessThan(0.1);
+    expect(await referencePx(page, r.date)).toBeGreaterThanOrEqual(10);
+  });
+});

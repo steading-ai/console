@@ -5,6 +5,8 @@ import { AssigneeKind, CommentSchema, NodeSchema, Priority, Status, type Node } 
 import { buildGraph, nodeStates } from "./graph";
 import {
   nextHitsFit,
+  hiddenBy,
+  orderHits,
   cycleValue,
   modeOf,
   emptyFilter,
@@ -498,5 +500,22 @@ describe("nextHitsFit", () => {
     expect(none.state).toEqual({ key: "q=zzz", hits: "a" });
     expect(nextHitsFit(none.state, "labels=ui&q=", ["a"]).fit).toBeUndefined();
     expect(nextHitsFit(none.state, "kind=bug", ["b"]).fit).toEqual(["b"]);
+  });
+});
+
+describe("orderHits", () => {
+  it("follows the canvas's order, then node number for hits it doesn't place", () => {
+    // Numbers: epic 1, sub 2, deep 3, other 4, loose 5, root 6.
+    expect(orderHits(["root", "deep", "loose", "epic", "sub"], ["loose", "x", "deep"], ctx.graph)).toEqual(["loose", "deep", "epic", "sub", "root"]);
+  });
+});
+
+describe("hiddenBy", () => {
+  it("names the toggle that hides each undrawn hit, by its own state", () => {
+    // a and d are closed; b and c are open. Show done would draw a and c:
+    // c only by drawing a closed neighbor, so c is still hidden for having
+    // no edge, by Show unconnected. d needs both toggles.
+    const closed = (id: string) => id === "a" || id === "d";
+    expect(hiddenBy(["a", "b", "c", "d"], closed, new Set(["a", "c"]))).toEqual({ done: ["a"], unconnected: ["b", "c"], both: ["d"] });
   });
 });
