@@ -2,13 +2,13 @@
 
 Milestones toward the [vision](vision.md), in dependency order rather than on a calendar. Each one is defined by what becomes possible, not by a date.
 
-The rule that keeps this honest: **nothing moves to the next milestone until the current one is used daily.** Steading exists to make the factory visible and operable; a milestone that is not in use has not made anything visible.
+The rule that keeps this honest: **nothing moves to the next milestone until the current one is used daily.** The console exists to make the factory visible and operable; a milestone that is not in use has not made anything visible.
 
 ## M0 — The doors
 
-The two services can be read by a browser. Dagger's JSON wire is canonical, its lists page by keyset with a ceiling, it admits one origin and serves artifact bytes. Mill serves a tsnet node with a role per device, keeps the activity record of each step (`mill#13`–`#17`), streams its ledger from a cursor, lists runs in pages, buckets cost over time, and can produce a run for no tokens with its scripted harness. Mill depends on dagger's module instead of a copy of its protos.
+The two services can be read by a browser. skift's JSON wire is canonical, its lists page by keyset with a ceiling, it admits one origin and serves artifact bytes. Mill serves a tsnet node with a role per device, keeps the activity record of each step (`mill#13`–`#17`), streams its ledger from a cursor, lists runs in pages, buckets cost over time, and can produce a run for no tokens with its scripted harness. Mill depends on skift's module instead of a copy of its protos.
 
-None of this is steading's code. It is filed against dagger and mill and it is the precondition for every screen.
+None of this is the console's code. It is filed against skift and mill and it is the precondition for every screen.
 
 **Done when** `curl` from the laptop over the tailnet reads both services with canonical JSON, and a scripted run's step events replay from any sequence.
 
@@ -46,14 +46,14 @@ Everything raised while designing the console and deliberately not built yet. Ea
 |---|---|---|
 | The log backend: where step event records live once a file per attempt is not enough | `mill#16` | The record's contract exists first so a backend has something to satisfy |
 | A transcript viewer with turns and tool cards, like a chat | M2 | The sidecar reports events, not turns; the tab is the same and gains a renderer |
-| The cost rethink: rates in one place, tiers, budgets | dagger and mill, after M1 | `Cost`'s `rate` field and `SpendSeries` are the seams; the model is not settled |
-| Removing `org_id` for a per-installation model | dagger, an ADR when a second installation exists | The column is what dagger's tenancy scoping rests on; the console never renders it |
-| MCP over HTTP for dagger and mill | dagger and mill, after M0 | Same transport and identity as the console; nothing in the console depends on it |
+| The cost rethink: rates in one place, tiers, budgets | skift and mill, after M1 | `Cost`'s `rate` field and `SpendSeries` are the seams; the model is not settled |
+| Removing `org_id` for a per-installation model | skift, an ADR when a second installation exists | The column is what skift's tenancy scoping rests on; the console never renders it |
+| MCP over HTTP for skift and mill | skift and mill, after M0 | Same transport and identity as the console; nothing in the console depends on it |
 | A diff viewer | never in the console | Commits link to the forge |
 | Mill's outdated docs | mill, its own epic | The mill epic amends one sentence it contradicts and no more |
 | Read state on the inbox | never | An item leaves when its cause does; read state needs a store |
 | Cost-weighted progress | M2 | Needs estimates on every node, which the backlog does not have yet |
-| Keyset paging for `Search` | dagger, if rank becomes stable | Rank changes as content changes; offsets with a cap are honest |
+| Keyset paging for `Search` | skift, if rank becomes stable | Rank changes as content changes; offsets with a cap are honest |
 | A TypeScript workflow for mill, so the factory builds its console | mill, before M1's page nodes are dispatched unattended | The steading nodes are written to be worked either way |
 | The tray and notification-center app | M3 | Local mode is the whole backend; the tray subscribes to the same streams |
 | The assistant panel | M4 | The drawer slot and the config entry are reserved |
@@ -68,7 +68,7 @@ A context-free review of these documents on 2026-09-13 confirmed eight facts, al
 | Opinion | Decision |
 |---|---|
 | The security measures ADR-001 calls load-bearing are not built, and v1 targets the tailnet | Accepted as sequencing: the architecture's security table now marks them filed, and tailnet mode waits for both services to enforce them. Local mode is the interim. M0 |
-| Recursive `ListNodes` for progress has no fan-out ceiling | Capped at the page ceiling and marked partial until dagger's rollup counts land. M0 |
+| Recursive `ListNodes` for progress has no fan-out ceiling | Capped at the page ceiling and marked partial until skift's rollup counts land. M0 |
 | `Logs` is a hard cross-repo dependency for the v1 demo | True, and tracked: `mill#14` blocks the step page by edge |
 | Degraded state with one service down is asserted, not specified | Deferred to M1's run-page node: the page renders what it has and names the service it could not reach; the rule is one sentence there, not a section here |
 | No volume story for `ListNodes`, `Status`, `Cost` on a thousand-node project | `ListNodes` pages by keyset after M0; `Status` stays the operator's summary and the console uses `ListRuns`; `Cost` is bucketed. Volume beyond that is M2's problem when a project that size exists |

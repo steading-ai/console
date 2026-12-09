@@ -16,20 +16,20 @@ The bundle knows nothing about where it is deployed. The binary tells it, once, 
 ```
 laptop browser  ──── https://steading.<tailnet>   ──► steading binary (tsnet, TLS)   bundle + /config.json
        │
-       ├────────── https://dagger.<tailnet>     ──► dg serve   (tsnet, TLS)   dagger.v1 over Connect, JSON
+       ├────────── https://skift.<tailnet>      ──► skift serve (tsnet, TLS)   skift.v1 over Connect, JSON
        │                                            WhoIs ► principal ► Rego
-       └────────── https://mill.<tailnet>       ──► mill serve (tsnet, TLS)   mill.v1 over Connect, JSON
+       └────────── https://mill.<tailnet>       ──► mill serve  (tsnet, TLS)   mill.v1 over Connect, JSON
                                                     WhoIs ► role ► permission table
 ```
 
-Three tsnet nodes, three origins. The browser is authenticated to each service by the node it runs on, which each service resolves as it resolves `dg` and `mill` on the same laptop. The binary serves static files and one JSON document, and nothing passes through it.
+Three tsnet nodes, three origins. The browser is authenticated to each service by the node it runs on, which each service resolves as it resolves `skift` and `mill` on the same laptop. The binary serves static files and one JSON document, and nothing passes through it.
 
 ## Request path, local mode
 
 ```
 browser / Electron ── http://127.0.0.1:PORT ──► steading binary (loopback)
                                                   /            bundle + /config.json
-                                                  /dagger/*  ──► unix socket ──► dg serve     peer uid ► principal
+                                                  /skift/*   ──► unix socket ──► skift serve  peer uid ► principal
                                                   /mill/*    ──► unix socket ──► mill serve   peer uid ► role
 ```
 
@@ -44,13 +44,13 @@ One origin, two proxied prefixes. The binary runs as the user, so the peer uid t
   "mode": "tailnet",
   "name": "steading",
   "services": {
-    "dagger": "https://dagger.tail1234.ts.net",
+    "skift":  "https://skift.tail1234.ts.net",
     "mill":   "https://mill.tail1234.ts.net"
   }
 }
 ```
 
-In local mode the two service values are `/dagger` and `/mill`. The binary generates its content security policy from the same values, so `connect-src` and the transports agree by construction. A third entry, `thicket`, is reserved for the assistant panel and absent until it exists.
+In local mode the two service values are `/skift` and `/mill`. The binary generates its content security policy from the same values, so `connect-src` and the transports agree by construction. A third entry, `thicket`, is reserved for the assistant panel and absent until it exists.
 
 ## Inside the bundle
 
@@ -68,7 +68,7 @@ The dependency direction is `routes → domain → gen` and `routes → services
 ## Streams and invalidation
 
 ```
-services/dagger   WatchEvents ──► event.op, node_id, project_id ──► invalidate: node, project lists, inbox
+services/skift   WatchEvents ──► event.op, node_id, project_id ──► invalidate: node, project lists, inbox
 services/mill     WatchRuns   ──► run_id, step_run_id, op       ──► invalidate: run, runs list, history, worker, workflow, inbox, home
                   Logs(run, step, attempt, after) ──► the step page appends Activity records
 ```
@@ -79,8 +79,8 @@ Each watch opens before the screen's first fetch and holds its cursor in memory.
 
 | Measure | Where | Status | What it stops |
 |---|---|---|---|
-| CORS allowlist of exactly the console origin | dagger and mill handlers | filed in both epics; neither service has it today | a page on the laptop writing to the services as the operator |
-| `Connect-Protocol-Version` required | dagger and mill handlers | filed in both epics | a POST shaped as a simple request that skips the preflight; GETs are reads and their responses stay unreadable cross-origin without the allowlist |
+| CORS allowlist of exactly the console origin | skift and mill handlers | filed in both epics; neither service has it today | a page on the laptop writing to the services as the operator |
+| `Connect-Protocol-Version` required | skift and mill handlers | filed in both epics | a POST shaped as a simple request that skips the preflight; GETs are reads and their responses stay unreadable cross-origin without the allowlist |
 | CSP: `default-src 'self'`, `connect-src` from the runtime document, `frame-ancestors 'none'` | the binary | the binary's own node | a compromised dependency exfiltrating, and framing |
 | Tailnet ACL by tag, device approval, no Funnel | the tailnet | operator's configuration | a device that is not the operator's |
 | Role by node in mill, `operator` for named nodes, `reader` otherwise | mill's resolver | filed in the mill epic; mill resolves unix uids only today | a reader device driving the verbs |
@@ -91,16 +91,16 @@ None of these is the console's code except the CSP. The console's security is th
 
 | Concern | Owner | The console |
 |---|---|---|
-| The graph, readiness, holds, gates, leases | dagger | renders them, offers the verbs |
+| The graph, readiness, holds, gates, leases | skift | renders them, offers the verbs |
 | Runs, steps, evidence, sessions, usage | mill | renders them, offers the verbs |
 | Dollars from tokens | the service holding the tokens | shows the figure and the rate |
 | Identity | the transport, per service | asks `WhoAmI` and shows what it may do |
-| Authorization | dagger's Rego, mill's role table | never decides |
+| Authorization | skift's Rego, mill's role table | never decides |
 | Notifications | the tray app on the laptop, thicket on the tailnet | provides the addresses |
 | Conversation | thicket | reserves a panel |
 | Diffs and code | the forge at `vcs_url` | links |
 | Logs and transcripts | mill's step event record | streams and renders, never stores |
-| Sandboxing, network policy, secrets | homestead and mill's workspace | nothing |
+| Sandboxing, network policy, secrets | mill's workspace, and [croft](https://github.com/steading-ai/wiki/blob/main/pages/croft.md) once it exists | nothing |
 
 The console works with either service down, showing the other and saying which is unreachable. It works with no thicket. It has no background work of its own.
 
@@ -114,7 +114,7 @@ Tailnet: a user unit under the operator's account, beside `mill.service`, holdin
 
 ```
 web/src/domain/*.test.ts      Vitest over hand-written workloads; the paper test kept alive
-web/e2e/                      Playwright; global setup starts PostgreSQL, dg serve, mill serve, the binary in local mode
+web/e2e/                      Playwright; global setup starts PostgreSQL, skift serve, mill serve, the binary in local mode
 cmd/steading/*_test.go        Ginkgo; the two modes, the runtime document, the CSP, the proxy's absence in tailnet mode
 ```
 

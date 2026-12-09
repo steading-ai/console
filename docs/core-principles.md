@@ -1,10 +1,10 @@
 # Core Principles
 
-Decision filters for steading. Each one can be violated, and violating it should feel wrong.
+Decision filters for the console. Each one can be violated, and violating it should feel wrong.
 
-## 1. Steading stores nothing
+## 1. The console stores nothing
 
-The services are the truth. Dagger holds the graph, mill holds the ledger, and the console holds a page's worth of what they returned plus the derivations `docs/domain-model.md` names. Nothing is written anywhere the services cannot see. If a screen needs a fact that neither service holds, the fact is filed against the service that should hold it.
+The services are the truth. skift holds the graph, mill holds the ledger, and the console holds a page's worth of what they returned plus the derivations `docs/domain-model.md` names. Nothing is written anywhere the services cannot see. If a screen needs a fact that neither service holds, the fact is filed against the service that should hold it.
 
 **Says no to**: A database, a KV store, or a server-side session. Read and unread state. Saved views on the server. Comments or annotations of the console's own. A cache that survives a reload and could disagree with the stream.
 
@@ -34,13 +34,13 @@ The run is the product, and every screen exists to answer what happened, what it
 
 ## 6. Derived state is shown, never faked
 
-Ready, blocked, held, claimed, and progress are dagger's derivations; the console renders them and offers the verbs that change their inputs. A column a card cannot be dragged into is the honest column. An action is a request, and the screen shows the wait until the stream confirms it.
+Ready, blocked, held, claimed, and progress are skift's derivations; the console renders them and offers the verbs that change their inputs. A column a card cannot be dragged into is the honest column. An action is a request, and the screen shows the wait until the stream confirms it.
 
 **Says no to**: A kanban that lets a card move between derived states. Optimistic updates the services can contradict. A local "in progress" flag that the ledger does not hold.
 
 ## 7. Real services under every test
 
-The browser suite drives the real console against real `dg serve` and `mill serve` processes on real PostgreSQL, seeded through their own APIs, with mill's scripted harness standing in for a model. No wire is mocked and no response is a fixture file. A test that passes against a fake proves the fake.
+The browser suite drives the real console against real `skift serve` and `mill serve` processes on real PostgreSQL, seeded through their own APIs, with mill's scripted harness standing in for a model. No wire is mocked and no response is a fixture file. A test that passes against a fake proves the fake.
 
 **Says no to**: A mock service worker. A recorded-response fixture. A test-only code path in the console. A shared test database between parallel checkouts.
 

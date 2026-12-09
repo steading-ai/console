@@ -2,7 +2,9 @@
 
 ## What this repo is
 
-Steading is the console for the software factory: one web application, served from one small Go binary, that reads [skift](https://github.com/steading-ai/skift) and [mill](https://github.com/steading-ai/mill) directly over their Connect contracts and renders their facts as the loop they describe. It stores nothing. Every screen is an address.
+The console is [Steading](https://stead.ing/)'s monolithic web UI: one web application, served from one small Go binary, that reads [skift](https://github.com/steading-ai/skift) and [mill](https://github.com/steading-ai/mill) directly over their Connect contracts and renders their facts as the loop they describe. It stores nothing. Every screen is an address.
+
+The console is dormant, and whether to archive it is undecided. Steading's wiki owns its status and direction, in [the web UI](https://github.com/steading-ai/wiki/blob/main/pages/web-ui.md), and the facts that hold across the suite, such as its [principles](https://github.com/steading-ai/wiki/blob/main/pages/principles.md) and how to [contribute](https://github.com/steading-ai/wiki/blob/main/pages/contributing.md).
 
 - **Design is frontloaded and authoritative.** `docs/` settles the decisions; code follows it, not the other way round. When a screen needs a fact neither service holds, the fact is filed against the service, and the console does not grow a table.
 - **The services' contracts are the model.** Types are generated from pinned upstream protos into `web/src/gen`. Nothing restates a message by hand.
@@ -20,7 +22,7 @@ Your contract is the node's **Acceptance criteria** and **Scenarios**. Every cri
 
 ```
 docs/            vision, principles, domain model, architecture, ADRs, roadmap, the paper test
-web/             the console: Vite, React, TanStack Router and Query, Connect-ES clients (once scaffolded)
+web/             the console: Vite, React, TanStack Router and Query, Connect-ES clients
   src/routes/    one file per address in docs/domain-model.md §Addresses
   src/domain/    the derivations: pure functions over generated types, tested against the paper test
   src/services/  one module per service: transport, client, watch hook, invalidation rules

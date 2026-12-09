@@ -6,12 +6,12 @@ platform: linux
 version: ${VERSION}
 section: default
 priority: optional
-maintainer: Ivy Evans <ivy@ivyevans.net>
+maintainer: Steading
 description: |
   The console: one binary that proxies mill and skift behind a single
   bundle, in local mode over their unix sockets or as a tailnet node.
-vendor: Ivy Evans
-homepage: https://github.com/steading-ai/steading
+vendor: Steading
+homepage: https://github.com/steading-ai/console
 depends:
   - systemd
 contents:

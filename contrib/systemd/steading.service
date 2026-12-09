@@ -18,7 +18,7 @@
 
 [Unit]
 Description=steading: the console, proxying mill and skift behind one bundle
-Documentation=https://github.com/steading-ai/steading
+Documentation=https://github.com/steading-ai/console
 After=network.target mill.service skift.service
 
 [Service]
