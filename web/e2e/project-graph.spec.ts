@@ -1970,6 +1970,33 @@ test.describe("filter mode", () => {
     expect(await within(card(page, f.z), page.locator(".react-flow__pane"))).toBe(true);
   });
 
+  test("Kind and State chips show an icon and a count, with the name in the tooltip and the accessible name", async ({ page }) => {
+    await visit(page, "?filter=1");
+    for (const group of ["kind", "state"]) {
+      const chips = page.getByTestId(new RegExp(`^filter-${group}-`));
+      await expect(chips.first()).toBeVisible();
+      for (const chip of await chips.all()) {
+        const value = (await chip.getAttribute("data-testid"))!.slice(`filter-${group}-`.length);
+        // An icon and the count: no name on view.
+        await expect(chip.locator("svg")).toHaveCount(1);
+        await expect(chip).toHaveText(/^\d+$/);
+        await expect(chip, `${value}'s tooltip`).toHaveAttribute("title", new RegExp(`^${value} \\(`));
+        await expect(chip).toHaveAccessibleName(new RegExp(`^${value}, \\d+ nodes?, `));
+      }
+    }
+    // A state's icon is the canvas's, in its color.
+    await expect(page.getByTestId("filter-state-blocked").locator('svg[data-state="blocked"]')).toHaveClass(/text-state-blocked/);
+    // Other groups still name their values.
+    await expect(page.getByTestId("filter-labels-ui")).toHaveText(/^ui\d+$/);
+    // Excluded, an icon chip still reads so: the minus, and its tooltip.
+    const bug = page.getByTestId("filter-kind-bug");
+    await bug.click();
+    await bug.click();
+    await expect(bug).toHaveAttribute("data-mode", "exclude");
+    await expect(bug).toHaveText(/^−\d+$/);
+    await expect(bug).toHaveAttribute("title", "bug (excluded: click to clear)");
+  });
+
   test("each chip names its state to assistive technology", async ({ page }) => {
     await visit(page, "?filter=1");
     const bug = page.getByTestId("filter-kind-bug");
