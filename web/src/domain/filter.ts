@@ -345,3 +345,33 @@ export function filterFromSearch(s: Record<string, unknown>): GraphFilter {
 // The route's validateSearch half: raw params in, only the valid filter
 // params out, normalized.
 export const parseFilterSearch = (s: Record<string, unknown>): FilterSearch => filterToSearch(filterFromSearch(s));
+
+// ── Results ─────────────────────────────────────────────────────────────────
+
+// Hits in the order the results list shows them (console#64): `order`'s,
+// the canvas's reading order. Hits it doesn't place yet (their layout is
+// still on its way) follow, by node number.
+export function orderHits(hits: Iterable<string>, order: readonly string[], graph: ProjectGraph): string[] {
+  const at = new Map(order.map((id, i) => [id, i]));
+  const num = (id: string) => Number(graph.nodes.get(id)?.number ?? 0);
+  return [...hits].sort((a, b) => (at.get(a) ?? Infinity) - (at.get(b) ?? Infinity) || num(a) - num(b));
+}
+
+// Which view toggle keeps each undrawn hit off the canvas (console#64), in
+// the whole-project view, where only the two toggles hide anything. The
+// node's own state says why: an open node is hidden only for having no
+// edge to a drawn node, so by Show unconnected, even when Show done would
+// happen to draw it by drawing a closed neighbor. A closed node is hidden
+// by Show done, or by both when Show done alone wouldn't draw it either.
+// `withDone` is what turning on Show done alone would draw.
+export type HiddenBy = "done" | "unconnected" | "both";
+
+export function hiddenBy(
+  undrawn: Iterable<string>,
+  closed: (id: string) => boolean,
+  withDone: ReadonlySet<string>,
+): Record<HiddenBy, string[]> {
+  const out: Record<HiddenBy, string[]> = { done: [], unconnected: [], both: [] };
+  for (const id of undrawn) out[!closed(id) ? "unconnected" : withDone.has(id) ? "done" : "both"].push(id);
+  return out;
+}

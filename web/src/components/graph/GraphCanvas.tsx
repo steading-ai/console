@@ -28,7 +28,7 @@ import { NodeSummary } from "./NodeSummary";
 import { AssigneeIcon, KindIcon, PriorityTag } from "./attributes";
 import { useSearchHighlights } from "./highlight";
 import { HoverCard, noteRest } from "@/components/ui/HoverCard";
-import { absolutePositions, anchoredViewport, chooseAnchor, fitPadding, sameViewport, type Viewport } from "./fit";
+import { absolutePositions, anchoredViewport, chooseAnchor, fitPadding, locateCenter, readingOrder, sameViewport, type Viewport } from "./fit";
 
 // The width of the colored bar down a card's left edge, which is what tells
 // states apart once the graph is zoomed out too far to read the cards.
@@ -50,6 +50,13 @@ interface CardData extends Record<string, unknown> {
   moving: boolean;
   // Not a hit for the filter: drawn faded, in place (console#12).
   dimmed: boolean;
+  // Nonzero while the card has just been located from the results list
+  // (console#64): a ring pulses round it once, replayed for each new value.
+  pulse: number;
+  // Its row in the results list is hovered: the card jumps (grows for a
+  // moment, in place) and holds a ring, so it can be found before the
+  // camera moves to it.
+  preview: boolean;
 }
 
 // Sized in pixels, not rem, so it is always HANDLE: nodeHandles gives
@@ -82,7 +89,7 @@ function nodeHandles(width: number, height: number, inset: number): NodeHandle[]
 const CARD_HANDLES = nodeHandles(CARD_WIDTH, CARD_HEIGHT, 1);
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
-  const { node, state, parent, focused, onChain, waiting, onOpen, moved, moving, dimmed } = data;
+  const { node, state, parent, focused, onChain, waiting, onOpen, moved, moving, dimmed, pulse, preview } = data;
   const style = stateStyle[state];
   const closed = state === "done" || state === "dropped";
   return (
@@ -97,16 +104,20 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       <div
         data-card
         data-dimmed={dimmed}
+        data-preview={preview || undefined}
         style={{ width: CARD_WIDTH, height: CARD_HEIGHT, paddingLeft: BAR_WIDTH + 8 }}
         className={cn(
           "relative isolate flex cursor-pointer flex-col justify-center gap-0.5 rounded-md border bg-surface py-1.5 pr-2.5 text-left transition-opacity duration-150 motion-reduce:transition-none",
           dimmed && "opacity-25",
           focused ? "border-accent ring-2 ring-accent/40" : onChain ? "border-accent/60" : "border-border hover:border-border-strong",
+          preview && "graph-preview graph-jump",
         )}
       >
         {/* The state's color washed over the card, behind its text: what
             carries the color once the graph is zoomed out past the bar. */}
         <span className={cn("pointer-events-none absolute inset-0 -z-10 rounded-[5px]", style.tint)} />
+        {/* Keyed on the pulse, so locating the same card again replays it. */}
+        {pulse > 0 && <span key={pulse} data-testid="card-located" className="graph-located pointer-events-none absolute -inset-1 rounded-lg" />}
         <span
           data-testid="state-bar"
           data-state={state}
@@ -163,25 +174,33 @@ interface BoxData extends Record<string, unknown> {
   depth: number;
   // Neither a hit nor around one: drawn faded (console#12).
   dimmed: boolean;
+  // As a card's: just located from the results list (console#64).
+  pulse: number;
+  // As a card's, but only the ring: a box can be most of the canvas, and
+  // growing it would cover its neighbors.
+  preview: boolean;
 }
 
 // An epic, drawn around the children it holds. Its own edges attach to its
 // sides, so a dependency on a whole epic reads as one.
 function Box({ data }: NodeProps<FlowNode<BoxData>>) {
-  const { node, state, focused, width, height, depth, dimmed } = data;
+  const { node, state, focused, width, height, depth, dimmed, pulse, preview } = data;
   const style = stateStyle[state];
   return (
     <div
       data-box
       data-dimmed={dimmed}
+      data-preview={preview || undefined}
       style={{ width, height }}
       className={cn(
         "rounded-lg border border-dashed transition-opacity duration-150 motion-reduce:transition-none",
         dimmed && "opacity-25",
+        preview && "graph-preview",
         depth % 2 === 0 ? "bg-surface-2/40" : "bg-surface-3/40",
         focused ? "border-accent" : "border-border-strong",
       )}
     >
+      {pulse > 0 && <span key={pulse} data-testid="card-located" className="graph-located pointer-events-none absolute -inset-1 rounded-xl" />}
       <Handle type="target" position={Position.Left} className={handle} />
       <div
         style={{ height: BOX_HEADER }}
@@ -226,6 +245,14 @@ const edgeTypes = { routed: RoutedEdge };
 const GRAPH_ANIMATION_MS = 340;
 // How long the camera takes to fit a filter's hits (console#65).
 const HITS_FIT_MS = 400;
+// Locating a node from the results list (console#64): the camera's glide,
+// the least zoom it leaves (card text is 11-12px at 1), how far a node too
+// big for the view is kept in from its edge, and how long the ring that
+// marks the node lasts (styles.css, .graph-located).
+const LOCATE_MS = 400;
+const LOCATE_ZOOM = 1;
+const LOCATE_MARGIN = 48;
+const LOCATE_PULSE_MS = 1200;
 
 export interface FitOptions {
   // Fit these nodes rather than the whole drawn graph.
@@ -313,9 +340,20 @@ export interface GraphCanvasProps {
   // and the references of the nodes it names, find-in-page style
   // (useSearchHighlights).
   highlight?: string;
+  // A node to center on, at a zoom where its text is legible, then mark
+  // with a brief ring (console#64): the results list's click. Each new key
+  // moves the camera once; a node not drawn is ignored. Like a user's move,
+  // it takes the camera from any fit on its way.
+  locate?: { id: string; key: number };
+  // Called with the drawn ids in reading order, top to bottom then left to
+  // right, whenever a layout lands: the results list's order.
+  onOrder?: (ids: string[]) => void;
+  // A node to point out without moving the camera: the results list's
+  // hovered row (console#64).
+  preview?: string;
 }
 
-function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", hits, fitHits, onHitsFitted, dimmed, highlight }: GraphCanvasProps) {
+function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", hits, fitHits, onHitsFitted, dimmed, highlight, locate, onOrder, preview }: GraphCanvasProps) {
   // The latest layout and the view it was computed for. ReactFlow stays
   // mounted across layouts, so its viewport, wherever the user (or a filter
   // camera) left it, survives a relayout.
@@ -362,7 +400,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       [...(inBox ?? [])].map(([c, p]) => `${c}<${p}`).sort().join(","),
     [drawn, visibleEdges, inBox],
   );
-  const { getViewport, setViewport } = useReactFlow();
+  const { getViewport, setViewport, setCenter } = useReactFlow();
   const fitClear = useFitClear(canvasRef, overlays);
   // Where the last automatic fit left the camera: while the viewport is
   // still there, the user hasn't moved it, whatever input they might have
@@ -436,6 +474,10 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
     refitHits.current = undefined;
     if (!ids) return;
     fitPending.current = false;
+    // The hits claim the camera: a locate on its way, or waiting for its
+    // layout, is dropped, as a user's gesture drops it.
+    pendingLocate.current = undefined;
+    locateToken.current++;
     const glide = cameraPlaced.current && !animating && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     cameraPlaced.current = true;
     const token = ++hitsToken.current;
@@ -456,6 +498,82 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [laid, fitHits]);
   useEffect(() => () => window.clearTimeout(hitsMoveEnd.current), []);
+  // Locating a node (console#64): center it, then ring it once the camera
+  // is there, so the eye finds it. A locate stays pending until the camera
+  // arrives: one asked for before a layout draws its node (a row listed
+  // just after a view toggle) runs once one does, and one a relayout lands
+  // in the middle of runs again on the new positions, rather than leaving
+  // the camera partway and ringing a card off center. Anything else that
+  // takes the camera drops it: a user's gesture, a hits fit, the zoom
+  // buttons, the minimap. A dropped locate never comes back.
+
+  const [pulse, setPulse] = useState<{ id: string; n: number } | undefined>();
+  const pulseEnd = useRef<number | undefined>(undefined);
+  const pendingLocate = useRef<{ id: string; key: number } | undefined>(undefined);
+  // The latest attempt's token: an attempt a retry has replaced settles
+  // without a say.
+  const locateToken = useRef(0);
+  const tryLocate = (l: Laid | undefined) => {
+    const want = pendingLocate.current;
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const placed = want && l?.layout.positions[want.id];
+    const at = want && l && absolutePositions(l.layout.positions, l.inBox).get(want.id);
+    if (!want || !l || !placed || !at || !rect) return;
+    const box = !!l.boxes?.has(want.id);
+    const size = box ? { width: placed.width ?? CARD_WIDTH, height: placed.height ?? CARD_HEIGHT } : { width: CARD_WIDTH, height: CARD_HEIGHT };
+    const zoom = Math.max(getViewport().zoom, LOCATE_ZOOM);
+    const center = locateCenter(at, size, rect, zoom, LOCATE_MARGIN);
+    const reduced = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    // The camera is taken from any fit on its way or waiting for a layout,
+    // as a user's gesture takes it. (The page drops a hits fit still to be
+    // asked for: see locate in the route.)
+    const token = ++hitsToken.current;
+    locateToken.current = token;
+    hitsInFlight.current = undefined;
+    refitHits.current = undefined;
+    fitPending.current = false;
+    cameraPlaced.current = true;
+    window.clearTimeout(hitsMoveEnd.current);
+    window.clearTimeout(pulseEnd.current);
+    setPulse(undefined);
+    closePopovers();
+    setCameraMoving(true);
+    void setCenter(center.x, center.y, { zoom, duration: reduced ? 0 : LOCATE_MS }).then((arrived) => {
+      // A retry on a newer layout (or a newer locate) has taken over.
+      if (token !== locateToken.current) return;
+      // Taken by another camera move that claims the camera (a hits fit, a
+      // gesture), which now owns it: dropped.
+      if (token !== hitsToken.current) {
+        pendingLocate.current = undefined;
+        return;
+      }
+      noteRest();
+      setCameraMoving(false);
+      pendingLocate.current = undefined;
+      // Cut short by a move that only moves the camera (the zoom buttons,
+      // the minimap): dropped too, with no ring on a card off center.
+      if (!arrived) return;
+      setPulse({ id: want.id, n: want.key });
+      pulseEnd.current = window.setTimeout(() => setPulse(undefined), LOCATE_PULSE_MS);
+    });
+  };
+  useEffect(() => {
+    pendingLocate.current = locate;
+    tryLocate(laid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locate?.key]);
+  useEffect(() => {
+    if (pendingLocate.current) tryLocate(laid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [laid]);
+  useEffect(() => () => window.clearTimeout(pulseEnd.current), []);
+  // The drawn ids in reading order, for the results list.
+  const onOrderRef = useRef(onOrder);
+  onOrderRef.current = onOrder;
+  useEffect(() => {
+    if (!laid) return;
+    onOrderRef.current?.(readingOrder(absolutePositions(laid.layout.positions, laid.inBox), CARD_HEIGHT / 2));
+  }, [laid]);
   useEffect(() => {
     if (!laid || !fitPending.current) return;
     fitPending.current = false;
@@ -523,6 +641,18 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       } else {
         stopAnimation();
       }
+      // A locate still on its way (console#64) runs again on this layout,
+      // once it renders: nothing else moves the camera meanwhile. If this
+      // layout doesn't draw its node, it is dropped, and the camera does
+      // what it would have.
+      if (pendingLocate.current && pendingLocate.current.id in l.positions) {
+        // The glide under way was aimed at the old positions: however it
+        // ends, the retry on this layout decides.
+        locateToken.current++;
+        setLaid(next);
+        return;
+      }
+      pendingLocate.current = undefined;
       // The filter's hits steer the camera (console#65): a relayout mid-fit
       // fits the same hits again; a view change frames the current hits.
       const hitsNow = hitsRef.current;
@@ -590,6 +720,8 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
             height,
             depth: depthOf(id),
             dimmed: !!dimmed?.has(id),
+            pulse: pulse?.id === id ? pulse.n : 0,
+            preview: id === preview,
           } satisfies BoxData,
           // Size and handles given, not left to be measured: see nodeHandles.
           width,
@@ -622,7 +754,11 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           moved,
           moving: animating || cameraMoving,
           dimmed: !!dimmed?.has(id),
+          pulse: pulse?.id === id ? pulse.n : 0,
+          preview: id === preview,
         } satisfies CardData,
+        // Above its neighbors while it jumps.
+        zIndex: id === preview ? 10 : undefined,
         // Size and handles given, not left to be measured: see nodeHandles.
         width: CARD_WIDTH,
         height: CARD_HEIGHT,
@@ -634,7 +770,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       });
     }
     return out;
-  }, [laid, graph, focus, chain, onSelect, moved, entering, animating, cameraMoving, dimmed]);
+  }, [laid, graph, focus, chain, onSelect, moved, entering, animating, cameraMoving, dimmed, pulse, preview]);
 
   const flowEdges = useMemo<FlowEdge[]>(
     () =>
@@ -673,9 +809,10 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         onSelect(n.id);
       }}
       onMoveStart={() => {
-        // A user's gesture takes the camera from any fit on its way.
+        // A user's gesture takes the camera from any fit or locate on its way.
         hitsToken.current++;
         hitsInFlight.current = undefined;
+        pendingLocate.current = undefined;
         closePopovers();
         setCameraMoving(true);
       }}

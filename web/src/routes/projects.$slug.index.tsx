@@ -27,8 +27,12 @@ import {
   filterHits,
   filterParams,
   filterToSearch,
+  hiddenBy,
   isEmpty,
+  matches,
   nextHitsFit,
+  orderHits,
+  type HiddenBy,
   type HitsFitState,
   parseFilterSearch,
   showsClosed,
@@ -36,6 +40,7 @@ import {
   type GraphFilter,
 } from "@/domain/filter";
 import { FilterPanel } from "@/components/graph/FilterPanel";
+import { FilterResults } from "@/components/graph/FilterResults";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { useNodeDetail, useProjectComments, useProjectGraph } from "@/services/skift/graph";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
@@ -199,6 +204,57 @@ function ProjectPage() {
     const asked = fitHitsRef.current;
     if (asked?.key === key) hitsFitState.current = { ...hitsFitState.current, hits: asked.ids.join(",") };
   };
+  // The results list (console#64): the drawn hits in the canvas's reading
+  // order, and the hits a view toggle keeps off the canvas, by toggle.
+  const [order, setOrder] = useState<string[]>([]);
+  const results = useMemo(() => (graph && lit ? orderHits(lit.hits, order, graph) : []), [graph, lit, order]);
+  const hidden = useMemo(() => {
+    if (!graph || !open || !filtering) return undefined;
+    const drawnNow = grouping?.ids ?? ids;
+    const undrawn = [...graph.nodes.values()].filter((n) => !drawnNow.has(n.id) && matches(n, filter, { graph, comments })).map((n) => n.id);
+    if (undrawn.length === 0) return { done: [], unconnected: [], both: [] };
+    // What turning on Show done alone would draw. Closed nodes a state
+    // filter already draws aren't kept off by Show done.
+    const shown = visibleIds(graph, { up: 0, down: 0, showClosed: true, showIsolated: !!search.isolated });
+    const withDone = search.flat ? shown : groupByParent(graph, shown).ids;
+    return hiddenBy(undrawn, (id) => !closedWanted && isClosed(graph.nodes.get(id)), withDone);
+  }, [graph, open, filtering, grouping, ids, search.flat, search.isolated, closedWanted, filter, comments]);
+  // The node the canvas was last centered on from the list. Camera position
+  // isn't address state, so neither is this; it goes with filter mode.
+  const [located, setLocated] = useState<{ id: string; key: number }>();
+  // The row under the pointer and the row with keyboard focus, whose node
+  // the canvas points out, the pointer's first.
+  const [hovered, setHovered] = useState<string>();
+  const [focusedRow, setFocusedRow] = useState<string>();
+  useEffect(() => {
+    if (open) return;
+    setLocated(undefined);
+    setHovered(undefined);
+    setFocusedRow(undefined);
+  }, [open]);
+  // A row can go while it is hovered or focused (the filter changes, or a
+  // refresh drops the hit), and then no leave or blur event comes: so each
+  // counts only while its node is still a drawn hit.
+  const drawnHit = (id: string | undefined) => (id && lit?.hits.has(id) ? id : undefined);
+  const previewed = drawnHit(hovered) ?? drawnHit(focusedRow);
+  // And once gone, they're forgotten: the row coming back later (typed back,
+  // or matching again) mustn't bring a preview with it the pointer or the
+  // keyboard has long since left.
+  useEffect(() => {
+    if (hovered && !lit?.hits.has(hovered)) setHovered(undefined);
+    if (focusedRow && !lit?.hits.has(focusedRow)) setFocusedRow(undefined);
+  }, [lit, hovered, focusedRow]);
+  // Locating takes the camera from the filter's hits, as a user's own move
+  // would: a hits fit still to come for this filter (waiting on comments,
+  // or on a layout that draws every hit) is dropped, and the filter counts
+  // as settled, so it doesn't pull the camera away once it would land.
+  const locate = (id: string) => {
+    hitsFitState.current = { ...hitsFitState.current, key: filterKey };
+    setFitHits(undefined);
+    setLocated((l) => ({ id, key: (l?.key ?? 0) + 1 }));
+  };
+  const showHidden = (by: HiddenBy) =>
+    set({ closed: by === "unconnected" ? search.closed : true, isolated: by === "done" ? search.isolated : true });
   const chain = useMemo(() => (graph && focus ? longestOpenChain(graph, focus) : []), [graph, focus]);
   // Another node in the panel starts at its top, however far down the last
   // one was read (console#58): on a change of the focused id, to or from
@@ -399,6 +455,9 @@ function ProjectPage() {
               fitHits={fitHits}
               onHitsFitted={onHitsFitted}
               highlight={search.q}
+              locate={located}
+              onOrder={setOrder}
+              preview={open ? previewed : undefined}
             />
           )}
           <Legend ref={legendRef} />
@@ -407,20 +466,39 @@ function ProjectPage() {
           <aside ref={panelRef} data-testid="graph-panel" data-graph-panel className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
             <CollapsedSections>
             {open ? (
-              <FilterPanel
-                graph={graph}
-                filter={filter}
-                hits={lit?.hits.size}
-                comments={commentsState}
-                drawn={(grouping?.ids ?? ids).size}
-                textFocus={textFocus}
-                takeTextFocus={takeText}
-                pendingText={pendingText}
-                onEdit={editFilter}
-                cancelText={cancelText}
-                onReset={resetFilter}
-                onClose={closeFilter}
-              />
+              <>
+                <FilterPanel
+                  graph={graph}
+                  filter={filter}
+                  hits={lit?.hits.size}
+                  comments={commentsState}
+                  drawn={(grouping?.ids ?? ids).size}
+                  textFocus={textFocus}
+                  takeTextFocus={takeText}
+                  pendingText={pendingText}
+                  onEdit={editFilter}
+                  cancelText={cancelText}
+                  onReset={resetFilter}
+                  onClose={closeFilter}
+                />
+                {lit && hidden && (
+                  <Section id="results" title={matchesTitle(lit.hits.size + hidden.done.length + hidden.unconnected.length + hidden.both.length)}>
+                    <FilterResults
+                      graph={graph}
+                      filter={filter}
+                      hits={results}
+                      hidden={hidden}
+                      comments={comments}
+                      current={drawnHit(located?.id)}
+                      onLocate={locate}
+                      onHover={setHovered}
+                      onFocusRow={setFocusedRow}
+                      onShow={showHidden}
+                      onReset={resetFilter}
+                    />
+                  </Section>
+                )}
+              </>
             ) : focusNode ? (
               <FocusPanel graph={graph} node={focusNode} chain={chain} onFocus={focusOn} />
             ) : (
@@ -436,6 +514,10 @@ function ProjectPage() {
     </div>
   );
 }
+
+// The results list's heading: every match, drawn or hidden by a view toggle,
+// so the hidden lines below it account for the rows it doesn't show.
+const matchesTitle = (n: number) => `${n} match${n === 1 ? "" : "es"}`;
 
 function Centered({ children }: { children: ReactNode }) {
   return <div className="flex h-full items-center justify-center p-6 text-center text-sm text-faint">{children}</div>;

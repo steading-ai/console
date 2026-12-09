@@ -123,3 +123,35 @@ export function anchoredViewport(viewport: Viewport, before: Point2, after: Poin
     zoom: viewport.zoom,
   };
 }
+
+// The filter's results list (console#64) reads like the canvas: top to
+// bottom, then left to right. Nodes whose tops are within `rowHeight` of the
+// first node of a row share that row, so cards ELK puts a few pixels apart
+// still read as one line.
+export function readingOrder(positions: Map<string, Point2>, rowHeight: number): string[] {
+  const byY = [...positions].sort(([a, p], [b, q]) => p.y - q.y || p.x - q.x || (a < b ? -1 : a > b ? 1 : 0));
+  const out: string[] = [];
+  let row: [string, Point2][] = [];
+  const flush = () => {
+    row.sort(([a, p], [b, q]) => p.x - q.x || p.y - q.y || (a < b ? -1 : a > b ? 1 : 0));
+    for (const [id] of row) out.push(id);
+    row = [];
+  };
+  for (const entry of byY) {
+    if (row.length > 0 && entry[1].y - row[0][1].y >= rowHeight) flush();
+    row.push(entry);
+  }
+  flush();
+  return out;
+}
+
+// Where to center the camera to locate a node (console#64), in canvas
+// coordinates: its middle, on each axis where it fits in the view at
+// `zoom` with `margin` screen pixels to spare. On an axis where it doesn't
+// (a large epic box), its start is kept `margin` in from the view's edge
+// instead, so its name, at its top left, is in view.
+export function locateCenter(at: Point2, size: { width: number; height: number }, view: { width: number; height: number }, zoom: number, margin: number): Point2 {
+  const axis = (start: number, length: number, room: number) =>
+    length * zoom <= room - 2 * margin ? start + length / 2 : start + (room / 2 - margin) / zoom;
+  return { x: axis(at.x, size.width, view.width), y: axis(at.y, size.height, view.height) };
+}
