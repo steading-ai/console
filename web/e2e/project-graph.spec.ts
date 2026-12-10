@@ -3318,6 +3318,10 @@ test.describe("collapsible sections", () => {
     await page.reload();
     await expect(toggleOf(page, "description")).toHaveAttribute("aria-expanded", "false");
     await expect(toggleOf(page, "comments")).toHaveAttribute("aria-expanded", "false");
+    // The other tab clears storage: this one follows, every section open.
+    await other.evaluate(() => localStorage.clear());
+    await expect(toggleOf(page, "description")).toHaveAttribute("aria-expanded", "true");
+    await expect(toggleOf(page, "comments")).toHaveAttribute("aria-expanded", "true");
     await other.close();
   });
 
@@ -4423,5 +4427,262 @@ test.describe("focusing an epic", () => {
     for (const k of [p.k1, p.k2]) await expect(card(page, k)).toHaveCount(0);
     // A child is no epic: with grouping off, nothing is boxed.
     await expect(card(page, p.epic)).toHaveCount(0);
+  });
+});
+
+// console#76: long chip groups stay in bounds. Each group folds from its
+// heading, which counts its values; a long one starts folded and, opened,
+// shows its most used values, in the facet's order, then "+N more".
+test.describe("filter groups", () => {
+  const gp = `${slug}-groups`;
+  // Forty labels, g01 to g40, on one node; g30 to g40 are on a second node
+  // too, so they're the most used though they sort last.
+  const labels = Array.from({ length: 40 }, (_, i) => `g${String(i + 1).padStart(2, "0")}`);
+  const popular = labels.slice(29);
+  let many: Filed;
+  let few: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", gp, "--slug", gp]);
+    many = create("carries every label", undefined, gp);
+    few = create("carries the popular labels", undefined, gp);
+    skift(["link", many.reference, few.reference, "-p", gp]);
+    skift(["update", many.reference, ...labels.flatMap((l) => ["--label", l]), "--kind", "bug", "-p", gp]);
+    skift(["update", few.reference, ...popular.flatMap((l) => ["--label", l]), "--kind", "chore", "-p", gp]);
+  });
+
+  const visit = async (page: Page, query = "") => {
+    await page.goto(`${state.baseURL}/projects/${gp}?filter=1${query}`);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+  };
+  const group = (page: Page, id: string) => page.getByTestId(`filter-group-${id}`);
+  const toggle = (page: Page, id: string) => group(page, id).getByTestId("filter-group-toggle");
+  const summary = (page: Page, id: string) => group(page, id).getByTestId("filter-group-summary");
+  // The chips shown: those past the cutoff are rendered too, each hidden
+  // until found.
+  const chips = (page: Page, id: string) => group(page, id).locator(`[data-testid^="filter-${id}-g"]:not([hidden] *)`);
+
+  test("forty labels: the group starts folded, its heading counts them, and opened it shows its twelve most used, by name, then +N more", async ({ page }) => {
+    await visit(page);
+    await expect(group(page, "labels")).toHaveAttribute("data-folded", "true");
+    await expect(toggle(page, "labels")).toHaveAttribute("aria-expanded", "false");
+    await expect(summary(page, "labels")).toHaveText("· 40");
+    await expect(chips(page, "labels").first()).toBeHidden();
+
+    await toggle(page, "labels").click();
+    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
+    await expect(chips(page, "labels")).toHaveCount(12);
+    // The twelve most used: the eleven on both nodes, then the first of the
+    // rest. They read by name, as every label does once shown.
+    const names = () => chips(page, "labels").evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("filter-labels-", "")));
+    expect(await names()).toEqual(["g01", ...popular]);
+    await expect(group(page, "labels").getByTestId("filter-labels--all")).toHaveText("+28 more");
+
+    await group(page, "labels").getByTestId("filter-labels--all").click();
+    await expect(chips(page, "labels")).toHaveCount(40);
+    expect(await names()).toEqual(labels);
+    await expect(group(page, "labels").getByTestId("filter-labels--all")).toHaveText("fewer");
+    await group(page, "labels").getByTestId("filter-labels--all").click();
+    await expect(chips(page, "labels")).toHaveCount(12);
+  });
+
+  test("the heading counts what's included and excluded, and a chosen value past the cutoff still shows", async ({ page }) => {
+    // g05 and g06 rank past the first twelve.
+    await visit(page, "&labels=g05,-g06");
+    await expect(summary(page, "labels")).toHaveText("· 40 · 1 included · 1 excluded");
+    await toggle(page, "labels").click();
+    await expect(group(page, "labels").getByTestId("filter-labels-g05")).toHaveAttribute("data-mode", "include");
+    await expect(group(page, "labels").getByTestId("filter-labels-g06")).toHaveAttribute("data-mode", "exclude");
+    await expect(chips(page, "labels")).toHaveCount(14);
+    await expect(group(page, "labels").getByTestId("filter-labels--all")).toHaveText("+26 more");
+    // A value past the cutoff not chosen stays behind "+N more".
+    await expect(group(page, "labels").getByTestId("filter-labels-g07")).toBeHidden();
+  });
+
+  test("folding a short group hides its chips and keeps its count; it stays folded after a reload, as an opened long group stays open", async ({ page }) => {
+    await visit(page, "&kind=bug");
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
+    await expect(group(page, "kind").getByTestId("filter-kind-bug")).toBeVisible();
+    await expect(summary(page, "kind")).toHaveText("· 2 · 1 included");
+
+    await toggle(page, "kind").click();
+    await expect(group(page, "kind").getByTestId("filter-kind-bug")).toBeHidden();
+    await expect(summary(page, "kind")).toHaveText("· 2 · 1 included");
+    await toggle(page, "labels").click();
+    await expect(chips(page, "labels").first()).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "true");
+    await expect(group(page, "kind").getByTestId("filter-kind-bug")).toBeHidden();
+    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
+    await expect(chips(page, "labels")).toHaveCount(12);
+    // Not in the address: the fold is this device's, not the filter's.
+    await expect(page).not.toHaveURL(/fold|collapse/);
+  });
+
+  test("epics, a line each, show their three most used, by number, then +N more, from four epics up, without starting folded", async ({ page }) => {
+    // Its own project: five epics with 1, 3, 1, 2 and 1 children.
+    const ep = `${slug}-groups-epics`;
+    skift(["project", "create", ep, "--slug", ep]);
+    const epics = [1, 3, 1, 2, 1].map((kids, i) => {
+      const epic = create(`epic ${i + 1}`, undefined, ep);
+      for (let k = 0; k < kids; k++) create(`child ${k + 1} of epic ${i + 1}`, epic, ep);
+      return epic;
+    });
+    const chip = (e: Filed) => group(page, "epic").getByTestId(`filter-epic-${e.number}`);
+    const shownEpics = () => group(page, "epic").locator('[data-testid^="filter-epic-"]:not([data-testid$="--all"]):not([hidden] *)');
+
+    await page.goto(`${state.baseURL}/projects/${ep}?filter=1&closed=1&isolated=1`);
+    await expect(group(page, "epic")).toHaveAttribute("data-folded", "false");
+    await expect(summary(page, "epic")).toHaveText("· 5");
+    // The three most used: epic 2 (3), epic 4 (2), then epic 1, the first
+    // of the ones. They read by number, as all five do once shown.
+    const shownIds = () => shownEpics().evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
+    await expect(shownEpics()).toHaveCount(3);
+    expect(await shownIds()).toEqual([epics[0], epics[1], epics[3]].map((e) => `filter-epic-${e.number}`));
+    await expect(group(page, "epic").getByTestId("filter-epic--all")).toHaveText("+2 more");
+    await group(page, "epic").getByTestId("filter-epic--all").click();
+    await expect(shownEpics()).toHaveCount(5);
+    expect(await shownIds()).toEqual(epics.map((e) => `filter-epic-${e.number}`));
+
+    // A chosen epic past the three still shows.
+    await page.goto(`${state.baseURL}/projects/${ep}?filter=1&closed=1&isolated=1&epic=${epics[4].number}`);
+    await group(page, "epic").getByTestId("filter-epic--all").click();
+    await expect(shownEpics()).toHaveCount(4);
+    await expect(chip(epics[4])).toHaveAttribute("data-mode", "include");
+    await expect(group(page, "epic").getByTestId("filter-epic--all")).toHaveText("+1 more");
+  });
+
+  test("a folded group's chips, and those past its cutoff, are still found by find-in-page, which shows them in place", async ({ page }) => {
+    await visit(page);
+    const body = group(page, "labels").locator("#filter-group-labels");
+    const g20 = group(page, "labels").getByTestId("filter-labels-g20");
+    await expect(group(page, "labels")).toHaveAttribute("data-folded", "true");
+    // Folded, and past the cutoff: both hidden until found, so the
+    // browser's find searches them.
+    await expect(body).toHaveAttribute("hidden", "until-found");
+    await expect(g20.locator("xpath=ancestor::*[@hidden][1]")).toHaveAttribute("hidden", "until-found");
+    await expect(g20).toBeAttached();
+
+    // What the browser does on a match in g20, in one task: from the
+    // innermost hidden ancestor out, it fires a bubbling beforematch at
+    // each, then removes its attribute.
+    const reveal = (chip: Element) => {
+      (window as unknown as { __found: Element }).__found = chip;
+      for (let el: Element | null = chip; el; el = el.parentElement) {
+        if (el.getAttribute("hidden") !== "until-found") continue;
+        el.dispatchEvent(new Event("beforematch", { bubbles: true }));
+        el.removeAttribute("hidden");
+      }
+    };
+    await g20.evaluate(reveal);
+    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
+    await expect(group(page, "labels").getByTestId("filter-labels--all")).toHaveText("fewer");
+    await expect(chips(page, "labels")).toHaveCount(40);
+    const names = await chips(page, "labels").evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("filter-labels-", "")));
+    expect(names).toEqual(labels);
+    // Both changes were kept.
+    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.filterGroup.labels")))!)).toEqual({ fold: "open", all: true });
+    // The match is still the element the browser found, where it was.
+    expect(await g20.evaluate((chip) => chip === (window as unknown as { __found: Element }).__found)).toBe(true);
+    await expect(g20).toBeVisible();
+  });
+
+  test("a match past the cutoff of a group that is open shows it all, and doesn't record a fold the reader never chose", async ({ page }) => {
+    // Five epics: open (it folds only past 12), but cut at three.
+    const fp2 = `${slug}-groups-epic-find`;
+    skift(["project", "create", fp2, "--slug", fp2]);
+    const epics = [3, 2, 1, 1, 1].map((kids, i) => {
+      const epic = create(`found epic ${i + 1}`, undefined, fp2);
+      for (let k = 0; k < kids; k++) create(`child ${k + 1} of found epic ${i + 1}`, epic, fp2);
+      return epic;
+    });
+    await page.goto(`${state.baseURL}/projects/${fp2}?filter=1&closed=1&isolated=1`);
+    const last = group(page, "epic").getByTestId(`filter-epic-${epics[4].number}`);
+    await expect(group(page, "epic")).toHaveAttribute("data-folded", "false");
+    await expect(last).toBeHidden();
+    await last.evaluate((chip) => {
+      for (let el: Element | null = chip; el; el = el.parentElement) {
+        if (el.getAttribute("hidden") !== "until-found") continue;
+        el.dispatchEvent(new Event("beforematch", { bubbles: true }));
+        el.removeAttribute("hidden");
+      }
+    });
+    await expect(last).toBeVisible();
+    await expect(group(page, "epic").getByTestId("filter-epic--all")).toHaveText("fewer");
+    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.filterGroup.epic")))!)).toEqual({ all: true });
+  });
+
+  test("the +N more control keeps keyboard focus and says whether it has shown all", async ({ page }) => {
+    await visit(page);
+    await toggle(page, "labels").click();
+    const all = group(page, "labels").getByTestId("filter-labels--all");
+    await expect(all).toHaveAttribute("aria-expanded", "false");
+    await expect(all).toHaveAttribute("aria-controls", "filter-group-labels");
+    await all.focus();
+    await page.keyboard.press("Enter");
+    await expect(all).toHaveText("fewer");
+    await expect(all).toHaveAttribute("aria-expanded", "true");
+    await expect(all).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(all).toHaveText("+28 more");
+    await expect(all).toBeFocused();
+  });
+
+  test("an untouched group doesn't fold under the reader when the stream brings it a thirteenth value", async ({ page }) => {
+    const tp = `${slug}-groups-grow`;
+    skift(["project", "create", tp, "--slug", tp]);
+    const a = create("twelve labels", undefined, tp);
+    const b = create("one more", undefined, tp);
+    skift(["link", a.reference, b.reference, "-p", tp]);
+    skift(["update", a.reference, ...labels.slice(0, 12).flatMap((l) => ["--label", l]), "-p", tp]);
+    await page.goto(`${state.baseURL}/projects/${tp}?filter=1`);
+    await expect(summary(page, "labels")).toHaveText("· 12");
+    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
+
+    skift(["update", b.reference, "--label", "g13", "-p", tp]);
+    await expect(summary(page, "labels")).toHaveText("· 13", { timeout: 5000 });
+    await page.waitForTimeout(300);
+    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
+    await expect(chips(page, "labels").first()).toBeVisible();
+  });
+
+  test("two tabs: a choice made in one isn't undone by the other, which follows it", async ({ page, context }) => {
+    await visit(page);
+    const other = await context.newPage();
+    await visit(other);
+    // In this tab, open Labels and show all of them.
+    await toggle(page, "labels").click();
+    await group(page, "labels").getByTestId("filter-labels--all").click();
+    await expect(chips(page, "labels")).toHaveCount(40);
+    // The other tab, opened before, follows; folding Kind there keeps it.
+    await expect(group(other, "labels")).toHaveAttribute("data-folded", "false");
+    await expect(chips(other, "labels")).toHaveCount(40);
+    await toggle(other, "kind").click();
+    await expect(group(other, "kind")).toHaveAttribute("data-folded", "true");
+    // And folding Labels there leaves its "show all" alone.
+    await toggle(other, "labels").click();
+    await other.close();
+    await page.reload();
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(group(page, "labels")).toHaveAttribute("data-folded", "true");
+    await toggle(page, "labels").click();
+    await expect(chips(page, "labels")).toHaveCount(40);
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "true");
+
+    // A change this tab hasn't heard of yet (a page gets no storage event
+    // for its own writes, so this stands in for another tab's not yet
+    // delivered): folding Labels here starts from what's stored, not from
+    // this tab's copy, so the stored "show all: false" survives.
+    await page.evaluate(() => localStorage.setItem("steading.graph.filterGroup.labels", JSON.stringify({ fold: "open", all: false })));
+    await toggle(page, "labels").click();
+    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.filterGroup.labels")))!)).toEqual({ fold: "closed", all: false });
+
+    // Another tab clears storage: this one follows, back to the defaults.
+    const third = await context.newPage();
+    await third.goto(`${state.baseURL}/projects/${gp}`);
+    await third.evaluate(() => localStorage.clear());
+    await third.close();
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
   });
 });

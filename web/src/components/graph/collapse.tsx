@@ -35,7 +35,8 @@ export function CollapsedSections({ children }: { children: ReactNode }) {
   // Another tab folded or unfolded something: follow it.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === KEY) setIds(stored());
+      // A null key: another tab cleared storage.
+      if (e.key === KEY || e.key === null) setIds(stored());
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
@@ -64,18 +65,20 @@ export function CollapseToggle({
   onToggle,
   controls,
   className,
+  testId = "section-toggle",
   children,
 }: {
   collapsed: boolean;
   onToggle: () => void;
   controls: string;
   className?: string;
+  testId?: string;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
-      data-testid="section-toggle"
+      data-testid={testId}
       aria-expanded={!collapsed}
       aria-controls={controls}
       onClick={onToggle}
@@ -102,7 +105,13 @@ export function useFoldedBody(ref: RefObject<HTMLElement | null>, collapsed: boo
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const onMatch = () => unfoldRef.current();
+    // Only a match in this element itself: beforematch bubbles, and one
+    // from a hidden element nested inside (a chip past a filter group's
+    // cutoff, console#76) is that element's to answer. A match inside this
+    // one fires here too, aimed at it.
+    const onMatch = (e: Event) => {
+      if (e.target === el) unfoldRef.current();
+    };
     el.addEventListener("beforematch", onMatch);
     return () => el.removeEventListener("beforematch", onMatch);
   }, [ref]);
