@@ -21,6 +21,12 @@ func unixReverseProxy(socketPath, stripPrefix string) http.Handler {
 	}
 	return &httputil.ReverseProxy{
 		Transport: transport,
+		// Flush every write at once. skift's WatchEvents and mill's
+		// WatchRuns are server streams: a message held in a buffer is an
+		// update the screen does not show (console#42). ReverseProxy
+		// already flushes a response of unknown length this way; this says
+		// so rather than rely on it.
+		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = "unix"

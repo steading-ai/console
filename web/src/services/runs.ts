@@ -5,10 +5,10 @@ import { NodeSchema, ProjectSchema } from "@/gen/skift/v1/skift_pb";
 import type { ConsoleRun } from "@/domain/run";
 import { useTransports } from "@/routes/__root";
 import { inspectOptions } from "@/services/mill/queries";
-import { getNodeOptions, listNodesOptions, SKIFT_POLL_INTERVAL_MS } from "@/services/skift/queries";
+import { getNodeOptions, listNodesOptions } from "@/services/skift/queries";
 
 // The runs index's bulk composition: one Inspect (mill), one GetNode
-// (skift, polled — no push channel yet, same as services/run.ts), and,
+// (skift, kept current by its stream, services/skift/watch.ts), and,
 // only when the run parked or waited on a gate, one ListNodes scoped to
 // that gate's labels (skift assigns no stable id the console can GetNode
 // by; see Approach). Mirrors services/run.ts's per-run composition, fanned
@@ -26,7 +26,6 @@ export function useConsoleRuns(summaries: RunSummary[]): { runs: ConsoleRun[]; p
     queries: summaries.map((s) => ({
       ...getNodeOptions(skift, { node: s.run?.nodeRef ?? "" }),
       enabled: !!s.run?.nodeRef,
-      refetchInterval: SKIFT_POLL_INTERVAL_MS,
     })),
   });
   const gates = useQueries({
@@ -36,7 +35,6 @@ export function useConsoleRuns(summaries: RunSummary[]): { runs: ConsoleRun[]; p
         pageSize: 20,
       }),
       enabled: !!s.run?.gateNodeId,
-      refetchInterval: SKIFT_POLL_INTERVAL_MS,
     })),
   });
 

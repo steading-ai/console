@@ -1,13 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useTransports } from "@/routes/__root";
 import { inspectOptions } from "@/services/mill/queries";
-import { getNodeOptions, getProjectOptions, SKIFT_POLL_INTERVAL_MS } from "@/services/skift/queries";
+import { getNodeOptions, getProjectOptions } from "@/services/skift/queries";
 import { composeLiveRun, type LiveRun } from "@/domain/run";
 
 // The run page's composition: mill's Inspect rides the global watch
-// invalidation (services/mill/watch.ts) so it needs no poll of its own;
-// skift has no push channel yet, so its two queries poll explicitly, the
-// same way Sidebar.tsx's reachability probe does. Returns undefined until
+// invalidation (services/mill/watch.ts) and skift's two queries ride
+// skift's (services/skift/watch.ts), so none polls. Returns undefined until
 // mill's half (run + workflow) is known — a run still selecting has no
 // workflow yet, and composeLiveRun has nothing to compose. See
 // domain/run.test.ts for the composition's own behaviour; this hook is thin
@@ -24,12 +23,10 @@ export function useConsoleRun(id: string): LiveRun | undefined {
   const nodeQuery = useQuery({
     ...getNodeOptions(skift, { node: nodeRef ?? "" }),
     enabled: !!nodeRef,
-    refetchInterval: SKIFT_POLL_INTERVAL_MS,
   });
   const projectQuery = useQuery({
     ...getProjectOptions(skift, { project: nodeRef?.split("#")[0] ?? "" }),
     enabled: !!nodeRef,
-    refetchInterval: SKIFT_POLL_INTERVAL_MS,
   });
 
   if (!run || !workflow || !nodeRef) return undefined;

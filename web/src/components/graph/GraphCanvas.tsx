@@ -72,7 +72,7 @@ const HANDLE = 6;
 // its size and its handles' bounds, until it measures it again. Without a
 // size it hides the node (visibility: hidden) for that frame, which under a
 // resting pointer is a mouseleave and closed the card's popover on every
-// poll (console#57); without handle bounds it draws none of the node's
+// refresh (console#57); without handle bounds it draws none of the node's
 // edges for that frame. So each node is given what React Flow would
 // measure: its size, as both `width`/`height` and `measured`, and where its
 // two handles sit (the left one on the left edge, the right one on the
@@ -368,7 +368,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // pan or zoom, a node is clicked (focusing or unfocusing redraws the
   // view), or a new layout lands (cards glide to new places). Cards close
   // their popovers on it, so none is left floating where its card used to
-  // be. Polls that don't change the graph's shape lay nothing out, so an
+  // be. Refreshes that don't change the graph's shape lay nothing out, so an
   // open popover rides through them (#57). Before anything moves, noteRest
   // records where the pointer rests: the browser will fire mouseenter on
   // whatever card moves under it, and HoverCard opens nothing for an enter
@@ -396,7 +396,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   }, [graph, drawn]);
 
   // Lay out again only when the set of drawn nodes, edges or boxes
-  // changes, not on every poll that returns the same shape.
+  // changes, not on every refresh that returns the same shape.
   const shapeKey = useMemo(
     () =>
       [...drawn].sort().join(",") +

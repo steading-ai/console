@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Home, Inbox, FolderKanban, Play, Cpu, Settings, Workflow, PanelLeftClose, PanelLeftOpen } from "lucide-react";
@@ -8,17 +7,23 @@ import { count } from "@/domain/attention";
 import { useTransports } from "@/routes/__root";
 import { useMillWatchState } from "@/services/mill/watch";
 import { DEFAULT_STATUSES, TERMINAL, statusOptions } from "@/services/mill/queries";
-import { reachabilityOptions, SKIFT_POLL_INTERVAL_MS } from "@/services/skift/queries";
+import { useSkiftWatchState } from "@/services/skift/watch";
 
 export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
   const transports = useTransports();
   const { stale: millStale, resynced: millResynced } = useMillWatchState();
   const millStatus = millResynced ? "resynced" : millStale ? "stale" : "ok";
-  const skiftOptions = useMemo(() => reachabilityOptions(transports.skift), [transports.skift]);
-  const skift = useQuery({
-    ...skiftOptions,
-    refetchInterval: SKIFT_POLL_INTERVAL_MS,
-  });
+  // skift's reachability is its stream's: live, or reconnecting.
+  const skiftWatch = useSkiftWatchState();
+  const skiftStatus = skiftWatch.stale
+    ? skiftWatch.ready
+      ? "reconnecting"
+      : "unreachable"
+    : skiftWatch.resynced
+      ? "resynced"
+      : skiftWatch.ready
+        ? "ok"
+        : "connecting";
   const status = useQuery(statusOptions(transports.mill, { statuses: DEFAULT_STATUSES }));
   const runsMoving = (status.data?.runs ?? []).filter((r) => r.run && !TERMINAL.has(r.run.status)).length;
 
@@ -68,7 +73,13 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
       </nav>
       {!collapsed && (
         <div className="mt-auto border-t border-border p-3 text-[11px] text-faint">
-          <div className="flex items-center justify-between"><span>skift</span><span className={skift.isError ? "text-bad" : "text-ok"}>●</span></div>
+          <div className="flex items-center justify-between" data-testid="sidebar-skift">
+            <span>skift</span>
+            <span className="flex items-center gap-1">
+              {skiftStatus !== "ok" && <span>{skiftStatus}</span>}
+              <span className={skiftWatch.stale ? "text-bad" : skiftStatus === "connecting" ? "text-faint" : "text-ok"}>●</span>
+            </span>
+          </div>
           <div className="flex items-center justify-between">
             <span>mill</span>
             <span className="flex items-center gap-1">

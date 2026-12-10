@@ -4,8 +4,6 @@ import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { QueryKey } from "@tanstack/react-query";
 import { GraphService, type GetNodeRequestSchema, type GetProjectRequestSchema, type ListNodesRequestSchema } from "@/gen/skift/v1/service_pb";
 
-export const SKIFT_POLL_INTERVAL_MS = 3000;
-
 export function nodeKey(input: MessageInitShape<typeof GetNodeRequestSchema>): QueryKey {
   return createConnectQueryKey({
     schema: GraphService.method.getNode,
@@ -40,17 +38,4 @@ export function projectKey(input: MessageInitShape<typeof GetProjectRequestSchem
 
 export function getProjectOptions(transport: Transport, input: MessageInitShape<typeof GetProjectRequestSchema>) {
   return createQueryOptions(GraphService.method.getProject, input, { transport });
-}
-
-// skift has no Health/WhoAmI RPC yet (service_pb.ts lists only
-// GraphService, WorkService, EventService). ListProjects with a page size
-// of one is the cheapest call with no required fields, so it stands in as
-// a reachability probe until skift files a real one; replace this with
-// that RPC's options once it exists.
-export function reachabilityOptions(transport: Transport) {
-  return createQueryOptions(
-    GraphService.method.listProjects,
-    { includeArchived: false, pageSize: 1 },
-    { transport },
-  );
 }
