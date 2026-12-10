@@ -528,6 +528,7 @@ function ProjectPage() {
                       comments={comments}
                       current={drawnHit(located?.id)}
                       onLocate={locate}
+                      onOpen={focusOn}
                       onHover={setHovered}
                       onFocusRow={setFocusedRow}
                       onShow={showHidden}

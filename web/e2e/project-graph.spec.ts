@@ -3481,6 +3481,26 @@ test.describe("filter results", () => {
     await expect(rows(page).nth(1)).toContainText(r.berry.reference);
   });
 
+  test("Focus a hit from the list: double-clicking the second row focuses its node and closes filter mode; Back reopens the filter", async ({ page }) => {
+    await visit(page, "?filter=1&labels=fruit");
+    const filtered = page.url();
+    const second = rows(page).nth(1);
+    await expect(second).toContainText(r.berry.reference);
+    await expect(second).toHaveAttribute("title", "Click to center the canvas on it; double-click to focus it");
+
+    await second.dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${r.berry.number}(&|$)`));
+    await expect(page).not.toHaveURL(/[?&]filter=/);
+    await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+    await expect(page.getByTestId("node-detail")).toContainText(r.berry.reference);
+
+    await page.goBack();
+    await expect(page).toHaveURL(filtered);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(rows(page)).toHaveCount(3);
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+  });
+
   test("Locate a hit without focusing it: the second row centers its card at a legible zoom and rings it", async ({ page }) => {
     await visit(page, "?filter=1&labels=fruit");
     const url = page.url();
