@@ -91,6 +91,61 @@ describe("visibleIds", () => {
   it("keeps a closed focus even when closed nodes are hidden", () => {
     expect([...visibleIds(g, { focus: "x", up: 0, down: 1, showClosed: false })]).toEqual(["x", "c"]);
   });
+
+  describe("focusing an epic", () => {
+    // epic ⊃ {k1, k2, lone, gone}; k1 ⊃ {g1, g2}. pre → epic → post;
+    // k1 → k2; g1 → out. lone has no edges; gone is done; other is unrelated.
+    //
+    //   pre ─► epic ─► post        k1 ─► k2        g1 ─► out
+    const tree = [
+      node("pre"),
+      node("epic"),
+      node("post"),
+      node("k1", { parentId: "epic" }),
+      node("k2", { parentId: "epic" }),
+      node("lone", { parentId: "epic" }),
+      node("gone", { parentId: "epic", status: Status.DONE }),
+      node("g1", { parentId: "k1" }),
+      node("g2", { parentId: "k1" }),
+      node("out"),
+      node("other"),
+    ];
+    const treeEdges = [blocks("pre", "epic"), blocks("epic", "post"), blocks("k1", "k2"), blocks("g1", "out")];
+    const t = buildGraph(tree, treeEdges);
+    const view = (focus: string, over: Partial<Parameters<typeof visibleIds>[1]> = {}) =>
+      [...visibleIds(t, { focus, up: 1, down: 1, showClosed: false, ...over })].sort();
+
+    it("draws every descendant, two levels deep, with its own neighborhood", () => {
+      expect(view("epic")).toEqual(["epic", "g1", "g2", "k1", "k2", "lone", "post", "pre"]);
+    });
+
+    it("leaves out unrelated nodes and a child's neighbors outside the epic", () => {
+      expect(view("epic")).not.toContain("other");
+      expect(view("epic")).not.toContain("out");
+    });
+
+    it("draws an edgeless child when unconnected nodes are shown, as a focus always shows them", () => {
+      expect(view("epic", { showIsolated: true })).toContain("lone");
+    });
+
+    it("hides an edgeless child when unconnected nodes are hidden, like any other node", () => {
+      // Being in the epic doesn't count as a connection yet.
+      const shown = view("epic", { showIsolated: false });
+      expect(shown).not.toContain("lone");
+      expect(shown).not.toContain("g2");
+      expect(shown).toContain("k1");
+    });
+
+    it("hides a done child unless done nodes are shown", () => {
+      expect(view("epic")).not.toContain("gone");
+      expect(view("epic", { showClosed: true })).toContain("gone");
+    });
+
+    it("does not pull in a focused child's siblings", () => {
+      expect(view("g2", { up: 0, down: 0 })).toEqual(["g2"]);
+      expect(view("k1", { up: 0, down: 0 })).toEqual(["g1", "g2", "k1"]);
+    });
+  });
 });
 
 describe("openBlockers and unblocks", () => {
@@ -161,6 +216,32 @@ describe("groupByParent", () => {
   it("leaves a parent with no visible child a plain node", () => {
     const grouping = groupByParent(g, new Set(["s", "epic"]));
     expect(grouping.boxes.size).toBe(0);
+  });
+
+  describe("within one node's subtree", () => {
+    // top ⊃ epic, so epic has an ancestor of its own; out blocks r.
+    const nested = buildGraph(
+      [node("top"), ...tree.map((n) => (n.id === "epic" ? node("epic", { status: Status.DONE, parentId: "top" }) : n)), node("out")],
+      [blocks("p", "q"), blocks("q", "r"), blocks("out", "r")],
+    );
+
+    it("boxes the subtree, nested, and leaves the rest flat", () => {
+      const grouping = groupByParent(nested, new Set(["epic", "p", "q", "r", "out", "s"]), "epic");
+      expect([...grouping.boxes].sort()).toEqual(["epic", "sub"]);
+      expect(Object.fromEntries(grouping.inBox)).toEqual({ p: "sub", q: "sub", sub: "epic", r: "epic" });
+    });
+
+    it("does not box the subtree's root in its own ancestors", () => {
+      const grouping = groupByParent(nested, new Set(["epic", "r"]), "epic");
+      expect(grouping.inBox.has("epic")).toBe(false);
+      expect(grouping.ids.has("top")).toBe(false);
+    });
+
+    it("leaves a root with no visible descendant a plain node", () => {
+      const grouping = groupByParent(nested, new Set(["epic", "out"]), "epic");
+      expect(grouping.boxes.size).toBe(0);
+      expect([...grouping.ids].sort()).toEqual(["epic", "out"]);
+    });
   });
 });
 

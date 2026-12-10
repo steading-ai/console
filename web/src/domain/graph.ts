@@ -116,11 +116,26 @@ export interface ViewOptions {
   showIsolated?: boolean;
 }
 
-// The ids the view draws.
+// Every node contained in `id`, at any depth: its children, theirs, and so
+// on. `id` itself is not included.
+function descendants(g: ProjectGraph, id: string): Set<string> {
+  return new Set(reach(g.children, id, Infinity).keys());
+}
+
+// The ids the view draws. Focusing an epic draws the work it contains too
+// (console#60): every descendant, on top of the focus's own neighborhood.
+// Descendants follow "show done" and "show unconnected" like any other
+// node. Only the focus's own neighborhood is followed; a child's blockers
+// outside the set are left to the card's hidden count.
 export function visibleIds(g: ProjectGraph, o: ViewOptions): Set<string> {
   let ids: Set<string>;
   if (o.focus && g.nodes.has(o.focus)) {
-    ids = new Set([o.focus, ...upstream(g, o.focus, o.up).keys(), ...downstream(g, o.focus, o.down).keys()]);
+    ids = new Set([
+      o.focus,
+      ...upstream(g, o.focus, o.up).keys(),
+      ...downstream(g, o.focus, o.down).keys(),
+      ...descendants(g, o.focus),
+    ]);
   } else {
     ids = new Set(g.nodes.keys());
   }
@@ -210,11 +225,19 @@ export interface Grouping {
 // drawn as a box whatever its own status or edges, since it is there as the
 // context its children sit in, not as a node in its own right; a closed or
 // unconnected epic would otherwise vanish and take the grouping with it.
-export function groupByParent(g: ProjectGraph, visible: Set<string>): Grouping {
+//
+// With `within`, only that node's own subtree is grouped: its visible
+// descendants sit in it and in the epics between, and it is boxed in none
+// of its own ancestors. Everything else is left flat. This is how a focused
+// epic draws as the container of its work with "group by epic" off
+// (console#60).
+export function groupByParent(g: ProjectGraph, visible: Set<string>, within?: string): Grouping {
   const ids = new Set(visible);
   const boxes = new Set<string>();
   const inBox = new Map<string, string>();
+  const inside = within === undefined ? undefined : descendants(g, within);
   for (const id of visible) {
+    if (inside && !inside.has(id)) continue;
     let child = id;
     let parent = g.nodes.get(child)?.parentId;
     const seen = new Set([child]);
@@ -223,6 +246,7 @@ export function groupByParent(g: ProjectGraph, visible: Set<string>): Grouping {
       boxes.add(parent);
       ids.add(parent);
       inBox.set(child, parent);
+      if (parent === within) break;
       child = parent;
       parent = g.nodes.get(child)?.parentId;
     }

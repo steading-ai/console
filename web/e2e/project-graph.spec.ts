@@ -61,9 +61,15 @@ function skift(args: string[]): unknown {
   return JSON.parse(execFileSync("skift", [...args, "--socket", state.skiftSocket, "-o", "json"]).toString());
 }
 
+// The ids of every node filed with a child: the epics, drawn as boxes.
+const parents = new Set<string>();
+
 function create(title: string, parent?: Filed, project = slug): Filed {
   const args = ["create", title, "--body", `${title}, for project-graph.spec.ts`, "-p", project, "--view", "summary"];
-  if (parent) args.push("--parent", parent.reference);
+  if (parent) {
+    args.push("--parent", parent.reference);
+    parents.add(parent.id);
+  }
   const n = (skift(args) as { nodes: { id: string; reference: string; number: string }[] }).nodes[0];
   return { id: n.id, reference: n.reference, number: Number(n.number) };
 }
@@ -585,8 +591,11 @@ for (const { project, nodes, label } of [
     test.fail(!!knownBugs[`popover ${label}`], `known bug, fixed by ${knownBugs[`popover ${label}`]}`);
     for (const n of nodes()) {
       // Each node in its own focused view: a small graph that fits whole,
-      // so no overlay sits on the card being hovered.
-      await openGraph(page, project(), `?focus=${n.number}&flat=1&closed=1&isolated=1`);
+      // so no overlay sits on the card being hovered. A focused epic is
+      // drawn as a box even when flat (console#60), and a box has no
+      // popover yet (console#59), so an epic is hovered as a card in the
+      // unfocused flat view.
+      await openGraph(page, project(), parents.has(n.id) ? "?flat=1&closed=1&isolated=1" : `?focus=${n.number}&flat=1&closed=1&isolated=1`);
       await card(page, n).hover();
       const popover = page.getByTestId("node-popover");
       await expect(popover).toBeVisible();
@@ -4336,5 +4345,83 @@ test.describe("live updates from skift's stream", () => {
     await openLive(page, project, n[0]);
     await expect(page.getByTestId("graph-footer")).toContainText(/^read .+, live$/);
     await expect(page.getByTestId("graph-footer")).not.toContainText("refreshed every");
+  });
+});
+
+// Focusing an epic draws the work it contains (console#60), with or without
+// grouping. A project of its own: the epic holds three open children, k1
+// blocking k2 and k3 with no edges at all, and a done one; outside it, out
+// blocks k2 and other stands unrelated.
+//   epic ⊃ { k1 ─► k2, k3, gone(done) }
+//   out ─► k2          other
+test.describe("focusing an epic", () => {
+  async function epicProject(tag: string) {
+    const project = `${slug}-epic-${tag}-${(cameraProjects++).toString(36)}`;
+    skift(["project", "create", project, "--slug", project]);
+    const epic = create("the epic", undefined, project);
+    const [k1, k2, k3, gone] = ["child one", "child two", "child three, unconnected", "child done"].map((t) =>
+      create(t, epic, project),
+    );
+    const out = create("outside blocker", undefined, project);
+    const other = create("unrelated", undefined, project);
+    skift(["link", k1.reference, k2.reference, "-p", project]);
+    skift(["link", out.reference, k2.reference, "-p", project]);
+    skift(["complete", gone.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
+    return { project, epic, k1, k2, k3, gone, out, other };
+  }
+
+  test("Focus an epic without grouping: it is drawn as the box of its children", async ({ page }) => {
+    const p = await epicProject("flat");
+    await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.epic.number}&flat=1`);
+    await expect(page.getByLabel("group by epic")).not.toBeChecked();
+    const box = card(page, p.epic);
+    await expect(box).toBeVisible();
+    await expect(box.locator("[data-box]"), "the epic is drawn as a box").toBeAttached();
+    for (const k of [p.k1, p.k2, p.k3]) {
+      await expect(card(page, k)).toBeVisible();
+      expect(await within(card(page, k), box), `${k.reference} inside the epic's box`).toBe(true);
+    }
+    await expect(edge(page, p.k1, p.k2)).toBeAttached();
+    // Show done is off, the unrelated node is outside the epic, and a
+    // child's blocker outside it is counted on the card, not drawn.
+    await expect(card(page, p.gone)).toHaveCount(0);
+    await expect(card(page, p.other)).toHaveCount(0);
+    await expect(card(page, p.out)).toHaveCount(0);
+    await expect(card(page, p.k2)).toContainText("+1 hidden");
+
+    await page.getByLabel("show done").check();
+    await expect(card(page, p.gone)).toBeVisible();
+  });
+
+  test("Focus an epic with grouping: its children sit in its box", async ({ page }) => {
+    const p = await epicProject("grouped");
+    await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.epic.number}`);
+    const box = card(page, p.epic);
+    await expect(box).toBeVisible();
+    for (const k of [p.k1, p.k2, p.k3]) {
+      await expect(card(page, k)).toBeVisible();
+      expect(await within(card(page, k), box), `${k.reference} inside the epic's box`).toBe(true);
+    }
+    await expect(card(page, p.other)).toHaveCount(0);
+  });
+
+  test("An unconnected child shows while its epic is focused", async ({ page }) => {
+    const p = await epicProject("isolated");
+    // A focus always shows unconnected nodes and hides the toggle, so k3
+    // is drawn because it is in the epic, whatever the address's isolated
+    // param. Being in an epic doesn't count as a connection when nothing
+    // is focused; that rule is a later node's.
+    await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.epic.number}&flat=1`);
+    await expect(page.getByLabel("show unconnected")).toHaveCount(0);
+    await expect(card(page, p.k3)).toBeVisible();
+  });
+
+  test("Focusing a child does not pull in its siblings", async ({ page }) => {
+    const p = await epicProject("child");
+    await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.k3.number}&flat=1`);
+    await expect(card(page, p.k3)).toBeVisible();
+    for (const k of [p.k1, p.k2]) await expect(card(page, k)).toHaveCount(0);
+    // A child is no epic: with grouping off, nothing is boxed.
+    await expect(card(page, p.epic)).toHaveCount(0);
   });
 });

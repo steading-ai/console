@@ -188,7 +188,14 @@ function ProjectPage() {
         : new Set<string>(),
     [graph, focus, search.up, search.down, closedWanted, search.isolated],
   );
-  const grouping = useMemo(() => (graph && !search.flat ? groupByParent(graph, ids) : undefined), [graph, ids, search.flat]);
+  // "Group by epic" boxes every epic. With it off, a focused epic is still
+  // drawn as the box of its own work (console#60); the rest stays flat.
+  const grouping = useMemo(() => {
+    if (!graph) return undefined;
+    if (!search.flat) return groupByParent(graph, ids);
+    if (focus && graph.children.has(focus)) return groupByParent(graph, ids, focus);
+    return undefined;
+  }, [graph, ids, search.flat, focus]);
   const lit = useMemo(
     () =>
       graph && filtering
