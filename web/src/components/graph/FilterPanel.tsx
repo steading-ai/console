@@ -14,11 +14,21 @@ import {
 } from "@/domain/filter";
 import { kindGlyph, shortPrincipal } from "./attributes";
 import { stateStyle } from "./state";
-import { CollapseToggle, useCollapsed } from "./collapse";
+import { CollapseToggle, useCollapsed, useFoldedBody } from "./collapse";
 import { cn } from "@/components/ui/cn";
+import { readPref, usePref, writePref, type PrefValue } from "@/components/ui/prefs";
 
 // How long typing pauses before the text reaches the address.
 const TEXT_DEBOUNCE_MS = 300;
+
+// A chip group with more values than this is long (console#76): it starts
+// collapsed until this device's user opens it, and open, it shows this
+// many chips, the most used first, plus a "+N more" that shows the rest.
+export const LONG_GROUP = 12;
+// Epic chips name the epic's title, so each takes a line of its own: the
+// group shows its three most used, then "+N more", from four epics up.
+// It still starts folded only past LONG_GROUP.
+const SHOWN_EPICS = 3;
 
 interface Option<T> {
   value: T;
@@ -179,33 +189,19 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
         {facets.map(
           ({ key, title, options: opts, icon }) =>
             opts.length > 0 && (
-              <Group key={key} title={title} extra={key === "labels" && <LabelsModePicker value={filter.labels.mode} onChange={(m) => onEdit((f) => (f.labels.mode = m))} />}>
-                {opts.map((o) => (
-                  <Chip
-                    key={String(o.value)}
-                    testId={`filter-${key}-${o.value}`}
-                    mode={modeOf(filter[key] as Facet<string | number>, o.value)}
-                    label={o.label}
-                    icon={icon?.(o.value)}
-                    count={o.count}
-                    onClick={() => onEdit((f) => cycleValue(f[key] as Facet<string | number>, o.value))}
-                  />
-                ))}
-              </Group>
+              <ChipGroup
+                key={key}
+                id={key}
+                title={title}
+                options={opts}
+                facet={filter[key] as Facet<string | number>}
+                icon={icon}
+                extra={key === "labels" && <LabelsModePicker value={filter.labels.mode} onChange={(m) => onEdit((f) => (f.labels.mode = m))} />}
+                onCycle={(v) => onEdit((f) => cycleValue(f[key] as Facet<string | number>, v))}
+              />
             ),
         )}
-        <Group title="Gates">
-          <Segmented<GateMode>
-            name="gate"
-            value={filter.gate}
-            choices={[
-              ["any", "any"],
-              ["only", "gates only"],
-              ["none", "no gates"],
-            ]}
-            onChange={(g) => onEdit((f) => (f.gate = g))}
-          />
-        </Group>
+        <GateGroup value={filter.gate} onChange={(g) => onEdit((f) => (f.gate = g))} />
       </div>
     </div>
   );
@@ -301,14 +297,221 @@ function TextBox({
   );
 }
 
-function Group({ title, extra, children }: { title: string; extra?: ReactNode; children: ReactNode }) {
+// How this device shows one filter group (console#76), a per-device view
+// preference (ADR-005), one key per group: whether its user folded or
+// opened it (unset: the group's default, folded if long), and whether a
+// long group shows all its chips. Not the URL: it changes how the panel is
+// laid out, never what the filter is.
+// Stored as { fold?: "open" | "closed", all?: boolean }; anything else in
+// it is ignored. Read once per group: the heading and the chips share it.
+type GroupView = ReturnType<typeof useGroupView>;
+
+type StoredView = Record<string, PrefValue>;
+
+// The view as stored now. Another tab may have changed it since this one
+// read it, so a change starts from here, not from this tab's copy (as
+// console#52's sections do).
+function deviceStorage(): Storage | undefined {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+function storedView(key: string): StoredView {
+  return readPref<StoredView>(deviceStorage(), key, {});
+}
+
+function useGroupView(id: string, long: boolean) {
+  const key = `steading.graph.filterGroup.${id}` as const;
+  const [view, setView] = usePref<StoredView>(key, {});
+  // Untouched, a group is folded if it was long when it first showed, and
+  // stays so: values arriving or going (the stream, console#42) never fold
+  // or open it under the reader. Only the reader's own choice moves it.
+  const [longAtFirst] = useState(long);
+  // Another tab changed it: follow.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      // A null key: another tab cleared storage.
+      if (e.key === key || e.key === null) setView(storedView(key));
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [key, setView]);
+  // Stored at once, not when React next commits: a find-in-page match
+  // reveals a chip past the cutoff and its folded group in one go, and the
+  // second change must build on the first.
+  const write = (patch: StoredView) => {
+    const next = { ...storedView(key), ...patch };
+    writePref(deviceStorage(), key, next);
+    setView(next);
+  };
+  const folded = view.fold === "open" ? false : view.fold === "closed" ? true : longAtFirst;
+  return {
+    folded,
+    all: view.all === true,
+    toggleFold: () => write({ fold: folded ? "open" : "closed" }),
+    unfold: () => write({ fold: "open" }),
+    showAll: (all: boolean) => write({ all }),
+  };
+}
+
+// One facet's chips, in the facet's order. Long, it starts folded. Past its
+// cutoff (LONG_GROUP, or SHOWN_EPICS for epics), it shows that many of its
+// most used values, and every chosen one wherever it ranks, then "+N more".
+// Its heading counts the values, and how many are included and excluded,
+// so a folded group never hides an active filter.
+function ChipGroup({
+  id,
+  title,
+  options: opts,
+  facet,
+  icon,
+  extra,
+  onCycle,
+}: {
+  id: string;
+  title: string;
+  options: Option<string | number>[];
+  facet: Facet<string | number>;
+  icon?: (value: string | number) => ReactNode;
+  extra?: ReactNode;
+  onCycle: (value: string | number) => void;
+}) {
+  const long = opts.length > LONG_GROUP;
+  const view = useGroupView(id, long);
+  const { all, showAll } = view;
+  // How many chips it shows before "+N more".
+  const cutoff = id === "epic" ? SHOWN_EPICS : LONG_GROUP;
+  const cut = opts.length > cutoff;
+  const included = facet.include.length;
+  const excluded = facet.exclude.length;
+  const summary = [String(opts.length), included > 0 && `${included} included`, excluded > 0 && `${excluded} excluded`].filter(Boolean).join(" · ");
+  // Past its cutoff, use picks which values show: the most used (the
+  // facet's own order breaks ties), and every chosen one. They show in the
+  // facet's order (labels by name, epics by number), as all of them do
+  // once shown, so a value is found where it reads.
+  const chosen = (v: string | number) => facet.include.includes(v) || facet.exclude.includes(v);
+  const top = new Set(
+    [...opts]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, cutoff)
+      .map((o) => o.value),
+  );
+  const inCut = (o: Option<string | number>) => top.has(o.value) || chosen(o.value);
+  const more = opts.filter((o) => !inCut(o)).length;
+  // Every chip is rendered, in the facet's order, each in a slot of its own
+  // that stays put: those past the cutoff are hidden "until found", so the
+  // browser's find-in-page still finds them and, on a match, the group
+  // shows all, with the matched chip still the element the browser found
+  // (its highlight and scroll position hold). Spacing is each chip's own
+  // margin, so a hidden slot takes no room.
   return (
-    <section>
-      <div className="flex items-center gap-2">
-        <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">{title}</h3>
-        {extra && <span className="ml-auto">{extra}</span>}
+    <Group id={id} view={view} title={title} summary={summary} extra={extra}>
+      <div className="-mb-1 flex min-w-0 flex-wrap">
+        {opts.map((o) => (
+          <ChipSlot key={String(o.value)} hidden={cut && !all && !inCut(o)} onFound={() => showAll(true)}>
+            <Chip
+              testId={`filter-${id}-${o.value}`}
+              mode={modeOf(facet, o.value)}
+              label={o.label}
+              icon={icon?.(o.value)}
+              count={o.count}
+              onClick={() => onCycle(o.value)}
+            />
+          </ChipSlot>
+        ))}
+        {cut && more > 0 && (
+          // One control that stays where it is, so keyboard focus does too.
+          // Its test id can't be a value's: a value never starts with "-".
+          <button
+            data-testid={`filter-${id}--all`}
+            aria-expanded={all}
+            aria-controls={`filter-group-${id}`}
+            onClick={() => showAll(!all)}
+            className="mb-1 rounded px-1.5 py-0.5 text-[11px] text-accent hover:underline"
+          >
+            {all ? "fewer" : `+${more} more`}
+          </button>
+        )}
       </div>
-      <div className="mt-1 flex flex-wrap gap-1">{children}</div>
+    </Group>
+  );
+}
+
+// One chip's place in its group: hidden until found while it is past the
+// cutoff; a find-in-page match inside fires beforematch, and the group
+// shows all.
+function ChipSlot({ hidden, onFound, children }: { hidden: boolean; onFound: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useFoldedBody(ref, hidden, onFound);
+  return (
+    <span ref={ref} className="flex max-w-full min-w-0">
+      <span className="mr-1 mb-1 flex max-w-full min-w-0">{children}</span>
+    </span>
+  );
+}
+
+// The gates control, folding like the chip groups; folded, its heading says
+// which choice holds unless it is "any".
+function GateGroup({ value, onChange }: { value: GateMode; onChange: (g: GateMode) => void }) {
+  const view = useGroupView("gates", false);
+  return (
+    <Group id="gates" view={view} title="Gates" summary={value === "only" ? "gates only" : value === "none" ? "no gates" : undefined}>
+      <Segmented<GateMode>
+        name="gate"
+        value={value}
+        choices={[
+          ["any", "any"],
+          ["only", "gates only"],
+          ["none", "no gates"],
+        ]}
+        onChange={onChange}
+      />
+    </Group>
+  );
+}
+
+// A filter group: its heading folds it (console#76, with console#52's
+// toggle), and says what it holds; the body stays findable while folded.
+function Group({
+  id,
+  view,
+  title,
+  summary,
+  extra,
+  children,
+}: {
+  id: string;
+  view: GroupView;
+  title: string;
+  summary?: string;
+  extra?: ReactNode;
+  children: ReactNode;
+}) {
+  const { folded, toggleFold, unfold } = view;
+  const body = useRef<HTMLDivElement>(null);
+  useFoldedBody(body, folded, unfold);
+  const bodyId = `filter-group-${id}`;
+  return (
+    <section data-testid={`filter-group-${id}`} data-folded={folded}>
+      <div className="flex items-center gap-2">
+        <h3 className="min-w-0 flex-1 text-[11px] font-semibold tracking-wide text-muted uppercase">
+          <CollapseToggle collapsed={folded} onToggle={toggleFold} controls={bodyId} testId="filter-group-toggle">
+            <span>{title}</span>
+            {summary && (
+              <span data-testid="filter-group-summary" className="truncate font-normal tracking-normal normal-case text-faint">
+                · {summary}
+              </span>
+            )}
+          </CollapseToggle>
+        </h3>
+        {extra && <span className="shrink-0">{extra}</span>}
+      </div>
+      <div ref={body} id={bodyId} className="mt-1 flex flex-wrap gap-1">
+        {children}
+      </div>
     </section>
   );
 }
