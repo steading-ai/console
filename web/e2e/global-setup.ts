@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRun, waitForAbandoned, waitForDone } from "./lib/run";
-import { startServices, stopByPid, stopServices, type Services } from "./services";
+import { startServices, stopByPid, stopServices, waitForListenAddr, type Services } from "./services";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..");
@@ -74,34 +74,6 @@ export interface State {
   skiftPid: number;
   millPid: number;
   steadingPid: number;
-}
-
-// waitForListenAddr reads steading's own startup log line ("steading
-// starting" ... addr=<addr>, cmd/steading/main.go) off stdout — the
-// binary's own onListen hook is a Go-test-only seam, not something a
-// spawned subprocess can reach into.
-function waitForListenAddr(child: ChildProcess, timeoutMs: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let out = "";
-    const timer = setTimeout(
-      () => reject(new Error(`steading: no listen address within ${timeoutMs}ms: ${out}`)),
-      timeoutMs,
-    );
-    const onData = (c: Buffer) => {
-      out += c.toString();
-      const m = out.match(/msg="steading starting".*addr=(\S+)/);
-      if (m) {
-        clearTimeout(timer);
-        child.stdout?.off("data", onData);
-        resolve(m[1]);
-      }
-    };
-    child.stdout?.on("data", onData);
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`steading exited ${code} before logging its address: ${out}`));
-    });
-  });
 }
 
 // createNode files one node under PROJECT and returns its reference.

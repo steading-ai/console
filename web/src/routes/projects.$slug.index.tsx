@@ -43,6 +43,7 @@ import { FilterPanel } from "@/components/graph/FilterPanel";
 import { FilterResults } from "@/components/graph/FilterResults";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { useNodeDetail, useProjectComments, useProjectGraph } from "@/services/skift/graph";
+import { useSkiftWatchState } from "@/services/skift/watch";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
 import { PANEL_HIGHLIGHT, firstMatch, useMarkedText } from "@/components/graph/highlight";
 import { namesNode, searchTerms, textMatches } from "@/domain/search";
@@ -547,8 +548,8 @@ function ProjectPage() {
               <SummaryPanel graph={graph} shown={ids.size} onFocus={focusOn} />
             )}
             </CollapsedSections>
-            <div className="border-t border-border px-4 py-2 text-[10px] text-faint">
-              read {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "—"}, refreshed every 15s
+            <div className="border-t border-border px-4 py-2 text-[10px] text-faint" data-testid="graph-footer">
+              read {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "—"}, <StreamState />
             </div>
           </aside>
         )}
@@ -822,6 +823,28 @@ interface PanelSearch {
   query: string;
   body: boolean;
   comments: boolean;
+}
+
+// What the footer says about skift's stream (console#42): live while it
+// holds a position, reconnecting while it is down (changes made meanwhile
+// arrive once it is back), unreachable while it has never connected, and
+// resynced for a moment after its cursor was refused and everything was
+// read again.
+function StreamState() {
+  const { ready, stale, resynced } = useSkiftWatchState();
+  const state = stale ? (ready ? "reconnecting" : "unreachable") : resynced ? "resynced" : ready ? "live" : "connecting";
+  const [label, tone] = {
+    reconnecting: ["reconnecting to skift", "text-bad"],
+    unreachable: ["can't reach skift, retrying", "text-bad"],
+    resynced: ["live, resynced with skift", "text-ok"],
+    live: ["live", "text-ok"],
+    connecting: ["connecting to skift", ""],
+  }[state];
+  return (
+    <span data-testid="stream-state" data-state={state} className={tone}>
+      {label}
+    </span>
+  );
 }
 
 function FocusPanel({

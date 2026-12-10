@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { StoreService } from "@/gen/mill/v1/store_pb";
+import { useWhileShown } from "@/services/visible";
 import { runKey, runsKey, inboxKey, homeKey, historyKey, listWorkflowsKey, costKey, endedRunsKey } from "./queries";
 
 // docs/adrs/004: watch.ts reads mill's WatchRuns stream. It opens the
@@ -116,7 +117,10 @@ export function createMillWatch({ client, queryClient }: CreateMillWatchOptions)
   }
 
   async function run(signal: AbortSignal) {
-    while (!stopped) {
+    // Checks its own signal, not `stopped`: a stop and a start can come
+    // back to back (StrictMode, or a tab hidden and shown), and the aborted
+    // loop must not carry on beside the new one.
+    while (!signal.aborted) {
       try {
         let first = true;
         for await (const response of client.watchRuns({ cursor }, { signal })) {
@@ -131,10 +135,10 @@ export function createMillWatch({ client, queryClient }: CreateMillWatchOptions)
             markReady();
           }
         }
-        if (stopped) return;
+        if (signal.aborted) return;
         await handleDrop();
       } catch (err) {
-        if (stopped) return;
+        if (signal.aborted) return;
         if (ConnectError.from(err).code === Code.FailedPrecondition) {
           resync();
         } else {
@@ -174,8 +178,9 @@ export function createMillWatch({ client, queryClient }: CreateMillWatchOptions)
   };
 }
 
-// The one place a MillWatchEngine is mounted: useMillWatch owns it, starts
-// it on mount and stops it on unmount. Every other consumer reads its state
+// The one place a MillWatchEngine is mounted: useMillWatch owns it and runs
+// it while the tab is shown (useWhileShown: hidden tabs give their
+// connections back, and resume from the cursor). Every other consumer reads its state
 // through MillWatchContext/useMillWatchState instead of calling this again
 // — a second call would open a second stream of mill.
 export function useMillWatch(
@@ -188,10 +193,7 @@ export function useMillWatch(
   }
   const engine = engineRef.current;
 
-  useEffect(() => {
-    engine.start();
-    return () => engine.stop();
-  }, [engine]);
+  useWhileShown(engine);
 
   return useSyncExternalStore(engine.subscribe, engine.getState);
 }

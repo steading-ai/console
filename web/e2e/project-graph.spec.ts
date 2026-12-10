@@ -9,11 +9,14 @@
 // e is a gate (assignee_kind user), c is explicitly an agent's, the rest
 // are unset (agent-eligible). Kinds: e is a bug, c a spike, d a chore, b
 // explicitly a task, the rest filed with skift's default.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { fromBinary } from "@bufbuild/protobuf";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { GetNodeRequestSchema, View } from "../src/gen/skift/v1/service_pb";
+import { GetNodeRequestSchema, View, WatchEventsRequestSchema } from "../src/gen/skift/v1/service_pb";
 import type { State } from "./global-setup";
+import { stopProcess, waitForListenAddr } from "./services";
 import { expectFullLineHeight, expectNoHorizontalOverflow, expectNoOverlap, expectNotClipped, expectWithin } from "./lib/layout";
 
 const state = JSON.parse(process.env.STEADING_E2E_STATE ?? "{}") as State;
@@ -1111,17 +1114,16 @@ test("a refresh that changes the hovered node updates its open popover in place"
   const watched = await watchPopover(page, n[0]);
 
   // Priority, a label and the description at once, then the state.
+  // No refetch is asked for: skift's stream brings the change (console#42).
   skift(["update", n[0].reference, "--priority", "p0", "--label", "popover-live", "--body", "a description rewritten while hovered", "-p", project]);
-  await refetch(page);
-  await expect(popover.getByTestId("node-tags")).toContainText("P0", { timeout: 20000 });
+  await expect(popover.getByTestId("node-tags")).toContainText("P0", { timeout: 5000 });
   await expect(popover.getByTestId("node-tags")).toContainText("popover-live");
   await expect(popover).toContainText("a description rewritten while hovered");
   // The card shows it too, so the graph data really did refresh.
   await expect(card(page, n[0])).toContainText("P0");
 
   skift(["hold", n[0].reference, "--reason", "parked while hovered", "-p", project]);
-  await refetch(page);
-  await expect(popover).toContainText("held", { timeout: 20000 });
+  await expect(popover).toContainText("held", { timeout: 5000 });
   await page.waitForTimeout(500);
   expect(await watched()).toEqual(untouched);
 });
@@ -1133,8 +1135,7 @@ test("a refresh that changes another node leaves the open popover alone", async 
   const watched = await watchPopover(page, n[0]);
 
   skift(["update", n[1].reference, "--priority", "p0", "-p", project]);
-  await refetch(page);
-  await expect(card(page, n[1])).toContainText("P0", { timeout: 20000 });
+  await expect(card(page, n[1])).toContainText("P0", { timeout: 5000 });
   await page.waitForTimeout(500);
   expect(await watched()).toEqual(untouched);
 });
@@ -1145,8 +1146,7 @@ test("a refresh that takes the hovered node off the canvas closes its popover", 
   await openPopover(page, n[2]);
 
   skift(["drop", n[2].reference, "--reason", "no_longer_relevant", "-p", project]);
-  await refetch(page);
-  await expect(card(page, n[2])).toHaveCount(0, { timeout: 20000 });
+  await expect(card(page, n[2])).toHaveCount(0, { timeout: 5000 });
   await expect(page.getByTestId("node-popover")).toHaveCount(0);
 });
 
@@ -2051,11 +2051,7 @@ test.describe("filter mode", () => {
     page.on("requestfailed", (r) => void (isGetNode(r) && reads.inFlight--));
     return reads;
   }
-  // One poll of the graph (GRAPH_POLL_INTERVAL_MS, 15s) and a margin.
-  const POLL = 16_000;
-
   test("a word only in a comment finds its node while comments are included, and the full reads stop once they're not", async ({ page }) => {
-    test.setTimeout(60_000);
     const reads = watchReads(page);
     await visit(page, "?filter=1&q=marmalade");
     // Comments aren't searched yet, so nothing matches, and none was read.
@@ -2071,12 +2067,16 @@ test.describe("filter mode", () => {
     await page.getByTestId("filter-text-comments").uncheck();
     await expect(page).not.toHaveURL(/qComments/);
     await expectDims(page, [], all());
-    // The full read lost its watcher: through a whole poll interval only
-    // edges are read. (A refetch on focus would prove nothing here: it
-    // skips a query nobody watches, polling or not.)
+    // The full read lost its watcher: when skift's stream brings a change
+    // to the project (console#42), only edges are read again. (Changed and
+    // changed back, so the fixture ends as it began.)
     await expect.poll(() => reads.inFlight).toBe(0);
     reads.views.length = 0;
-    await page.waitForTimeout(POLL);
+    skift(["update", f.d.reference, "--priority", "p3", "-p", fp]);
+    await expect(card(page, f.d).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p3");
+    skift(["update", f.d.reference, "--priority", "p2", "-p", fp]);
+    await expect(card(page, f.d).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p2");
+    await expect.poll(() => reads.inFlight).toBe(0);
     expect(reads.views.length).toBeGreaterThan(0);
     expect(reads.full()).toBe(0);
   });
@@ -2092,6 +2092,62 @@ test.describe("filter mode", () => {
     await page.getByTestId("filter-text").fill("marmalade");
     await expect.poll(reads.full).toBeGreaterThan(0);
     await expectDims(page, [f.c, f.epic], [f.a, f.b, f.d]);
+  });
+
+  test("a node filed with a comment in one write is found by a comment search on its own", async ({ page }) => {
+    // Its own project, so the fixture's counts don't change. One patch files
+    // the node, links it, and comments on it: the comment read runs with
+    // the graph's nodes from before the node arrived.
+    const { project, n } = await cameraProject("live-comment", ["comment a", "comment b"], [[0, 1]]);
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=zanzibar&qComments=1`);
+    await expect(card(page, n[0])).toBeVisible();
+    const count = page.getByTestId("filter-count");
+    await expect(count).toHaveText("0 of 2 drawn match");
+
+    const out = execFileSync("skift", ["patch", "apply", "-", "--view", "summary", "--socket", state.skiftSocket, "-o", "json"], {
+      input: JSON.stringify({
+        project,
+        ops: [
+          { create_node: { alias: "late", title: "filed with a comment", body: "for project-graph.spec.ts" } },
+          { add_edge: { from: n[1].reference, to: "late" } },
+          { add_comment: { node: "late", body: "spotted in zanzibar, for project-graph.spec.ts" } },
+        ],
+      }),
+    }).toString();
+    const applied = JSON.parse(out) as { nodes: { id: string; reference: string }[]; aliases: Record<string, string> };
+    const late = applied.nodes.find((x) => x.reference === applied.aliases.late)!;
+    await expect(count).toHaveText("1 of 3 drawn match", { timeout: 5000 });
+    await expect(page.getByTestId(`rf__node-${late.id}`).locator("[data-dimmed]")).toHaveAttribute("data-dimmed", "false");
+  });
+
+  test("a new node whose comments can't be read is not read again and again", async ({ page }) => {
+    const { project, n } = await cameraProject("live-comment-fail", ["fail a", "fail b"], [[0, 1]]);
+    let added: Filed | undefined;
+    const reads = { forAdded: 0 };
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      const req = body ? fromBinary(GetNodeRequestSchema, new Uint8Array(body)) : undefined;
+      if (added && req?.view === View.FULL && req.node === added.reference) {
+        reads.forAdded++;
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=zanzibar&qComments=1`);
+    await expect(card(page, n[0])).toBeVisible();
+    await expect(page.getByTestId("filter-count")).toHaveText("0 of 2 drawn match");
+
+    added = create("filed, its comments unreadable", undefined, project);
+    skift(["link", n[1].reference, added.reference, "-p", project]);
+    await expect(card(page, added)).toBeAttached({ timeout: 5000 });
+    await expect.poll(() => reads.forAdded, { timeout: 5000 }).toBeGreaterThan(0);
+    // The reads the node's events ask for, each with its one retry, settle
+    // within a few seconds; then they stop. A loop would read it about
+    // twice a second for as long as the search is on.
+    await page.waitForTimeout(4000);
+    const settled = reads.forAdded;
+    await page.waitForTimeout(4000);
+    expect(reads.forAdded).toBe(settled);
   });
 
   test("while the comments load, the count says it isn't final, and the graph's footer and canvas stay as they were", async ({ page }) => {
@@ -2182,13 +2238,15 @@ test.describe("filter mode", () => {
 
     // The next read fails. The comments it would have replaced stopped
     // being current, so they aren't searched: no hit, and the count says why.
+    // A read goes out when skift's stream names a node (console#42): gamma
+    // changes, and is changed back to recover.
     failing = true;
-    await refetch(page);
+    skift(["update", f.c.reference, "--priority", "p3", "-p", fp]);
     await expect(count).toHaveText("Comments couldn't be read: 0 of 5 drawn match without them", { timeout: 15_000 });
     await expectDims(page, [], all());
 
     failing = false;
-    await refetch(page);
+    skift(["update", f.c.reference, "--priority", "p2", "-p", fp]);
     await expect(count).toHaveText("1 of 5 drawn match", { timeout: 15_000 });
     await expectDims(page, [f.c, f.epic], [f.a, f.b, f.d]);
   });
@@ -2850,7 +2908,7 @@ test.describe("sticky panel", () => {
     await expect(header.getByText(g.e.reference, { exact: true })).toBeVisible();
     const tops = await page.getByTestId("section-heading").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
     expect(tops.some((t) => Math.abs(t - under) < 1.5), `a section heading sits at ${under}: ${tops.join(", ")}`).toBe(true);
-    const footer = await box(panel(page).getByText(/refreshed every/));
+    const footer = await box(panel(page).getByTestId("graph-footer"));
     const p = await box(panel(page));
     expect(footer.y).toBeGreaterThanOrEqual(under);
     expect(footer.y + footer.height).toBeLessThanOrEqual(p.y + p.height + 1);
@@ -4036,5 +4094,227 @@ test.describe("panel opens at the search's first match", () => {
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await page.waitForTimeout(300);
     expect(await scrollTop(page)).toBe(0);
+  });
+});
+
+// console#42: skift's WatchEvents stream, not a poll, keeps the graph
+// current. Nothing here asks for a refetch: each change is made through
+// the skift CLI and has to arrive on its own.
+test.describe("live updates from skift's stream", () => {
+  const streamState = (page: Page) => panel(page).getByTestId("stream-state");
+
+  // Every GetNode the page sends, by node and view, from now on.
+  function recordReads(page: Page) {
+    const reads: { node: string; view: View }[] = [];
+    page.on("request", (request) => {
+      if (!request.url().endsWith("/skift.v1.GraphService/GetNode")) return;
+      const body = request.postDataBuffer();
+      if (!body) return;
+      const req = fromBinary(GetNodeRequestSchema, new Uint8Array(body));
+      reads.push({ node: req.node, view: req.view });
+    });
+    return reads;
+  }
+
+  // Every WatchEvents the page opens, by the cursor it resumes from.
+  function recordStreams(page: Page) {
+    const cursors: string[] = [];
+    page.on("request", (request) => {
+      if (!request.url().endsWith("/skift.v1.EventService/WatchEvents")) return;
+      const body = request.postDataBuffer();
+      // A Connect stream request is enveloped: one flag byte, a four-byte
+      // length, then the message.
+      cursors.push(body ? fromBinary(WatchEventsRequestSchema, new Uint8Array(body.subarray(5))).cursor : "");
+    });
+    return cursors;
+  }
+
+  // Count the page's loads, so a test can say there was no reload.
+  function recordLoads(page: Page) {
+    const loads = { count: 0 };
+    page.on("load", () => loads.count++);
+    return loads;
+  }
+
+  async function openLive(page: Page, project: string, first: Filed) {
+    await openCamera(page, project, first);
+    await expect(streamState(page)).toHaveAttribute("data-state", "live");
+    await expect(streamState(page)).toHaveText("live");
+  }
+
+  test("A change appears without a reload: a priority changed through skift shows on the card within 2 seconds", async ({ page }) => {
+    const { project, n } = await cameraProject("live-prio", ["live a", "live b", "live c"], [[0, 1], [1, 2]]);
+    const loads = recordLoads(page);
+    await openLive(page, project, n[0]);
+    const loadsBefore = loads.count;
+    const reads = recordReads(page);
+    await expect(card(page, n[1]).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p2");
+
+    skift(["update", n[1].reference, "--priority", "p0", "-p", project]);
+    const changed = Date.now();
+    await expect(card(page, n[1]).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p0", { timeout: 2000 });
+    expect(Date.now() - changed).toBeLessThan(2000);
+    expect(loads.count).toBe(loadsBefore);
+
+    // Only the changed node's edges were read again, not every node's.
+    await page.waitForTimeout(500);
+    expect(reads.filter((r) => r.view === View.REFS).map((r) => r.node)).toEqual([n[1].reference]);
+  });
+
+  test("a node filed, an edge added and an edge removed through skift appear on the canvas without a reload", async ({ page }) => {
+    const { project, n } = await cameraProject("live-shape", ["shape a", "shape b"], [[0, 1]]);
+    const loads = recordLoads(page);
+    await openLive(page, project, n[0]);
+    const loadsBefore = loads.count;
+
+    // Filed and linked: a node with no edges at all isn't drawn.
+    const added = create("shape filed while watching", undefined, project);
+    skift(["link", n[1].reference, added.reference, "-p", project]);
+    await expect(card(page, added)).toBeAttached({ timeout: 2000 });
+    await expect(edge(page, n[1], added)).toBeAttached({ timeout: 2000 });
+
+    unlink(project, n[0], n[1]);
+    await expect(edge(page, n[0], n[1])).toHaveCount(0, { timeout: 2000 });
+    await expect(edge(page, n[1], added)).toBeAttached();
+    expect(loads.count).toBe(loadsBefore);
+  });
+
+  test("an edge into another project, recorded there, still shows in this project's count", async ({ page }) => {
+    // skift records an edge's event on its waiting end: here the other
+    // project's node, so this graph hears of it only through the node.
+    const { project, n } = await cameraProject("live-cross", ["cross a", "cross b"], [[0, 1]]);
+    const other = await cameraProject("live-cross-other", ["over there"], []);
+    await openLive(page, project, n[0]);
+    await expect(panel(page)).not.toContainText("edges to other projects");
+
+    skift(["link", n[1].reference, other.n[0].reference, "-p", other.project]);
+    await expect(panel(page)).toContainText("1 edges to other projects not drawn", { timeout: 2000 });
+
+    unlink(other.project, n[1], other.n[0]);
+    await expect(panel(page)).not.toContainText("edges to other projects", { timeout: 2000 });
+  });
+
+  // A steading binary of the test's own, beside the suite's, so the
+  // connection to skift can be cut and brought back without touching what
+  // every other test is served by. It listens on `addr`, or any free port.
+  const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  async function ownSteading(addr = "127.0.0.1:0"): Promise<{ child: ChildProcess; addr: string }> {
+    const child = spawn(join(REPO_ROOT, "steading"), ["--mode", "local", "--listen", addr, "--mill-socket", state.millSocket, "--skift-socket", state.skiftSocket], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { child, addr: await waitForListenAddr(child, 15000) };
+  }
+
+  test("The stream drops: the page says it is reconnecting, and changes made meanwhile appear once it is live again", async ({ page }) => {
+    const { project, n } = await cameraProject("live-drop", ["drop a", "drop b"], [[0, 1]]);
+    let own = await ownSteading();
+    test.info().attach("steading", { body: own.addr });
+    try {
+      const streams = recordStreams(page);
+      await page.goto(`http://${own.addr}/projects/${project}`);
+      await expect(card(page, n[0])).toBeVisible();
+      await expect(streamState(page)).toHaveAttribute("data-state", "live");
+      expect(streams).toEqual([""]);
+
+      // The connection drops: the server between the page and skift goes
+      // away, and every attempt to reopen the stream fails while it's gone.
+      await stopProcess(own.child);
+      await expect(streamState(page)).toHaveAttribute("data-state", "reconnecting", { timeout: 5000 });
+      await expect(streamState(page)).toHaveText("reconnecting to skift");
+      await expect(page.getByTestId("sidebar-skift")).toContainText("reconnecting");
+
+      skift(["update", n[1].reference, "--priority", "p0", "-p", project]);
+      skift(["update", n[0].reference, "--priority", "p1", "-p", project]);
+      await page.waitForTimeout(1000);
+      await expect(card(page, n[1]).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p2");
+
+      // It returns, at the same address.
+      own = await ownSteading(own.addr);
+      await expect(streamState(page)).toHaveAttribute("data-state", "live", { timeout: 20000 });
+      await expect(page.getByTestId("sidebar-skift")).not.toContainText("reconnecting");
+      await expect(card(page, n[1]).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p0", { timeout: 5000 });
+      await expect(card(page, n[0]).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p1");
+      // It resumed from where it was, not from now.
+      expect(streams.length).toBeGreaterThan(1);
+      expect(streams.at(-1)).not.toBe("");
+
+      // Again, with nothing changed while it was down: skift's resumed
+      // stream says nothing, and the page is live again all the same. Down
+      // for 8 seconds, it says it is reconnecting the whole time.
+      await stopProcess(own.child);
+      await expect(streamState(page)).toHaveAttribute("data-state", "reconnecting", { timeout: 5000 });
+      const sampled = await page.evaluate(async () => {
+        const seen: string[] = [];
+        for (let i = 0; i < 80; i++) {
+          seen.push(document.querySelector("[data-testid=stream-state]")?.getAttribute("data-state") ?? "");
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return seen;
+      });
+      expect(sampled.filter((st) => st !== "reconnecting")).toEqual([]);
+      own = await ownSteading(own.addr);
+      await expect(streamState(page)).toHaveAttribute("data-state", "live", { timeout: 20000 });
+      await expect(page.getByTestId("sidebar-skift")).not.toContainText("reconnecting");
+    } finally {
+      await stopProcess(own.child);
+    }
+  });
+
+  test("with skift out of reach from the start, the page says it can't reach skift rather than reconnecting", async ({ page }) => {
+    const child = spawn(join(REPO_ROOT, "steading"), ["--mode", "local", "--listen", "127.0.0.1:0", "--mill-socket", state.millSocket, "--skift-socket", `${state.skiftSocket}.missing`], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    try {
+      const addr = await waitForListenAddr(child, 15000);
+      await page.goto(`http://${addr}/projects/${slug}`);
+      await expect(page.getByTestId("sidebar-skift")).toContainText("unreachable", { timeout: 10000 });
+      await expect(page.getByTestId("sidebar-skift")).not.toContainText("reconnecting");
+    } finally {
+      await stopProcess(child);
+    }
+  });
+
+  test("five tabs open at once in local mode all load and stay live: a hidden tab gives its streams back", async ({ page, context }) => {
+    // Local mode is HTTP/1.1, six connections per host. Each tab holds
+    // skift's and mill's streams while it's shown. As a browser does, each
+    // tab is hidden when the next one opens in front of it.
+    const { project, n } = await cameraProject("live-tabs", ["tabs a", "tabs b"], [[0, 1]]);
+    const hide = (p: Page) =>
+      p.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    const show = (p: Page) =>
+      p.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+        Object.defineProperty(document, "hidden", { value: false, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    const tabs = [page];
+    await openLive(page, project, n[0]);
+    for (let i = 1; i < 5; i++) {
+      await hide(tabs[i - 1]);
+      const tab = await context.newPage();
+      tabs.push(tab);
+      await openLive(tab, project, n[0]);
+    }
+
+    // The tab in front sees a change; a hidden one shown again catches up
+    // from its cursor.
+    skift(["update", n[1].reference, "--priority", "p0", "-p", project]);
+    await expect(card(tabs[4], n[1]).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p0", { timeout: 2000 });
+    await hide(tabs[4]);
+    await show(tabs[0]);
+    await expect(card(tabs[0], n[1]).getByTestId("priority-tag")).toHaveAttribute("data-priority", "p0", { timeout: 5000 });
+    await expect(streamState(tabs[0])).toHaveAttribute("data-state", "live", { timeout: 5000 });
+    for (const tab of tabs.slice(1)) await tab.close();
+  });
+
+  test("the footer says the graph is live, where it said how often it was polled", async ({ page }) => {
+    const { project, n } = await cameraProject("live-footer", ["footer a", "footer b"], [[0, 1]]);
+    await openLive(page, project, n[0]);
+    await expect(page.getByTestId("graph-footer")).toContainText(/^read .+, live$/);
+    await expect(page.getByTestId("graph-footer")).not.toContainText("refreshed every");
   });
 });

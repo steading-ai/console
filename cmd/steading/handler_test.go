@@ -76,6 +76,55 @@ var _ = Describe("the mux", func() {
 			Expect(skift.method).To(BeEmpty(), "the skift backend should never have been dialed")
 		})
 
+		It("passes a server stream through as it is written, not when it ends", func() {
+			// A stand-in for skift's WatchEvents: it writes one message, then
+			// holds the stream open until the test has read that message.
+			// ReverseProxy already flushes a response of unknown length, so
+			// this guards the behavior (against, say, buffering middleware)
+			// rather than proving the proxy's FlushInterval line.
+			dir := tempSocketDir()
+			socket := filepath.Join(dir, "skift.sock")
+			ln, err := net.Listen("unix", socket)
+			Expect(err).NotTo(HaveOccurred())
+			read := make(chan struct{})
+			backend := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/connect+proto")
+				_, _ = w.Write([]byte("first message"))
+				w.(http.Flusher).Flush()
+				select {
+				case <-read:
+				case <-r.Context().Done():
+				}
+			})}
+			go func() { _ = backend.Serve(ln) }()
+			DeferCleanup(func() { _ = backend.Close() })
+
+			cfg := localConfig()
+			cfg.SkiftSocket = socket
+			ts := httptest.NewServer(server.NewHandler(cfg, assets))
+			DeferCleanup(ts.Close)
+			// Cleanups run last first: the backend lets go before ts.Close
+			// waits on the request it is serving.
+			DeferCleanup(func() { close(read) })
+
+			// The request runs aside: a buffered stream would hold even its
+			// headers until the backend ends, which here is never.
+			got := make(chan string, 1)
+			go func() {
+				defer GinkgoRecover()
+				resp, err := http.Post(ts.URL+"/skift/skift.v1.EventService/WatchEvents", "application/connect+proto", strings.NewReader(""))
+				if err != nil {
+					got <- err.Error()
+					return
+				}
+				defer func() { _ = resp.Body.Close() }()
+				buf := make([]byte, len("first message"))
+				n, _ := io.ReadFull(resp.Body, buf)
+				got <- string(buf[:n])
+			}()
+			Eventually(got, "2s").Should(Receive(Equal("first message")))
+		})
+
 		It("serves /config.json with the local-mode relative prefixes", func() {
 			handler := server.NewHandler(localConfig(), assets)
 			req := httptest.NewRequest(http.MethodGet, "/config.json", nil)
