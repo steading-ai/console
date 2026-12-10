@@ -26,6 +26,8 @@ export interface FilterResultsProps {
   // The row last clicked: the node the canvas was last centered on.
   current?: string;
   onLocate: (id: string) => void;
+  // A double-click on a row: focus its node, as clicking its card does.
+  onOpen: (id: string) => void;
   // The row under the pointer, and the row with keyboard focus (not focus a
   // click gave it), for the
   // canvas to point their nodes out; undefined when left. Tracked apart,
@@ -38,8 +40,10 @@ export interface FilterResultsProps {
 
 // The filter's results (console#64): one row per drawn hit, saying where the
 // text matched. A click centers the canvas on the node without focusing it;
-// clicking the card itself focuses it, which leaves filter mode.
-export function FilterResults({ graph, filter, hits, hidden, comments, current, onLocate, onHover, onFocusRow, onShow, onReset }: FilterResultsProps) {
+// a double-click focuses it (console#83), as clicking the card itself does,
+// which leaves filter mode. The double-click's two clicks locate it first,
+// and the focus's own fit takes the camera from there.
+export function FilterResults({ graph, filter, hits, hidden, comments, current, onLocate, onOpen, onHover, onFocusRow, onShow, onReset }: FilterResultsProps) {
   return (
     <div data-testid="filter-results" className="flex flex-col">
       {/* With nothing drawn but matches hidden, the hidden lines say it all. */}
@@ -55,7 +59,7 @@ export function FilterResults({ graph, filter, hits, hidden, comments, current, 
         <div role="list" aria-label="Matches drawn on the canvas" className="flex flex-col">
           {hits.map((id) => (
             <div key={id} role="listitem">
-              <Row graph={graph} id={id} filter={filter} comments={comments} current={id === current} onLocate={onLocate} onHover={onHover} onFocusRow={onFocusRow} />
+              <Row graph={graph} id={id} filter={filter} comments={comments} current={id === current} onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />
             </div>
           ))}
         </div>
@@ -85,6 +89,7 @@ function Row({
   comments,
   current,
   onLocate,
+  onOpen,
   onHover,
   onFocusRow,
 }: {
@@ -94,6 +99,7 @@ function Row({
   comments?: ReadonlyMap<string, readonly Comment[]>;
   current: boolean;
   onLocate: (id: string) => void;
+  onOpen: (id: string) => void;
   onHover: (id: string | undefined) => void;
   onFocusRow: (id: string | undefined) => void;
 }) {
@@ -108,8 +114,9 @@ function Row({
       data-testid="filter-result"
       data-reference={n.reference}
       aria-current={current ? "true" : undefined}
-      title="Center the canvas on this node"
+      title="Click to center the canvas on it; double-click to focus it"
       onClick={() => onLocate(id)}
+      onDoubleClick={() => onOpen(id)}
       onMouseEnter={() => onHover(id)}
       onMouseLeave={() => onHover(undefined)}
       // Keyboard focus only: a click focuses the button too in some browsers
