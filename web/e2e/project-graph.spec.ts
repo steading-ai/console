@@ -61,9 +61,15 @@ function skift(args: string[]): unknown {
   return JSON.parse(execFileSync("skift", [...args, "--socket", state.skiftSocket, "-o", "json"]).toString());
 }
 
+// The ids of every node filed with a child: the epics, drawn as boxes.
+const parents = new Set<string>();
+
 function create(title: string, parent?: Filed, project = slug): Filed {
   const args = ["create", title, "--body", `${title}, for project-graph.spec.ts`, "-p", project, "--view", "summary"];
-  if (parent) args.push("--parent", parent.reference);
+  if (parent) {
+    args.push("--parent", parent.reference);
+    parents.add(parent.id);
+  }
   const n = (skift(args) as { nodes: { id: string; reference: string; number: string }[] }).nodes[0];
   return { id: n.id, reference: n.reference, number: Number(n.number) };
 }
@@ -589,8 +595,7 @@ for (const { project, nodes, label } of [
       // drawn as a box even when flat (console#60), and a box has no
       // popover yet (console#59), so an epic is hovered as a card in the
       // unfocused flat view.
-      const epic = n === g.epic || n === lay.parent;
-      await openGraph(page, project(), epic ? "?flat=1&closed=1&isolated=1" : `?focus=${n.number}&flat=1&closed=1&isolated=1`);
+      await openGraph(page, project(), parents.has(n.id) ? "?flat=1&closed=1&isolated=1" : `?focus=${n.number}&flat=1&closed=1&isolated=1`);
       await card(page, n).hover();
       const popover = page.getByTestId("node-popover");
       await expect(popover).toBeVisible();
@@ -4371,6 +4376,7 @@ test.describe("focusing an epic", () => {
     await expect(page.getByLabel("group by epic")).not.toBeChecked();
     const box = card(page, p.epic);
     await expect(box).toBeVisible();
+    await expect(box.locator("[data-box]"), "the epic is drawn as a box").toBeAttached();
     for (const k of [p.k1, p.k2, p.k3]) {
       await expect(card(page, k)).toBeVisible();
       expect(await within(card(page, k), box), `${k.reference} inside the epic's box`).toBe(true);
