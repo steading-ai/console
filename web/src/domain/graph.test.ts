@@ -91,6 +91,54 @@ describe("visibleIds", () => {
   it("keeps a closed focus even when closed nodes are hidden", () => {
     expect([...visibleIds(g, { focus: "x", up: 0, down: 1, showClosed: false })]).toEqual(["x", "c"]);
   });
+
+  describe("focusing an epic", () => {
+    // epic ⊃ {k1, k2, lone, gone}; k1 ⊃ {g1, g2}. pre → epic → post;
+    // k1 → k2; g1 → out. lone has no edges; gone is done; other is unrelated.
+    //
+    //   pre ─► epic ─► post        k1 ─► k2        g1 ─► out
+    const tree = [
+      node("pre"),
+      node("epic"),
+      node("post"),
+      node("k1", { parentId: "epic" }),
+      node("k2", { parentId: "epic" }),
+      node("lone", { parentId: "epic" }),
+      node("gone", { parentId: "epic", status: Status.DONE }),
+      node("g1", { parentId: "k1" }),
+      node("g2", { parentId: "k1" }),
+      node("out"),
+      node("other"),
+    ];
+    const treeEdges = [blocks("pre", "epic"), blocks("epic", "post"), blocks("k1", "k2"), blocks("g1", "out")];
+    const t = buildGraph(tree, treeEdges);
+    const view = (focus: string, over: Partial<Parameters<typeof visibleIds>[1]> = {}) =>
+      [...visibleIds(t, { focus, up: 1, down: 1, showClosed: false, ...over })].sort();
+
+    it("draws every descendant, two levels deep, with its own neighborhood", () => {
+      expect(view("epic")).toEqual(["epic", "g1", "g2", "k1", "k2", "lone", "post", "pre"]);
+    });
+
+    it("leaves out unrelated nodes and a child's neighbors outside the epic", () => {
+      expect(view("epic")).not.toContain("other");
+      expect(view("epic")).not.toContain("out");
+    });
+
+    it("keeps an edgeless child when unconnected nodes are hidden", () => {
+      expect(view("epic", { showIsolated: false })).toContain("lone");
+      expect(view("epic", { showIsolated: false })).toContain("g2");
+    });
+
+    it("hides a done child unless done nodes are shown", () => {
+      expect(view("epic")).not.toContain("gone");
+      expect(view("epic", { showClosed: true })).toContain("gone");
+    });
+
+    it("does not pull in a focused child's siblings", () => {
+      expect(view("g2", { up: 0, down: 0 })).toEqual(["g2"]);
+      expect(view("k1", { up: 0, down: 0 })).toEqual(["g1", "g2", "k1"]);
+    });
+  });
 });
 
 describe("openBlockers and unblocks", () => {

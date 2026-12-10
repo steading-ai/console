@@ -4338,3 +4338,71 @@ test.describe("live updates from skift's stream", () => {
     await expect(page.getByTestId("graph-footer")).not.toContainText("refreshed every");
   });
 });
+
+// Focusing an epic draws the work it contains (console#60), with or without
+// grouping. A project of its own: the epic holds three open children, k1
+// blocking k2 and k3 with no edges at all, and a done one; outside it, out
+// blocks k2 and other stands unrelated.
+//   epic ⊃ { k1 ─► k2, k3, gone(done) }
+//   out ─► k2          other
+test.describe("focusing an epic", () => {
+  async function epicProject(tag: string) {
+    const project = `${slug}-epic-${tag}-${(cameraProjects++).toString(36)}`;
+    skift(["project", "create", project, "--slug", project]);
+    const epic = create("the epic", undefined, project);
+    const [k1, k2, k3, gone] = ["child one", "child two", "child three, unconnected", "child done"].map((t) =>
+      create(t, epic, project),
+    );
+    const out = create("outside blocker", undefined, project);
+    const other = create("unrelated", undefined, project);
+    skift(["link", k1.reference, k2.reference, "-p", project]);
+    skift(["link", out.reference, k2.reference, "-p", project]);
+    skift(["complete", gone.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
+    return { project, epic, k1, k2, k3, gone, out, other };
+  }
+
+  test("Focus an epic without grouping", async ({ page }) => {
+    const p = await epicProject("flat");
+    await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.epic.number}&flat=1`);
+    await expect(card(page, p.epic)).toBeVisible();
+    for (const k of [p.k1, p.k2, p.k3]) await expect(card(page, k)).toBeVisible();
+    await expect(edge(page, p.k1, p.k2)).toBeAttached();
+    // Show done is off, the unrelated node is outside the epic, and a
+    // child's blocker outside it is counted on the card, not drawn.
+    await expect(card(page, p.gone)).toHaveCount(0);
+    await expect(card(page, p.other)).toHaveCount(0);
+    await expect(card(page, p.out)).toHaveCount(0);
+    await expect(card(page, p.k2)).toContainText("+1 hidden");
+
+    await page.getByLabel("show done").check();
+    await expect(card(page, p.gone)).toBeVisible();
+  });
+
+  test("Focus an epic with grouping: its children sit in its box", async ({ page }) => {
+    const p = await epicProject("grouped");
+    await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.epic.number}`);
+    const box = card(page, p.epic);
+    await expect(box).toBeVisible();
+    for (const k of [p.k1, p.k2, p.k3]) {
+      await expect(card(page, k)).toBeVisible();
+      expect(await within(card(page, k), box), `${k.reference} inside the epic's box`).toBe(true);
+    }
+    await expect(card(page, p.other)).toHaveCount(0);
+  });
+
+  test("An unconnected child still shows", async ({ page }) => {
+    const p = await epicProject("isolated");
+    // Show unconnected is off: the address carries no isolated param. (A
+    // focus hides the toggle itself.)
+    await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.epic.number}&flat=1`);
+    await expect(page).not.toHaveURL(/isolated=/);
+    await expect(card(page, p.k3)).toBeVisible();
+  });
+
+  test("Focusing a child does not pull in its siblings", async ({ page }) => {
+    const p = await epicProject("child");
+    await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.k3.number}&flat=1`);
+    await expect(card(page, p.k3)).toBeVisible();
+    for (const k of [p.k1, p.k2]) await expect(card(page, k)).toHaveCount(0);
+  });
+});
