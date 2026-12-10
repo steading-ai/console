@@ -124,9 +124,16 @@ describe("visibleIds", () => {
       expect(view("epic")).not.toContain("out");
     });
 
-    it("keeps an edgeless child when unconnected nodes are hidden", () => {
-      expect(view("epic", { showIsolated: false })).toContain("lone");
-      expect(view("epic", { showIsolated: false })).toContain("g2");
+    it("draws an edgeless child when unconnected nodes are shown, as a focus always shows them", () => {
+      expect(view("epic", { showIsolated: true })).toContain("lone");
+    });
+
+    it("hides an edgeless child when unconnected nodes are hidden, like any other node", () => {
+      // Being in the epic doesn't count as a connection yet.
+      const shown = view("epic", { showIsolated: false });
+      expect(shown).not.toContain("lone");
+      expect(shown).not.toContain("g2");
+      expect(shown).toContain("k1");
     });
 
     it("hides a done child unless done nodes are shown", () => {

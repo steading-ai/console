@@ -118,26 +118,23 @@ export interface ViewOptions {
 
 // Every node contained in `id`, at any depth: its children, theirs, and so
 // on. `id` itself is not included.
-export function descendants(g: ProjectGraph, id: string): Set<string> {
+function descendants(g: ProjectGraph, id: string): Set<string> {
   return new Set(reach(g.children, id, Infinity).keys());
 }
 
 // The ids the view draws. Focusing an epic draws the work it contains too
-// (console#60): every descendant, whatever its edges, since a child with
-// no edges is still part of the epic. Done and dropped descendants follow
-// "show done" like any other node. Only the focus's own neighborhood is
-// followed; a child's blockers and dependents outside the set are left to
-// the card's hidden-edge count.
+// (console#60): every descendant, on top of the focus's own neighborhood.
+// Descendants follow "show done" and "show unconnected" like any other
+// node. Only the focus's own neighborhood is followed; a child's blockers
+// outside the set are left to the card's hidden count.
 export function visibleIds(g: ProjectGraph, o: ViewOptions): Set<string> {
   let ids: Set<string>;
-  let contained = new Set<string>();
   if (o.focus && g.nodes.has(o.focus)) {
-    contained = descendants(g, o.focus);
     ids = new Set([
       o.focus,
       ...upstream(g, o.focus, o.up).keys(),
       ...downstream(g, o.focus, o.down).keys(),
-      ...contained,
+      ...descendants(g, o.focus),
     ]);
   } else {
     ids = new Set(g.nodes.keys());
@@ -151,7 +148,7 @@ export function visibleIds(g: ProjectGraph, o: ViewOptions): Set<string> {
     const linked = (id: string) =>
       (g.blockers.get(id) ?? []).some((b) => ids.has(b)) || (g.dependents.get(id) ?? []).some((d) => ids.has(d));
     for (const id of [...ids]) {
-      if (id !== o.focus && !contained.has(id) && !linked(id)) ids.delete(id);
+      if (id !== o.focus && !linked(id)) ids.delete(id);
     }
   }
   return ids;

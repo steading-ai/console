@@ -4390,12 +4390,14 @@ test.describe("focusing an epic", () => {
     await expect(card(page, p.other)).toHaveCount(0);
   });
 
-  test("An unconnected child still shows", async ({ page }) => {
+  test("An unconnected child shows while its epic is focused", async ({ page }) => {
     const p = await epicProject("isolated");
-    // Show unconnected is off: the address carries no isolated param. (A
-    // focus hides the toggle itself.)
+    // A focus always shows unconnected nodes and hides the toggle, so k3
+    // is drawn because it is in the epic, whatever the address's isolated
+    // param. Being in an epic doesn't count as a connection when nothing
+    // is focused; that rule is a later node's.
     await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.epic.number}&flat=1`);
-    await expect(page).not.toHaveURL(/isolated=/);
+    await expect(page.getByLabel("show unconnected")).toHaveCount(0);
     await expect(card(page, p.k3)).toBeVisible();
   });
 
