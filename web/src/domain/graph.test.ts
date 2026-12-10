@@ -217,6 +217,32 @@ describe("groupByParent", () => {
     const grouping = groupByParent(g, new Set(["s", "epic"]));
     expect(grouping.boxes.size).toBe(0);
   });
+
+  describe("within one node's subtree", () => {
+    // top ⊃ epic, so epic has an ancestor of its own; out blocks r.
+    const nested = buildGraph(
+      [node("top"), ...tree.map((n) => (n.id === "epic" ? node("epic", { status: Status.DONE, parentId: "top" }) : n)), node("out")],
+      [blocks("p", "q"), blocks("q", "r"), blocks("out", "r")],
+    );
+
+    it("boxes the subtree, nested, and leaves the rest flat", () => {
+      const grouping = groupByParent(nested, new Set(["epic", "p", "q", "r", "out", "s"]), "epic");
+      expect([...grouping.boxes].sort()).toEqual(["epic", "sub"]);
+      expect(Object.fromEntries(grouping.inBox)).toEqual({ p: "sub", q: "sub", sub: "epic", r: "epic" });
+    });
+
+    it("does not box the subtree's root in its own ancestors", () => {
+      const grouping = groupByParent(nested, new Set(["epic", "r"]), "epic");
+      expect(grouping.inBox.has("epic")).toBe(false);
+      expect(grouping.ids.has("top")).toBe(false);
+    });
+
+    it("leaves a root with no visible descendant a plain node", () => {
+      const grouping = groupByParent(nested, new Set(["epic", "out"]), "epic");
+      expect(grouping.boxes.size).toBe(0);
+      expect([...grouping.ids].sort()).toEqual(["epic", "out"]);
+    });
+  });
 });
 
 describe("nodeState", () => {

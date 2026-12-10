@@ -585,8 +585,12 @@ for (const { project, nodes, label } of [
     test.fail(!!knownBugs[`popover ${label}`], `known bug, fixed by ${knownBugs[`popover ${label}`]}`);
     for (const n of nodes()) {
       // Each node in its own focused view: a small graph that fits whole,
-      // so no overlay sits on the card being hovered.
-      await openGraph(page, project(), `?focus=${n.number}&flat=1&closed=1&isolated=1`);
+      // so no overlay sits on the card being hovered. A focused epic is
+      // drawn as a box even when flat (console#60), and a box has no
+      // popover yet (console#59), so an epic is hovered as a card in the
+      // unfocused flat view.
+      const epic = n === g.epic || n === lay.parent;
+      await openGraph(page, project(), epic ? "?flat=1&closed=1&isolated=1" : `?focus=${n.number}&flat=1&closed=1&isolated=1`);
       await card(page, n).hover();
       const popover = page.getByTestId("node-popover");
       await expect(popover).toBeVisible();
@@ -4361,11 +4365,16 @@ test.describe("focusing an epic", () => {
     return { project, epic, k1, k2, k3, gone, out, other };
   }
 
-  test("Focus an epic without grouping", async ({ page }) => {
+  test("Focus an epic without grouping: it is drawn as the box of its children", async ({ page }) => {
     const p = await epicProject("flat");
     await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.epic.number}&flat=1`);
-    await expect(card(page, p.epic)).toBeVisible();
-    for (const k of [p.k1, p.k2, p.k3]) await expect(card(page, k)).toBeVisible();
+    await expect(page.getByLabel("group by epic")).not.toBeChecked();
+    const box = card(page, p.epic);
+    await expect(box).toBeVisible();
+    for (const k of [p.k1, p.k2, p.k3]) {
+      await expect(card(page, k)).toBeVisible();
+      expect(await within(card(page, k), box), `${k.reference} inside the epic's box`).toBe(true);
+    }
     await expect(edge(page, p.k1, p.k2)).toBeAttached();
     // Show done is off, the unrelated node is outside the epic, and a
     // child's blocker outside it is counted on the card, not drawn.
@@ -4406,5 +4415,7 @@ test.describe("focusing an epic", () => {
     await page.goto(`${state.baseURL}/projects/${p.project}?focus=${p.k3.number}&flat=1`);
     await expect(card(page, p.k3)).toBeVisible();
     for (const k of [p.k1, p.k2]) await expect(card(page, k)).toHaveCount(0);
+    // A child is no epic: with grouping off, nothing is boxed.
+    await expect(card(page, p.epic)).toHaveCount(0);
   });
 });
