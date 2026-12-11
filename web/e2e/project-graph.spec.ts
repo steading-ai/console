@@ -2539,6 +2539,93 @@ test.describe("fit to hits", () => {
     return own;
   }
 
+  test("Filtering by a tall epic shows its name: the fit frames its children with the box's header in view, clear of the legend", async ({ page }) => {
+    // An epic of six children, each blocking one hub outside it, so they
+    // stack in one column a little taller than the canvas: the fit, bound
+    // by their height, stays near full size, and the header above them
+    // would reach up under the legend's band.
+    const tall = `${slug}-cam-tall-epic`;
+    skift(["project", "create", tall, "--slug", tall]);
+    const epic = create("a tall epic, whose name must show", undefined, tall);
+    const hub = create("the hub", undefined, tall);
+    const kids = Array.from({ length: 6 }, (_, i) => create(`tall child ${i + 1}`, epic, tall));
+    for (const k of kids) skift(["link", k.reference, hub.reference, "-p", tall]);
+
+    await page.goto(`${state.baseURL}/projects/${tall}?filter=1&epic=${epic.number}`);
+    await expect(card(page, kids[0])).toBeVisible();
+    await settled(page);
+    await page.waitForTimeout(300);
+    await settled(page);
+    // The case the bug needs: the hits fill the canvas's height, and the
+    // fit stays close enough to full size that the 34px header above them
+    // is taller than the 24px margin under the legend (FIT_MARGIN), so
+    // without the fix it would reach under the legend.
+    const zoom = await zoomOf(page);
+    expect(zoom, "the hits are taller than the canvas").toBeLessThan(1);
+    expect(zoom, "the header would reach past the margin under the legend").toBeGreaterThan(24 / 34);
+    // The box's header band: its top BOX_HEADER pixels, at this zoom. (Its
+    // title text can measure 0 wide in a narrow box, console#96, so the band
+    // is what's checked.)
+    const box = (await card(page, epic).boundingBox())!;
+    const p = (await pane(page).boundingBox())!;
+    const legend = (await page.getByTestId("graph-legend").boundingBox())!;
+    test.info().annotations.push({ type: "geometry", description: JSON.stringify({ zoom: await zoomOf(page), box, pane: p, legend }) });
+    expect(box.y, "the header's top is on the canvas").toBeGreaterThanOrEqual(p.y);
+    expect(box.x, "the header's left is on the canvas").toBeGreaterThanOrEqual(p.x);
+    const across = box.x < legend.x + legend.width && legend.x < box.x + box.width;
+    expect(across, "the box is under the legend's span, so its header could hide").toBe(true);
+    expect(box.y, `the header (top ${box.y}) is clear of the legend (bottom ${legend.y + legend.height})`).toBeGreaterThanOrEqual(legend.y + legend.height);
+    // And every hit is still framed.
+    for (const k of [kids[0], kids[kids.length - 1]]) expect(await within(card(page, k), pane(page)), `${k.reference} in view`).toBe(true);
+  });
+
+  test("a hit at the far end of a wide epic is framed at full size, with the epic's top edge in view", async ({ page }) => {
+    // An epic holding a chain of seven children; only the last is labeled.
+    const wide = `${slug}-cam-wide-epic`;
+    skift(["project", "create", wide, "--slug", wide]);
+    const epic = create("a wide epic", undefined, wide);
+    const kids = Array.from({ length: 7 }, (_, i) => create(`wide child ${i + 1}`, epic, wide));
+    for (let i = 1; i < kids.length; i++) skift(["link", kids[i - 1].reference, kids[i].reference, "-p", wide]);
+    skift(["update", kids[6].reference, "--label", "far-end", "-p", wide]);
+
+    await page.goto(`${state.baseURL}/projects/${wide}?filter=1&labels=far-end`);
+    await expect(card(page, kids[6])).toBeVisible();
+    await settled(page);
+    await page.waitForTimeout(300);
+    await settled(page);
+    // Not pulled out across the whole epic to its header's left end.
+    expect(await zoomOf(page)).toBe(1);
+    expect(await within(card(page, kids[6]), pane(page))).toBe(true);
+  });
+
+  test("a lone hit at the bottom of a tall epic is framed at full size, not pulled out to the epic's header", async ({ page }) => {
+    // Fourteen children stacked in one column (each blocking a hub outside
+    // the epic); only the bottom one is labeled. Taking the header in would
+    // zoom out to the whole column, past MIN_HEADER_ZOOM, so the fit frames
+    // the hit alone.
+    const deep = `${slug}-cam-deep-epic`;
+    skift(["project", "create", deep, "--slug", deep]);
+    const epic = create("a deep epic", undefined, deep);
+    const hub = create("the deep hub", undefined, deep);
+    const kids = Array.from({ length: 14 }, (_, i) => create(`deep child ${String(i + 1).padStart(2, "0")}`, epic, deep));
+    for (const k of kids) skift(["link", k.reference, hub.reference, "-p", deep]);
+    skift(["update", kids[13].reference, "--label", "bottom", "-p", deep]);
+
+    await page.goto(`${state.baseURL}/projects/${deep}?filter=1&labels=bottom`);
+    await expect(card(page, kids[13])).toBeAttached();
+    await settled(page);
+    await page.waitForTimeout(300);
+    await settled(page);
+    expect(await zoomOf(page)).toBe(1);
+    expect(await within(card(page, kids[13]), pane(page))).toBe(true);
+    // The hit alone was framed: the epic's header is off the canvas above
+    // (on a canvas tall enough to show the whole column at full size, the
+    // fallback would never have run, and this says so).
+    const epicBox = (await card(page, epic).boundingBox())!;
+    const paneBox = (await pane(page).boundingBox())!;
+    expect(epicBox.y, "the epic's header is above the canvas").toBeLessThan(paneBox.y);
+  });
+
   // Opens the project in filter mode, then zooms well into its left end, so
   // the right end is out of view.
   async function zoomedIntoLeft(page: Page, where = { project, n }) {
