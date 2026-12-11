@@ -11,6 +11,7 @@ import {
   ReactFlowProvider,
   BaseEdge,
   getSmoothStepPath,
+  getViewportForBounds,
   useReactFlow,
   type Edge as FlowEdge,
   type EdgeProps,
@@ -28,7 +29,7 @@ import { NodeSummary, type PopoverSearch } from "./NodeSummary";
 import { AssigneeIcon, KindIcon, PriorityTag } from "./attributes";
 import { highlightsNode, useSearchHighlights } from "./highlight";
 import { HoverCard, noteRest } from "@/components/ui/HoverCard";
-import { absolutePositions, anchoredViewport, chooseAnchor, fitPadding, locateCenter, readingOrder, sameViewport, type Viewport } from "./fit";
+import { FIT_MARGIN, absolutePositions, anchoredViewport, chooseAnchor, fitPadding, hitsBounds, locateCenter, readingOrder, sameViewport, type Bounds, type Viewport } from "./fit";
 
 // The width of the colored bar down a card's left edge, which is what tells
 // states apart once the graph is zoomed out too far to read the cards.
@@ -264,29 +265,64 @@ export interface FitOptions {
   duration?: number;
 }
 
+// The farthest the canvas zooms out.
+const MIN_ZOOM = 0.1;
+// Below this zoom a box's header (BOX_HEADER) is shorter than the margin
+// under the legend (FIT_MARGIN), so it barely reaches under the legend if
+// at all: a hits fit that would zoom out further than this to take a
+// header in (console#82) frames the hits alone, which reads better. (The
+// fit of the hits alone can land a little above this zoom, leaving a
+// header under the legend by less than a pixel.)
+const MIN_HEADER_ZOOM = FIT_MARGIN / BOX_HEADER;
+
 // A fit with padding that keeps whatever is drawn over the canvas clear:
 // its own panels (the minimap and the zoom controls) and the caller's
 // overlays (the legend), measured as they are at the moment of the fit.
-// The canvas uses it when the view changes; a filter camera can use it to
-// fit a set of hits (console#65). React Flow queues a fit until the nodes
-// it covers are measured, so calling it as a new layout lands is safe; the
-// promise settles once the fit has run.
+// The canvas uses it when the view changes; a filter camera uses it to fit
+// a set of hits (console#65), as a rectangle of the canvas (`bounds`, so it
+// can take in the header of the box around them, console#82). A fit of
+// nodes is queued by React Flow until the nodes it covers are measured, so
+// calling it as a new layout lands is safe. A fit of bounds needs no
+// measuring (the layout gives the positions) and moves at once. Given
+// `plain` too (the hits without the stretch up to their box's header), it
+// frames that instead when the stretch would zoom out below
+// MIN_HEADER_ZOOM and dropping it zooms back in. Either promise settles
+// once the fit has run.
 export function useFitClear(canvas: RefObject<HTMLDivElement | null>, overlays?: RefObject<HTMLElement | null>[]) {
-  const { fitView } = useReactFlow();
+  const { fitView, setViewport } = useReactFlow();
   // The caller passes a fresh array each render; read it at fit time.
   const overlaysRef = useRef(overlays);
   overlaysRef.current = overlays;
   return useCallback(
-    (options: FitOptions = {}) => {
-      const domNode = canvas.current;
-      if (!domNode) return Promise.resolve(false);
-      const rects = [
-        ...domNode.querySelectorAll(".react-flow__panel"),
-        ...(overlaysRef.current ?? []).flatMap((r) => (r.current ? [r.current] : [])),
-      ].map((e) => e.getBoundingClientRect());
-      return fitView({ padding: fitPadding(domNode.getBoundingClientRect(), rects), maxZoom: 1, ...options });
+    (options: FitOptions & { bounds?: Bounds; plain?: Bounds } = {}): Promise<boolean> => {
+      const measure = () => {
+        const domNode = canvas.current;
+        if (!domNode) return undefined;
+        const rects = [
+          ...domNode.querySelectorAll(".react-flow__panel"),
+          ...(overlaysRef.current ?? []).flatMap((r) => (r.current ? [r.current] : [])),
+        ].map((e) => e.getBoundingClientRect());
+        const box = domNode.getBoundingClientRect();
+        return { box, padding: fitPadding(box, rects) };
+      };
+      const { bounds, plain, ...rest } = options;
+      if (bounds) {
+        const at = measure();
+        if (!at) return Promise.resolve(false);
+        const fit = (b: Bounds) => getViewportForBounds(b, at.box.width, at.box.height, MIN_ZOOM, 1, at.padding);
+        let viewport = fit(bounds);
+        // Only when dropping the stretch gains zoom: a fit bound by its
+        // width zooms the same either way, and the stretch keeps the
+        // header in view.
+        const alone = plain && viewport.zoom < MIN_HEADER_ZOOM ? fit(plain) : undefined;
+        if (alone && alone.zoom > viewport.zoom + 1e-3) viewport = alone;
+        return setViewport(viewport, { duration: rest.duration });
+      }
+      const at = measure();
+      if (!at) return Promise.resolve(false);
+      return fitView({ padding: at.padding, maxZoom: 1, ...rest });
     },
-    [fitView, canvas],
+    [fitView, setViewport, canvas],
   );
 }
 
@@ -491,7 +527,16 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
     closePopovers();
     setCameraMoving(true);
     window.clearTimeout(hitsMoveEnd.current);
-    void fitClear({ nodes: ids.map((id) => ({ id })), duration: glide ? HITS_FIT_MS : 0 }).then(() => {
+    // The hits, stretched up to the top of the box around them (console#82).
+    const size = (id: string) => {
+      const p = laid.layout.positions[id];
+      return p?.width !== undefined && p.height !== undefined ? { width: p.width, height: p.height } : { width: CARD_WIDTH, height: CARD_HEIGHT };
+    };
+    const abs = absolutePositions(laid.layout.positions, laid.inBox);
+    const bounds = hitsBounds(ids, abs, size, laid.inBox);
+    const plain = hitsBounds(ids, abs, size, laid.inBox, false);
+    const duration = glide ? HITS_FIT_MS : 0;
+    void fitClear(bounds ? { bounds, plain, duration } : { nodes: ids.map((id) => ({ id })), duration }).then(() => {
       if (token !== hitsToken.current) return;
       hitsInFlight.current = undefined;
       hitsMoveEnd.current = window.setTimeout(() => {
@@ -807,7 +852,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
       forceColorMode="dark"
-      minZoom={0.1}
+      minZoom={MIN_ZOOM}
       maxZoom={1.75}
       nodesConnectable={false}
       elementsSelectable={false}

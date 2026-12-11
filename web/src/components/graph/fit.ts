@@ -65,6 +65,51 @@ export interface PlacedNode {
   height?: number;
 }
 
+// A rectangle on the canvas.
+export interface Bounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+// What a hits fit frames (console#65, console#82): every hit, stretched up
+// to the top of the nearest drawn box it sits in, so that box's header
+// isn't left under the legend above the hits. Up only, and only the nearest
+// box: taking in a box's whole header band, or every box around it, could
+// pull a hit at the far end of a wide or deep epic so far out that it
+// can't be read. (Locating the epic itself frames all of it.) `abs` gives
+// each node's canvas position; `size` its width and height. With
+// `stretch` false, the hits alone: what the canvas falls back to when the
+// stretch would zoom out too far (useFitClear).
+export function hitsBounds(
+  ids: readonly string[],
+  abs: Map<string, Point2>,
+  size: (id: string) => { width: number; height: number },
+  inBox: Map<string, string> | undefined,
+  stretch = true,
+): Bounds | undefined {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const id of ids) {
+    const at = abs.get(id);
+    if (!at) continue;
+    const { width, height } = size(id);
+    left = Math.min(left, at.x);
+    right = Math.max(right, at.x + width);
+    bottom = Math.max(bottom, at.y + height);
+    // The nearest box drawn around it: its top, over the hit's own width.
+    let boxTop: number | undefined;
+    for (let box = stretch ? inBox?.get(id) : undefined, hops = 0; box && boxTop === undefined && hops < 64; box = inBox?.get(box), hops++) {
+      boxTop = abs.get(box)?.y;
+    }
+    top = Math.min(top, at.y, boxTop ?? at.y);
+  }
+  return left === Infinity ? undefined : { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 // Whether two viewports are the same camera, to within half a pixel and a
 // hair of zoom: how "the user hasn't touched it since the last fit" is told.
 export function sameViewport(a: Viewport, b: Viewport): boolean {

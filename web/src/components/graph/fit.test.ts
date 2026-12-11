@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIT_MARGIN, absolutePositions, anchoredViewport, chooseAnchor, fitPadding, locateCenter, readingOrder, sameViewport } from "./fit";
+import { FIT_MARGIN, absolutePositions, anchoredViewport, chooseAnchor, fitPadding, hitsBounds, locateCenter, readingOrder, sameViewport } from "./fit";
 
 const canvas = { top: 100, bottom: 900 };
 
@@ -131,5 +131,67 @@ describe("locateCenter", () => {
     expect(locateCenter({ x: 0, y: 0 }, { width: 2000, height: 100 }, view, 1, 48)).toEqual({ x: 352, y: 50 });
     // At zoom 2 the same 352 screen pixels are 176 canvas units.
     expect(locateCenter({ x: 0, y: 0 }, { width: 248, height: 1000 }, view, 2, 48)).toEqual({ x: 124, y: (300 - 48) / 2 });
+  });
+});
+
+describe("hitsBounds", () => {
+  // A box at (100, 50), 600 wide, holding a and b; c outside it. Inside a
+  // box, positions are the box's own.
+  const positions = {
+    box: { x: 100, y: 50, width: 600, height: 400 },
+    a: { x: 14, y: 34 },
+    b: { x: 300, y: 300 },
+    c: { x: 900, y: 0 },
+  };
+  const inBox = new Map([
+    ["a", "box"],
+    ["b", "box"],
+  ]);
+  const abs = absolutePositions(positions, inBox);
+  const size = (id: string) => (id === "box" ? { width: 600, height: 400 } : { width: 248, height: 68 });
+
+  it("stretches a hit in a box up to the box's top, over the hit's own width only", () => {
+    // b sits at (400, 350), far right of the box's left edge (100).
+    expect(hitsBounds(["b"], abs, size, inBox)).toEqual({ x: 400, y: 50, width: 248, height: 300 + 68 });
+  });
+
+  it("frames a hit in no box as itself", () => {
+    expect(hitsBounds(["c"], abs, size, inBox)).toEqual({ x: 900, y: 0, width: 248, height: 68 });
+  });
+
+  it("spans every hit, each stretched up to its own box", () => {
+    expect(hitsBounds(["a", "b", "c"], abs, size, inBox)).toEqual({ x: 114, y: 0, width: 900 + 248 - 114, height: 350 + 68 });
+  });
+
+  it("takes in only the nearest box, not the ones around it", () => {
+    const nested = { outer: { x: 0, y: 0, width: 800, height: 600 }, inner: { x: 20, y: 200, width: 400, height: 300 }, d: { x: 14, y: 34 } };
+    const nestedIn = new Map([
+      ["inner", "outer"],
+      ["d", "inner"],
+    ]);
+    const nestedAbs = absolutePositions(nested, nestedIn);
+    const nestedSize = (id: string) => (id === "outer" ? { width: 800, height: 600 } : id === "inner" ? { width: 400, height: 300 } : { width: 248, height: 68 });
+    // d at (34, 234); inner's top at 200, outer's at 0 (left out).
+    expect(hitsBounds(["d"], nestedAbs, nestedSize, nestedIn)).toEqual({ x: 34, y: 200, width: 248, height: 34 + 68 });
+  });
+
+  it("skips a box that isn't drawn, for the next one out", () => {
+    const partialIn = new Map([
+      ["e", "hidden"],
+      ["hidden", "outer"],
+    ]);
+    const partialAbs = new Map([
+      ["outer", { x: 0, y: 0 }],
+      ["e", { x: 100, y: 300 }],
+    ]);
+    expect(hitsBounds(["e"], partialAbs, () => ({ width: 248, height: 68 }), partialIn)).toEqual({ x: 100, y: 0, width: 248, height: 368 });
+  });
+
+  it("without the stretch, frames the hits alone", () => {
+    expect(hitsBounds(["b"], abs, size, inBox, false)).toEqual({ x: 400, y: 350, width: 248, height: 68 });
+  });
+
+  it("is undefined with nothing placed", () => {
+    expect(hitsBounds(["nowhere"], abs, size, inBox)).toBeUndefined();
   });
 });
