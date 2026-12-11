@@ -2375,8 +2375,9 @@ test.describe("filter mode", () => {
     // else's; on an epic, the box header's.
     await page.getByTestId("filter-text").fill(`#${f.c.number}`);
     await expect.poll(painted).toEqual([{ text: f.c.reference, in: "card-reference", node: f.c.id }]);
+    // A box shows its number alone (console#96); the term still names it.
     await page.getByTestId("filter-text").fill(f.epic.reference);
-    await expect.poll(painted).toEqual([{ text: f.epic.reference, in: "box-reference", node: f.epic.id }]);
+    await expect.poll(painted).toEqual([{ text: `#${f.epic.number}`, in: "box-reference", node: f.epic.id }]);
 
     await page.getByTestId("filter-close").click();
     await expect.poll(() => page.evaluate(() => CSS.highlights.has("graph-search"))).toBe(false);
@@ -4771,5 +4772,59 @@ test.describe("filter groups", () => {
     await third.evaluate(() => localStorage.clear());
     await third.close();
     await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
+  });
+});
+
+// console#96: a narrow epic box (as wide as its one child) cuts its title
+// with an ellipsis rather than losing it: the title alone gives way, the
+// reference shows whole (the node's number; the project is the page's),
+// and nothing overflows the header. The suite's long project names are the
+// case that left no room before.
+test.describe("narrow epic box header", () => {
+  const np = `${slug}-narrow-box`;
+  let epic: Filed;
+  let child: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", np, "--slug", np]);
+    epic = create("an epic whose title is far too long to fit in a box as narrow as its one child card", undefined, np);
+    child = create("its one child", epic, np);
+  });
+
+  async function expectTitleCut(page: Page) {
+    const box = card(page, epic);
+    const header = box.getByTestId("box-header");
+    const title = box.getByTestId("box-title");
+    const reference = box.getByTestId("box-reference");
+    await expect(title).toBeVisible();
+    const t = await title.evaluate((el) => ({
+      width: el.getBoundingClientRect().width,
+      cut: el.scrollWidth > el.clientWidth,
+      overflow: getComputedStyle(el).textOverflow,
+      tooltip: el.getAttribute("title"),
+    }));
+    test.info().annotations.push({ type: "title", description: JSON.stringify(t) });
+    expect(t.width, "some of the title shows").toBeGreaterThan(0);
+    expect(t.cut, "the title is cut").toBe(true);
+    expect(t.overflow, "and ends in an ellipsis").toBe("ellipsis");
+    expect(t.tooltip, "its full text is its tooltip").toBe("an epic whose title is far too long to fit in a box as narrow as its one child card");
+    const r = await reference.evaluate((el) => ({ whole: el.scrollWidth <= el.clientWidth, text: el.textContent, tooltip: el.getAttribute("title") }));
+    expect(r, "the reference shows whole, as the node's number, with the full reference its tooltip").toEqual({
+      whole: true,
+      text: `#${epic.number}`,
+      tooltip: epic.reference,
+    });
+    await expectNoHorizontalOverflow(header, "box header");
+  }
+
+  test("A narrow box keeps its title: with grouping on, the header shows the reference whole and the title cut with an ellipsis", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${np}?isolated=1`);
+    await expect(card(page, child)).toBeVisible();
+    await expectTitleCut(page);
+  });
+
+  test("the same with the epic focused and grouping off", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${np}?focus=${epic.number}&flat=1&isolated=1`);
+    await expect(card(page, child)).toBeVisible();
+    await expectTitleCut(page);
   });
 });

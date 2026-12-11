@@ -206,14 +206,23 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
     >
       {pulse > 0 && <span key={pulse} data-testid="card-located" className="graph-located pointer-events-none absolute -inset-1 rounded-xl" />}
       <Handle type="target" position={Position.Left} className={handle} />
+      {/* In a narrow box the title gives way (console#96): it hides its
+          overflow, so it may shrink in this row and ends in an ellipsis,
+          with its full text as its tooltip. The reference is the node's
+          number alone, so it leaves the title room: every box on a
+          project's graph is in that project, which the page already
+          names; the full reference is its tooltip. */}
       <div
+        data-testid="box-header"
         style={{ height: BOX_HEADER }}
         className="flex cursor-pointer items-center gap-1.5 truncate px-3 text-[11px] hover:text-text"
         title="focus this epic"
       >
         <StateIcon state={state} />
-        <span data-testid="box-reference" className="mono text-accent">{node.reference}</span>
-        <span data-testid="box-title" className="truncate font-semibold text-text">{node.title}</span>
+        <span data-testid="box-reference" title={node.reference} className="mono text-accent">
+          {`#${node.number}`}
+        </span>
+        <span data-testid="box-title" title={node.title} className="truncate font-semibold text-text">{node.title}</span>
         <span className={cn("mono shrink-0", style.label)}>{state}</span>
         {isGate(node) && <AssigneeIcon node={node} />}
         <PriorityTag priority={node.priority} />
