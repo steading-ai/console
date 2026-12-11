@@ -110,6 +110,19 @@ test("Switch project from the header", async ({ page }) => {
   await expect(box(page)).toHaveCount(0);
 });
 
+test("opening the switcher moves nothing on the page", async ({ page }) => {
+  await visit(page, alpha);
+  const header = page.getByRole("heading", { level: 1 }).locator("xpath=ancestor::div[contains(@class,'border-b')][1]");
+  const projects = page.getByRole("link", { name: "Projects", exact: true }).last();
+  const before = { header: (await header.boundingBox())!, crumb: (await projects.boundingBox())!, canvas: (await page.locator(".react-flow").boundingBox())! };
+  await name(page).click();
+  await expect(box(page)).toBeFocused();
+  const after = { header: (await header.boundingBox())!, crumb: (await projects.boundingBox())!, canvas: (await page.locator(".react-flow").boundingBox())! };
+  expect(after.header.height, "the header changed height").toBeCloseTo(before.header.height, 1);
+  expect(after.crumb.y, "the breadcrumb moved").toBeCloseTo(before.crumb.y, 1);
+  expect(after.canvas.y, "the canvas moved").toBeCloseTo(before.canvas.y, 1);
+});
+
 test("keyboard only: Enter opens, type, ArrowDown, Enter navigates", async ({ page }) => {
   await visit(page, alpha);
   await name(page).focus();

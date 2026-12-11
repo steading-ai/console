@@ -120,39 +120,41 @@ export function Switcher({
   };
 
   const Name = heading ? "h1" : "span";
+  // The name always holds its place in the layout; while the switcher is
+  // open it is hidden and the input lies over it, so opening moves nothing.
   return (
     <div className={cn("relative", className)}>
-      <Name className="flex">
-      {open ? (
-        <input
-          autoFocus
-          role="combobox"
-          aria-label={label}
-          aria-expanded
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-activedescendant={activeId}
-          value={query}
-          placeholder={placeholder}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={onKey}
-          onBlur={() => close(false)}
-          className="w-56 max-w-[calc(100vw-2rem)] rounded-md border border-accent bg-surface px-2 py-0.5 text-lg font-semibold text-text placeholder:font-normal placeholder:text-faint focus:outline-none"
-        />
-      ) : (
+      <Name className="relative flex">
         <button
           ref={button}
           type="button"
           aria-haspopup="listbox"
           aria-expanded={false}
           title={label}
+          tabIndex={open ? -1 : undefined}
           onClick={() => setOpen(true)}
-          className="group -mx-1 flex items-center gap-1 rounded-md px-1 hover:bg-surface-3"
+          className={cn("group -mx-1.5 flex items-center gap-1 rounded-md px-1.5 hover:bg-surface-3", open && "invisible")}
         >
           {value}
           <ChevronDown aria-hidden className="h-4 w-4 text-faint group-hover:text-text" />
         </button>
-      )}
+        {open && (
+          <input
+            autoFocus
+            role="combobox"
+            aria-label={label}
+            aria-expanded
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={activeId}
+            value={query}
+            placeholder={placeholder}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onKey}
+            onBlur={() => close(false)}
+            className="absolute top-0 -left-1.5 z-10 box-border h-full w-56 max-w-[calc(100vw-2rem)] rounded-md border border-accent bg-surface px-1.5 py-0 text-lg font-semibold text-text placeholder:font-normal placeholder:text-faint focus:outline-none"
+          />
+        )}
       </Name>
       {open && (
         <ul
