@@ -25,7 +25,7 @@ import { isGate, kindClass, nodeState, openBlockers, type Grouping, type NodeSta
 import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layout, type Point } from "./layout";
 import { StateIcon, stateStyle } from "./state";
-import { NodeSummary, type PopoverSearch } from "./NodeSummary";
+import { NodeSummary, type ChildCount, type PopoverSearch } from "./NodeSummary";
 import { AssigneeIcon, KindIcon, PriorityTag } from "./attributes";
 import { highlightsNode, useSearchHighlights } from "./highlight";
 import { NodeRef } from "./NodeRef";
@@ -62,6 +62,8 @@ interface CardData extends Record<string, unknown> {
   // The search its popover highlights: set only while it is a hit
   // (console#85).
   search?: PopoverSearch;
+  // Its children, counted for the popover: set only for a node with some.
+  children?: ChildCount;
 }
 
 // Sized in pixels, not rem, so it is always HANDLE: nodeHandles gives
@@ -94,7 +96,7 @@ function nodeHandles(width: number, height: number, inset: number): NodeHandle[]
 const CARD_HANDLES = nodeHandles(CARD_WIDTH, CARD_HEIGHT, 1);
 
 function Card({ data }: NodeProps<FlowNode<CardData>>) {
-  const { node, state, parent, focused, onChain, waiting, onOpen, moved, moving, dimmed, pulse, preview, search } = data;
+  const { node, state, parent, focused, onChain, waiting, onOpen, moved, moving, dimmed, pulse, preview, search, children } = data;
   const style = stateStyle[state];
   const closed = state === "done" || state === "dropped";
   return (
@@ -107,7 +109,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       // The focused node's panel already shows all the popover would
       // (console#75).
       disabled={focused}
-      card={<NodeSummary node={node} state={state} onOpen={onOpen} search={search} />}
+      card={<NodeSummary node={node} state={state} onOpen={onOpen} search={search} children={children} />}
     >
       <div
         data-card
@@ -180,7 +182,15 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
 interface BoxData extends Record<string, unknown> {
   node: Node;
   state: NodeState;
+  // As a card's: the epic's parent, when the box isn't drawn inside it.
+  parent?: { reference: string; title: string };
   focused: boolean;
+  // As a card's, for the popover on the box's title (console#59).
+  onOpen: () => void;
+  moved: number;
+  moving: boolean;
+  search?: PopoverSearch;
+  children?: ChildCount;
   width: number;
   height: number;
   depth: number;
@@ -196,7 +206,7 @@ interface BoxData extends Record<string, unknown> {
 // An epic, drawn around the children it holds. Its own edges attach to its
 // sides, so a dependency on a whole epic reads as one.
 function Box({ data }: NodeProps<FlowNode<BoxData>>) {
-  const { node, state, focused, width, height, depth, dimmed, pulse, preview } = data;
+  const { node, state, parent, focused, onOpen, moved, moving, search, children, width, height, depth, dimmed, pulse, preview } = data;
   const style = stateStyle[state];
   return (
     <div
@@ -218,9 +228,9 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
       {pulse > 0 && <span key={pulse} data-testid="card-located" className="graph-located pointer-events-none absolute -inset-1 rounded-xl" />}
       <Handle type="target" position={Position.Left} className={handle} />
       {/* In a narrow box the title gives way (console#96): it hides its
-          overflow, so it may shrink in this row and ends in an ellipsis,
-          with its full text as its tooltip. The reference is the node's
-          number alone (NodeRef, console#99), so it leaves the title room. */}
+          overflow, so it may shrink in this row and ends in an ellipsis.
+          The reference is the node's number alone (NodeRef, console#99),
+          so it leaves the title room. */}
       <div
         data-testid="box-header"
         style={{ height: BOX_HEADER }}
@@ -228,7 +238,39 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
       >
         <StateIcon state={state} />
         <NodeRef reference={node.reference} testId="box-reference" />
-        <span data-testid="box-title" title={node.title} className="truncate font-semibold text-text">{node.title}</span>
+        {/* The title is the epic's popover, as a card is (console#59): the
+            title alone, so hovering the box's children or its empty space
+            opens nothing. Its empty title attribute keeps the box's "focus
+            this epic" tooltip off it: the popover says that and more, and
+            two would compete. */}
+        <HoverCard
+          className="min-w-0"
+          delay={300}
+          closeDelay={150}
+          closeKey={moved}
+          moving={moving}
+          disabled={focused}
+          card={<NodeSummary node={node} state={state} onOpen={onOpen} search={search} children={children} />}
+        >
+          <span data-testid="box-title" title="" className="block truncate font-semibold text-text">
+            {node.title}
+          </span>
+        </HoverCard>
+        {/* Drawn on its own, the box says what its epic is part of, as a
+            card does (inside its parent's box, that box says it). Its two
+            parts are items of the header's own row (display: contents), so
+            each shrinks on its own terms: the parent's title gives way long
+            before the box's own does, and "in #N" never does. */}
+        {parent && (
+          <span data-testid="box-epic" className="contents text-[10px] text-faint">
+            <span data-testid="box-epic-reference" className="shrink-0 whitespace-nowrap">
+              in <NodeRef reference={parent.reference} className="text-faint" />
+            </span>
+            <span data-testid="box-epic-title" className="min-w-0 shrink-[100] truncate">
+              {parent.title}
+            </span>
+          </span>
+        )}
         <span className={cn("mono shrink-0", style.label)}>{state}</span>
         {isGate(node) && <AssigneeIcon node={node} />}
         <PriorityTag priority={node.priority} />
@@ -770,6 +812,21 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       const pos = positions[id];
       if (!node || !pos) continue;
       const parentId = inBox?.get(id);
+      // Inside a box the parent's name is the box itself; on its own a
+      // card, or a box, says what it is part of.
+      const parentNode = !parentId && node.parentId ? graph.nodes.get(node.parentId) : undefined;
+      const parent = parentNode ? { reference: parentNode.reference, title: parentNode.title } : undefined;
+      const kids = graph.children.get(id) ?? [];
+      let children: ChildCount | undefined;
+      if (kids.length > 0) {
+        const byState: ChildCount["byState"] = {};
+        for (const k of kids) {
+          const kid = graph.nodes.get(k);
+          if (kid) byState[nodeState(kid)] = (byState[nodeState(kid)] ?? 0) + 1;
+        }
+        children = { total: kids.length, byState };
+      }
+      const search = highlight && highlightsNode(hits, id) ? { query: highlight, body: !!highlightBody } : undefined;
       if (boxes?.has(id)) {
         const width = pos.width ?? CARD_WIDTH;
         const height = pos.height ?? CARD_HEIGHT;
@@ -781,7 +838,13 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           data: {
             node,
             state: nodeState(node),
+            parent,
             focused: id === focus,
+            onOpen: () => onSelect(id),
+            moved,
+            moving: animating || cameraMoving,
+            search,
+            children,
             width,
             height,
             depth: depthOf(id),
@@ -801,9 +864,6 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         });
         continue;
       }
-      // Inside a box the parent's name is the box itself; on its own the
-      // card says what it is part of.
-      const parent = !parentId && node.parentId ? graph.nodes.get(node.parentId) : undefined;
       out.push({
         id,
         type: "card",
@@ -812,7 +872,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         data: {
           node,
           state: nodeState(node),
-          parent: parent ? { reference: parent.reference, title: parent.title } : undefined,
+          parent,
           focused: id === focus,
           onChain: [...chain].some((k) => k.startsWith(`${id}>`) || k.endsWith(`>${id}`)),
           waiting: openBlockers(graph, id).filter((b) => !drawn.has(b)).length,
@@ -822,7 +882,8 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           dimmed: !!dimmed?.has(id),
           pulse: pulse?.id === id ? pulse.n : 0,
           preview: id === preview,
-          search: highlight && highlightsNode(hits, id) ? { query: highlight, body: !!highlightBody } : undefined,
+          search,
+          children,
         } satisfies CardData,
         // Above its neighbors while it jumps.
         zIndex: id === preview ? 10 : undefined,
