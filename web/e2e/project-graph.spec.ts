@@ -1651,31 +1651,88 @@ async function expectPlacedAt(page: Page, n: Filed): Promise<void> {
   expect(below || above, "the popover isn't placed at its card's resting place").toBe(true);
 }
 
+// Both tests below watch from inside the page rather than polling from the
+// test, since a slow runner can stretch a poll until the motion has ended
+// between two reads (console#102). One MutationObserver sees the canvas's
+// .graph-animating class and the popover alike, and reads its records in
+// the order they happened, logging each popover's arrival with the time
+// and whether a glide was running at that moment.
+type PopoverLog = { opened: { t: number; gliding: boolean }[] };
+type Recorded = { __popovers: PopoverLog; __zoom: { stopIn: (ms: number) => void; stopped: Promise<number> } };
+
+async function recordPopovers(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const flow = document.querySelector(".react-flow")!;
+    const log: PopoverLog = { opened: [] };
+    (window as unknown as Recorded).__popovers = log;
+    const animating = (cls: string | null) => (cls ?? "").split(/\s+/).includes("graph-animating");
+    const isPopover = (n: Node) =>
+      n instanceof Element && (n.matches('[data-testid="node-popover"]') || !!n.querySelector('[data-testid="node-popover"]'));
+    new MutationObserver((records) => {
+      const t = performance.now();
+      // A class record carries the value from before it; the value after
+      // it is the next one's before, or the class as it is now.
+      const classes = records.filter((r) => r.type === "attributes" && r.target === flow);
+      let gliding = classes.length ? animating(classes[0].oldValue) : flow.classList.contains("graph-animating");
+      for (const r of records) {
+        if (r.type === "attributes") {
+          if (r.target !== flow) continue;
+          const next = classes[classes.indexOf(r) + 1];
+          gliding = next ? animating(next.oldValue) : flow.classList.contains("graph-animating");
+        } else if ([...r.addedNodes].some(isPopover)) log.opened.push({ t, gliding });
+      }
+    }).observe(document.body, { childList: true, subtree: true, attributeFilter: ["class"], attributeOldValue: true });
+  });
+}
+
+const popoverLog = (page: Page) => page.evaluate(() => (window as unknown as Recorded).__popovers);
+
 test("pointing at a card during a long zoom opens its popover only when the zoom ends", async ({ page }) => {
   const { project, n } = await cameraProject("pop-zoom", ["zoom a", "zoom b", "zoom c"], [[0, 1], [1, 2]]);
   await openCamera(page, project, n[0]);
   const box = (await card(page, n[1]).boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
-  // Start next to the card, on empty canvas, and begin zooming.
-  await page.mouse.move(x, box.y - 30, { steps: 3 });
-  const popover = page.getByTestId("node-popover");
-  let movedOn = false;
-  const until = Date.now() + 1400;
-  // Wheel events 80ms apart keep it one gesture (React Flow ends one after
-  // 150ms without a wheel event).
-  while (Date.now() < until) {
-    await page.mouse.wheel(0, -15);
-    await page.waitForTimeout(80);
-    if (!movedOn && Date.now() > until - 1200) {
-      // Mid-gesture, point at the card for real.
-      await page.mouse.move(x, y, { steps: 3 });
-      movedOn = true;
-    }
-    expect(await popover.count(), "a popover opened mid-zoom").toBe(0);
-  }
-  // The gesture ends 150ms after the last wheel event; then it opens.
-  await expect(popover).toBeVisible();
+  // Start next to the card, on empty canvas.
+  const start = { x, y: box.y - 30 };
+  await page.mouse.move(start.x, start.y, { steps: 3 });
+  await recordPopovers(page);
+  // Zoom from inside the page: a wheel event at the pointer every 16ms
+  // until told to stop. React Flow ends a wheel gesture on a 150ms timer
+  // that each event resets; the timer for our next event is set after it
+  // and falls due long before, so however the runner stalls, ours runs
+  // first and the zoom stays one gesture. Three full steps before the
+  // pointer moves, then slight ones: the zoom is around the pointer, so
+  // the card stays under it however many land.
+  await page.evaluate((start) => {
+    let at = start;
+    addEventListener("pointermove", (e) => (at = { x: e.clientX, y: e.clientY }), { capture: true, passive: true });
+    let stopAt = Infinity;
+    let wheels = 0;
+    let done!: (lastWheel: number) => void;
+    const stopped = new Promise<number>((r) => (done = r));
+    const tick = () => {
+      document
+        .elementFromPoint(at.x, at.y)!
+        .dispatchEvent(new WheelEvent("wheel", { deltaY: wheels++ < 3 ? -15 : -2, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
+      const t = performance.now();
+      if (t >= stopAt) done(t);
+      else setTimeout(tick, 16);
+    };
+    (window as unknown as Recorded).__zoom = { stopIn: (ms) => (stopAt = performance.now() + ms), stopped };
+    tick();
+  }, start);
+  await page.waitForTimeout(50);
+  // Mid-gesture, point at the card for real, and keep zooming well past
+  // the popover's open delay.
+  await page.mouse.move(x, y, { steps: 3 });
+  await page.evaluate(() => (window as unknown as Recorded).__zoom.stopIn(700));
+  const lastWheel = await page.evaluate(() => (window as unknown as Recorded).__zoom.stopped);
+  // The gesture ends 150ms after the last wheel event at the earliest;
+  // then it opens.
+  await expect(page.getByTestId("node-popover")).toBeVisible();
+  const { opened } = await popoverLog(page);
+  expect(opened[0].t, "a popover opened mid-zoom").toBeGreaterThanOrEqual(lastWheel + 150);
   await expectPlacedAt(page, n[1]);
 });
 
@@ -1683,24 +1740,43 @@ test("pointing at a card as a glide starts opens its popover only when the glide
   // console#63's cut fixture: with "cut 2" brought to the middle, cutting
   // "cut 2 > cut 3" glides the chain's tail while "cut 2" stays put.
   const { project, n } = await cameraProject("pop-glide", ["cut 1", "cut 2", "cut 3", "cut 4", "pair 1", "pair 2"], [[0, 1], [1, 2], [2, 3], [4, 5]]);
+  // The page's timers run on a clock the test holds (console#102). A glide
+  // lasts 340ms and a card's popover opens 300ms after the pointer enters,
+  // so a pointer that took more than 40ms to arrive would see a popover
+  // free to open mid-glide open only after it, and prove nothing. Paused,
+  // the clock moves only when the test steps it: the pointer arrives within
+  // one step of the glide's start, however slow the runner.
+  await page.clock.install();
   await openCamera(page, project, n[0]);
   await bringToMiddle(page, n[1], false);
   const pane = (await page.locator(".react-flow__pane").boundingBox())!;
   await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 3 });
   const box = (await card(page, n[1]).boundingBox())!;
+  await recordPopovers(page);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
   unlink(project, n[1], n[2]);
   await refetch(page);
-  // The moment the glide starts, point at "cut 2".
-  await page.waitForFunction(() => !!document.querySelector(".graph-animating"), undefined, { polling: "raf", timeout: 20000 });
+  // Step the clock until the glide starts: the refetch and the layout wait
+  // on the page's timers.
+  const gliding = () => page.evaluate(() => !!document.querySelector(".graph-animating"));
+  await expect
+    .poll(async () => {
+      if (await gliding()) return true;
+      await page.clock.runFor(16);
+      return gliding();
+    }, { timeout: 20000, intervals: [0] })
+    .toBe(true);
+  // The glide has run at most one step; point at "cut 2" now.
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 2 });
-  const popover = page.getByTestId("node-popover");
-  // No popover while the glide runs.
-  while (await page.evaluate(() => !!document.querySelector(".graph-animating"))) {
-    expect(await popover.count(), "a popover opened mid-glide").toBe(0);
-    await page.waitForTimeout(16);
-  }
-  // Then it opens, at the card's resting place.
-  await expect(popover).toBeVisible();
+  // Past the popover's open delay, the glide still runs: none opens.
+  await page.clock.runFor(310);
+  expect(await gliding(), "the glide ended before the popover's open delay").toBe(true);
+  // Then past the glide's end: it opens, at the card's resting place.
+  await page.clock.runFor(100);
+  expect(await gliding()).toBe(false);
+  await page.clock.resume();
+  await expect(page.getByTestId("node-popover")).toBeVisible();
+  expect((await popoverLog(page)).opened.filter((o) => o.gliding), "a popover opened mid-glide").toEqual([]);
   await expectPlacedAt(page, n[1]);
 });
 
