@@ -590,12 +590,10 @@ for (const { project, nodes, label } of [
   test(`layout: the hover popover's content fits (${label})`, async ({ page }) => {
     test.fail(!!knownBugs[`popover ${label}`], `known bug, fixed by ${knownBugs[`popover ${label}`]}`);
     for (const n of nodes()) {
-      // Each node in its own focused view: a small graph that fits whole,
-      // so no overlay sits on the card being hovered. A focused epic is
-      // drawn as a box even when flat (console#60), and a box has no
-      // popover yet (console#59), so an epic is hovered as a card in the
-      // unfocused flat view.
-      await openGraph(page, project(), parents.has(n.id) ? "?flat=1&closed=1&isolated=1" : `?focus=${n.number}&flat=1&closed=1&isolated=1`);
+      // Each node as a card in the unfocused flat view: a focused card
+      // opens no popover (console#75), and a focused epic is drawn as a
+      // box (console#60), which has no popover yet (console#59).
+      await openGraph(page, project(), "?flat=1&closed=1&isolated=1");
       await card(page, n).hover();
       const popover = page.getByTestId("node-popover");
       await expect(popover).toBeVisible();
@@ -1407,12 +1405,15 @@ async function nudgeThroughGlide(page: Page, x: number, y: number): Promise<void
 }
 
 for (const reduced of [false, true]) {
-  test(`clicking the focused node closes its popover, and it stays closed until the pointer leaves and comes back${reduced ? " (reduced motion)" : ""}`, async ({ page }) => {
+  test(`clicking the focused node opens no popover on what lands under the pointer, until the pointer leaves and comes back${reduced ? " (reduced motion)" : ""}`, async ({ page }) => {
     if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
     await card(page, g.b).hover();
     const popover = page.getByTestId("node-popover");
-    await expect(popover).toBeVisible();
+    // The focused card opens none (console#75); once the click unfocuses
+    // it, the resting latch is what keeps it shut.
+    await page.waitForTimeout(600);
+    await expect(popover).toHaveCount(0);
     const box = (await card(page, g.b).boundingBox())!;
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
@@ -1439,6 +1440,64 @@ for (const reduced of [false, true]) {
     await expect(popover).toBeVisible();
   });
 }
+
+// The focused node's panel shows everything its popover would, so its card
+// opens none; every other card still does (console#75).
+test.describe("no popover on the focused card", () => {
+  // Leave the canvas, then come back onto the card: a deliberate hover, not
+  // one the resting latch would swallow.
+  async function pointAt(page: Page, n: Filed): Promise<void> {
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height - 12, { steps: 5 });
+    await card(page, n).hover();
+  }
+
+  test("resting on the focused card opens no popover; resting on a neighbor's opens one", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    await settled(page);
+    const popover = page.getByTestId("node-popover");
+    await pointAt(page, g.b);
+    // Twice the 300ms open delay.
+    await page.waitForTimeout(600);
+    await expect(popover).toHaveCount(0);
+    // Moving within it opens none either.
+    const box = (await card(page, g.b).boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2, { steps: 3 });
+    await page.waitForTimeout(600);
+    await expect(popover).toHaveCount(0);
+    // a blocks b: a neighbor, drawn in b's view, and it opens.
+    await pointAt(page, g.a);
+    await expect(popover).toBeVisible();
+    await expect(page.getByTestId("node-popover-title")).toContainText("node a");
+  });
+
+  for (const via of ["the panel", "the focus box"] as const) {
+    test(`focusing a node from ${via} while its card's popover is open closes it, and it stays closed`, async ({ page }) => {
+      await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.a.number}`);
+      await settled(page);
+      const popover = page.getByTestId("node-popover");
+      await pointAt(page, g.b);
+      await expect(popover).toBeVisible();
+      await expect(page.getByTestId("node-popover-title")).toContainText("node b");
+      // Focus b by keyboard, so the pointer stays on its card.
+      if (via === "the panel") {
+        const link = panel(page).locator("button").filter({ hasText: "node b" }).first();
+        await link.focus();
+        await page.keyboard.press("Enter");
+      } else {
+        await page.getByPlaceholder("focus #…").fill(String(g.b.number));
+        await page.getByPlaceholder("focus #…").press("Enter");
+      }
+      await expect(page).toHaveURL(new RegExp(`focus=${g.b.number}(&|$)`));
+      await expect(popover).toHaveCount(0);
+      await settled(page);
+      // b is focused now: a deliberate hover on it opens nothing.
+      await pointAt(page, g.b);
+      await page.waitForTimeout(600);
+      await expect(popover).toHaveCount(0);
+    });
+  }
+});
 
 // A relayout closes the open popover whether or not cards animate, and the
 // moved card doesn't reopen one under the resting pointer.

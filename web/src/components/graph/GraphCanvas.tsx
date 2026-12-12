@@ -103,6 +103,9 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       closeDelay={150}
       closeKey={moved}
       moving={moving}
+      // The focused node's panel already shows all the popover would
+      // (console#75).
+      disabled={focused}
       card={<NodeSummary node={node} state={state} onOpen={onOpen} search={search} />}
     >
       <div
