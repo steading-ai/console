@@ -1712,10 +1712,12 @@ test("pointing at a card during a long zoom opens its popover only when the zoom
     let done!: (lastWheel: number) => void;
     const stopped = new Promise<number>((r) => (done = r));
     const tick = () => {
+      // Taken before the dispatch: React Flow arms its gesture-end timer
+      // inside it, so the gesture ends no sooner than 150ms after this.
+      const t = performance.now();
       document
         .elementFromPoint(at.x, at.y)!
         .dispatchEvent(new WheelEvent("wheel", { deltaY: wheels++ < 3 ? -15 : -2, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
-      const t = performance.now();
       if (t >= stopAt) done(t);
       else setTimeout(tick, 16);
     };
@@ -1768,12 +1770,16 @@ test("pointing at a card as a glide starts opens its popover only when the glide
     .toBe(true);
   // The glide has run at most one step; point at "cut 2" now.
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 2 });
-  // Past the popover's open delay, the glide still runs: none opens.
+  // Past the card's open delay (delay={300} in GraphCanvas.tsx), the glide
+  // still runs: it began at most one 16ms step ago and lasts
+  // GRAPH_ANIMATION_MS (340), so it ends no sooner than 324ms from now.
+  // None opens.
   await page.clock.runFor(310);
   expect(await gliding(), "the glide ended before the popover's open delay").toBe(true);
-  // Then past the glide's end: it opens, at the card's resting place.
+  // Then past the glide's end: it opens, at the card's resting place. The
+  // class leaves in a React commit after the end timer, so wait for it.
   await page.clock.runFor(100);
-  expect(await gliding()).toBe(false);
+  await expect.poll(gliding).toBe(false);
   await page.clock.resume();
   await expect(page.getByTestId("node-popover")).toBeVisible();
   expect((await popoverLog(page)).opened.filter((o) => o.gliding), "a popover opened mid-glide").toEqual([]);
