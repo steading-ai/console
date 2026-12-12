@@ -578,9 +578,14 @@ function Centered({ children }: { children: ReactNode }) {
 // The project name in the header: click it to jump to another project,
 // typing to narrow the list (console#100). The address of the new project
 // starts clean: this one's focus, filter and toggles name its own nodes.
+// The list is read once when the page opens, so typing and Enter work at
+// once, then kept up to date only while the switcher is open: closed, it
+// would be read again on every change the stream reports, for nothing on
+// screen. Opening shows what was read and refreshes it if it went stale.
 function ProjectSwitcher({ slug }: { slug: string }) {
   const navigate = useNavigate();
-  const { data, error } = useProjects();
+  const [open, setOpen] = useState(false);
+  const { data, error } = useProjects({ live: open });
   const items: SwitcherItem[] = (data?.projects ?? []).map((p) => ({
     key: p.slug,
     text: [p.slug, p.title],
@@ -597,6 +602,7 @@ function ProjectSwitcher({ slug }: { slug: string }) {
   return (
     <Switcher
       heading
+      onOpenChange={setOpen}
       label="Switch project"
       placeholder={slug}
       empty="No project matches"

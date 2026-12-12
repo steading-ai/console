@@ -142,6 +142,10 @@ for (const [what, slug, viewport] of [
   expect(after.crumb.y, "the breadcrumb moved").toBeCloseTo(before.crumb.y, 1);
   expect(after.canvas.y, "the canvas moved").toBeCloseTo(before.canvas.y, 1);
   expect(after.crumb.x, "the breadcrumb moved sideways").toBeCloseTo(before.crumb.x, 1);
+  // The input is one line tall and ends on the screen.
+  const input = (await box(page).boundingBox())!;
+  expect(input.height, "the input is more than one line tall").toBeLessThanOrEqual(28.5);
+  expect(input.x + input.width, "the input runs off the screen").toBeLessThanOrEqual(page.viewportSize()!.width);
   expect(await scrolled(), "something scrolled sideways").toBe(0);
   await page.keyboard.press("Escape");
   await expect(name(page)).toBeFocused();
@@ -162,21 +166,26 @@ test("each keystroke highlights the first match again", async ({ page }) => {
   await visit(page, alpha);
   await name(page).click();
   await box(page).fill(`${prefix}-b`);
-  const [first, second] = await shown(page);
+  const second = (await shown(page))[1];
+  // Widening the query (Backspace) keeps the chosen option listed, so only
+  // forgetting the choice brings the highlight back to the top.
+  const topAfterWidening = async () => {
+    await box(page).press("Backspace");
+    await expect(option(page, second)).toHaveCount(1);
+    const top = (await shown(page)).find((s) => s !== alpha)!;
+    expect(top).not.toBe(second);
+    await expect(option(page, top)).toHaveAttribute("aria-selected", "true");
+    await expect(option(page, second)).toHaveAttribute("aria-selected", "false");
+  };
+  // Chosen with the arrows.
   await page.keyboard.press("ArrowDown");
   await expect(option(page, second)).toHaveAttribute("aria-selected", "true");
-  // Widening the query keeps the second still listed; the highlight goes back to the top.
-  await box(page).press("Backspace");
-  const top = (await shown(page)).find((s) => s !== alpha)!;
-  await expect(option(page, top)).toHaveAttribute("aria-selected", "true");
-  // The pointer passing over the list chooses too, until the next keystroke.
+  await topAfterWidening();
+  // Chosen by the pointer passing over the list.
   await box(page).fill(`${prefix}-b`);
   await option(page, second).hover();
   await expect(option(page, second)).toHaveAttribute("aria-selected", "true");
-  await box(page).press("r");
-  const now = (await shown(page))[0];
-  await expect(option(page, now)).toHaveAttribute("aria-selected", "true");
-  expect(first).toBeTruthy();
+  await topAfterWidening();
 });
 
 test("the window losing focus leaves the switcher open with its text", async ({ page }) => {
@@ -190,6 +199,86 @@ test("the window losing focus leaves the switcher open with its text", async ({ 
     (document.activeElement as HTMLElement).blur();
   });
   await expect(box(page)).toHaveValue("bet");
+  // Coming back, without the browser restoring focus to the input: the
+  // switcher takes it back, so a click elsewhere still closes it.
+  await page.evaluate(() => {
+    delete (document as { hasFocus?: unknown }).hasFocus;
+    window.dispatchEvent(new FocusEvent("focus"));
+  });
+  await expect(box(page)).toBeFocused();
+  await expect(box(page)).toHaveValue("bet");
+  await page.getByText("blocking graph, from skift").click();
+  await expect(box(page)).toHaveCount(0);
+});
+
+test("while open, the heading holds the name but the hidden button is out of reach", async ({ page }) => {
+  await visit(page, alpha);
+  await name(page).click();
+  const heading = page.getByRole("heading", { level: 1 });
+  await expect(heading).toHaveAccessibleName(alpha);
+  await expect(heading.getByRole("button")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(name(page)).toBeFocused();
+});
+
+test("the project list is read once, then again only while the switcher is open", async ({ page }) => {
+  let reads = 0;
+  page.on("request", (r) => {
+    if (r.url().includes("ListProjects")) reads++;
+  });
+  await visit(page, alpha);
+  await expect.poll(() => reads).toBe(1);
+  // A change on the project: the stream reports it and the graph refreshes.
+  const added = create(`${alpha} added while closed`, alpha);
+  skift(["link", added.reference, create(`${alpha} after added`, alpha).reference, "-p", alpha]);
+  await expect(card(page, added.id)).toBeAttached({ timeout: 20000 });
+  await page.waitForTimeout(500);
+  expect(reads, "the closed switcher read the project list again").toBe(1);
+  // Opening shows the list at once and refreshes it, the stream having
+  // marked it stale.
+  await name(page).click();
+  await expect(option(page, beta)).toHaveCount(1);
+  await expect.poll(() => reads).toBe(2);
+});
+
+test("on a short screen the list fits it, and only the list scrolls", async ({ page }) => {
+  // More projects than the list shows at once.
+  for (let i = 0; i < 20; i++) skift(["project", "create", `Many ${i}`, "--slug", `${prefix}-many-${String(i).padStart(2, "0")}`]);
+  await page.setViewportSize({ width: 900, height: 260 });
+  await visit(page, alpha);
+  await name(page).click();
+  await box(page).fill(`${prefix}-many`);
+  await expect(options(page)).toHaveCount(20);
+  const list = page.getByRole("listbox", { name: "Switch project" });
+  expect((await list.boundingBox())!.y + (await list.boundingBox())!.height, "the list runs off the screen").toBeLessThanOrEqual(260);
+  // ArrowUp wraps to the last option, at the bottom of the list.
+  await page.keyboard.press("ArrowUp");
+  const last = options(page).last();
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  const lr = (await last.boundingBox())!;
+  const ur = (await list.boundingBox())!;
+  expect(lr.y + lr.height, "the last option is below the list's view").toBeLessThanOrEqual(ur.y + ur.height + 1);
+  expect(lr.y + lr.height, "the last option is below the screen").toBeLessThanOrEqual(260);
+  const scrolled = await page.evaluate(() =>
+    [...document.querySelectorAll("*")].filter((el) => (el.scrollTop !== 0 || el.scrollLeft !== 0) && el.getAttribute("role") !== "listbox").map((el) => el.tagName),
+  );
+  expect(scrolled, "something besides the list scrolled").toEqual([]);
+  expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+  // Shorter than the list's least height: it runs past the screen's
+  // bottom, and still nothing but the list scrolls to show the last option.
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 900, height: 110 });
+  await name(page).click();
+  await box(page).fill(`${prefix}-many`);
+  await page.keyboard.press("ArrowUp");
+  await expect(options(page).last()).toHaveAttribute("aria-selected", "true");
+  expect(
+    await page.evaluate(() =>
+      [...document.querySelectorAll("*")].filter((el) => (el.scrollTop !== 0 || el.scrollLeft !== 0) && el.getAttribute("role") !== "listbox").map((el) => el.tagName),
+    ),
+    "something besides the list scrolled on a very short screen",
+  ).toEqual([]);
 });
 
 test("keyboard only: Enter opens, type, ArrowDown, Enter navigates", async ({ page }) => {

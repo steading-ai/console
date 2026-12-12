@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/components/ui/cn";
 
@@ -18,6 +18,15 @@ export function filterItems<T extends { text: readonly string[] }>(items: readon
   const q = query.trim().toLowerCase();
   return q ? items.filter((i) => i.text.some((t) => t.toLowerCase().includes(q))) : [...items];
 }
+
+// The input's width at most (w-56), and how far it reaches left of the
+// name (-left-1.5). The list's height at most (max-h-80), its least on a
+// screen too short for that, and its gap below the name (mt-1).
+const INPUT_WIDTH = 224;
+const INPUT_INSET = 6;
+const LIST_HEIGHT = 320;
+const LIST_MIN_HEIGHT = 96;
+const LIST_GAP = 4;
 
 // The next selectable index from `from`, stepping by `step` and wrapping;
 // -1 when nothing is selectable.
@@ -42,6 +51,7 @@ export function Switcher({
   empty = "No match",
   status,
   heading = false,
+  onOpenChange,
   className,
 }: {
   // What the closed control shows: the current choice.
@@ -57,6 +67,9 @@ export function Switcher({
   // Wrap the name in the page's h1. The input that covers it while open
   // stays outside, so the heading never reads as the typed text.
   heading?: boolean;
+  // Told when the switcher opens and closes, e.g. to read its items only
+  // while it is open.
+  onOpenChange?: (open: boolean) => void;
   className?: string;
 }) {
   const id = useId();
@@ -75,21 +88,42 @@ export function Switcher({
   const kept = shown.findIndex((i) => i.key === chosen && !i.current);
   const active = kept >= 0 ? kept : step(shown, -1, 1);
   const activeId = active >= 0 ? optionId(active) : undefined;
-  // The list hangs from the name's left edge; on a narrow screen it moves
-  // left as far as it would run off the right, keeping 8px clear of both.
-  const [shift, setShift] = useState(0);
+  // Where the input and the list fit on screen, kept 8px clear of its
+  // edges. The input lies over the name's first line, as wide as the room
+  // to the right allows. The list hangs from the name's left edge, moves
+  // left as far as it would run off the right, and is no taller than the
+  // room below it (at least a few rows, on a screen too short for that).
+  const [fit, setFit] = useState({ shift: 0, inputWidth: INPUT_WIDTH, listHeight: LIST_HEIGHT });
   useLayoutEffect(() => {
     const el = list.current;
     const anchor = el?.parentElement;
-    if (!open || !el || !anchor) return setShift(0);
+    if (!open || !el || !anchor) return;
     const place = () => {
-      const left = anchor.getBoundingClientRect().left;
-      const over = left + el.offsetWidth - (window.innerWidth - 8);
-      setShift(over > 0 ? Math.max(0, Math.min(over, left - 8)) : 0);
+      const r = anchor.getBoundingClientRect();
+      const right = window.innerWidth - 8;
+      const over = r.left + el.offsetWidth - right;
+      setFit({
+        shift: over > 0 ? Math.max(0, Math.min(over, r.left - 8)) : 0,
+        inputWidth: Math.max(0, Math.min(INPUT_WIDTH, right - (r.left - INPUT_INSET))),
+        listHeight: Math.max(LIST_MIN_HEIGHT, Math.min(LIST_HEIGHT, window.innerHeight - 8 - (r.bottom + LIST_GAP))),
+      });
     };
     place();
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
+  }, [open]);
+  useEffect(() => onOpenChange?.(open), [open, onOpenChange]);
+  // The window coming back (from another app, a notification shade) while
+  // the switcher is open puts the cursor back in it: the blur that came
+  // with leaving kept it open (see onBlur), and a browser that doesn't
+  // restore focus would leave it open with nothing able to close it.
+  useEffect(() => {
+    if (!open) return;
+    const back = () => {
+      if (document.activeElement !== input.current) input.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
   }, [open]);
   // Focused without scrolling: on a narrow screen the browser would scroll
   // the header row sideways to show the input, and leave it there.
@@ -137,16 +171,19 @@ export function Switcher({
   const Name = heading ? "h1" : "span";
   // The name always holds its place in the layout; while the switcher is
   // open the input lies over it (outside the heading), so opening moves
-  // nothing. It is hidden by opacity, not visibility, so the heading still
-  // reads as the name.
+  // nothing. Meanwhile the button is hidden from sight and from assistive
+  // technology (a screen reader's cursor pressing it would close and reopen
+  // the switcher), and the heading reads the name from a visually hidden copy.
   return (
     <div className={cn("relative", className)}>
       <Name className="flex">
+        {open && <span className="sr-only">{value}</span>}
         <button
           ref={button}
           type="button"
           aria-haspopup="listbox"
           aria-expanded={false}
+          aria-hidden={open || undefined}
           title={label}
           tabIndex={open ? -1 : undefined}
           onClick={() => setOpen(true)}
@@ -175,7 +212,8 @@ export function Switcher({
           // The window losing focus (another app, a notification shade)
           // blurs it too; that keeps it open, typed text and all.
           onBlur={() => document.hasFocus() && close(false)}
-          className="absolute top-0 -left-1.5 z-10 box-border h-full w-56 max-w-[calc(100vw-2rem)] rounded-md border border-accent bg-surface px-1.5 py-0 text-lg font-semibold text-text placeholder:font-normal placeholder:text-faint focus:outline-none"
+          style={{ width: fit.inputWidth }}
+          className="absolute top-0 -left-1.5 z-10 box-border h-7 rounded-md border border-accent bg-surface px-1.5 py-0 text-lg font-semibold text-text placeholder:font-normal placeholder:text-faint focus:outline-none"
         />
       )}
       {open && (
@@ -186,8 +224,8 @@ export function Switcher({
           aria-label={label}
           // A press on the list mustn't blur the input before the click lands.
           onMouseDown={(e) => e.preventDefault()}
-          style={shift ? { transform: `translateX(-${shift}px)` } : undefined}
-          className="absolute top-full left-0 z-50 mt-1 max-h-80 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-md border border-border-strong bg-surface py-1 text-sm font-normal shadow-xl"
+          style={{ maxHeight: fit.listHeight, transform: fit.shift ? `translateX(-${fit.shift}px)` : undefined }}
+          className="absolute top-full left-0 z-50 mt-1 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-md border border-border-strong bg-surface py-1 text-sm font-normal shadow-xl"
         >
           {status ? (
             <li className="px-3 py-1.5 text-faint">{status}</li>
