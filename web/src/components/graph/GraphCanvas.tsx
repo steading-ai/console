@@ -28,6 +28,7 @@ import { StateIcon, stateStyle } from "./state";
 import { NodeSummary, type PopoverSearch } from "./NodeSummary";
 import { AssigneeIcon, KindIcon, PriorityTag } from "./attributes";
 import { highlightsNode, useSearchHighlights } from "./highlight";
+import { NodeRef } from "./NodeRef";
 import { HoverCard, noteRest } from "@/components/ui/HoverCard";
 import { FIT_MARGIN, absolutePositions, anchoredViewport, chooseAnchor, fitPadding, hitsBounds, locateCenter, readingOrder, sameViewport, type Bounds, type Viewport } from "./fit";
 
@@ -38,7 +39,7 @@ const BAR_WIDTH = 6;
 interface CardData extends Record<string, unknown> {
   node: Node;
   state: NodeState;
-  parent?: string;
+  parent?: { reference: string; title: string };
   focused: boolean;
   onChain: boolean;
   // Open blockers outside the view.
@@ -140,7 +141,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
           {/* One line, whatever the row holds: the reference gives way, cut
               with an ellipsis (the popover and panel spell it whole), and
               everything after it keeps its width. */}
-          <span data-testid="card-reference" className="mono min-w-0 truncate text-accent">{node.reference}</span>
+          <NodeRef reference={node.reference} testId="card-reference" className="min-w-0 truncate" />
           <span className={cn("mono shrink-0", style.label)}>{state}</span>
           {/* Like the gate, only the exception is marked: task is skift's
               default kind, and an icon on nearly every card would say
@@ -162,7 +163,11 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
         >
           {node.title}
         </div>
-        {parent && <div data-testid="card-epic" className="shrink-0 truncate text-[10px] text-faint">in {parent}</div>}
+        {parent && (
+          <div data-testid="card-epic" className="shrink-0 truncate text-[10px] text-faint">
+            in <NodeRef reference={parent.reference} className="text-faint" /> {parent.title}
+          </div>
+        )}
         <Handle type="source" position={Position.Right} className={handle} />
       </div>
     </HoverCard>
@@ -209,9 +214,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
       {/* In a narrow box the title gives way (console#96): it hides its
           overflow, so it may shrink in this row and ends in an ellipsis,
           with its full text as its tooltip. The reference is the node's
-          number alone, so it leaves the title room: every box on a
-          project's graph is in that project, which the page already
-          names; the full reference is its tooltip. */}
+          number alone (NodeRef, console#99), so it leaves the title room. */}
       <div
         data-testid="box-header"
         style={{ height: BOX_HEADER }}
@@ -219,9 +222,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
         title="focus this epic"
       >
         <StateIcon state={state} />
-        <span data-testid="box-reference" title={node.reference} className="mono text-accent">
-          {`#${node.number}`}
-        </span>
+        <NodeRef reference={node.reference} testId="box-reference" />
         <span data-testid="box-title" title={node.title} className="truncate font-semibold text-text">{node.title}</span>
         <span className={cn("mono shrink-0", style.label)}>{state}</span>
         {isGate(node) && <AssigneeIcon node={node} />}
@@ -806,7 +807,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         data: {
           node,
           state: nodeState(node),
-          parent: parent ? `${parent.reference} ${parent.title}` : undefined,
+          parent: parent ? { reference: parent.reference, title: parent.title } : undefined,
           focused: id === focus,
           onChain: [...chain].some((k) => k.startsWith(`${id}>`) || k.endsWith(`>${id}`)),
           waiting: openBlockers(graph, id).filter((b) => !drawn.has(b)).length,

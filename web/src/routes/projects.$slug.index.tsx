@@ -42,6 +42,7 @@ import {
 } from "@/domain/filter";
 import { FilterPanel } from "@/components/graph/FilterPanel";
 import { FilterResults } from "@/components/graph/FilterResults";
+import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { useNodeDetail, useProjectComments, useProjectGraph, useProjects } from "@/services/skift/graph";
 import { useSkiftWatchState } from "@/services/skift/watch";
@@ -416,6 +417,9 @@ function ProjectPage() {
   }, []);
 
   return (
+    // Every node this graph draws is in this project: references show as
+    // "#12" (NodeRef, console#99).
+    <GraphProjectContext.Provider value={slug}>
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-2.5 md:px-5">
         <div className="flex items-baseline gap-2">
@@ -564,6 +568,7 @@ function ProjectPage() {
         )}
       </div>
     </div>
+    </GraphProjectContext.Provider>
   );
 }
 
@@ -679,7 +684,7 @@ function NodeLink({ graph, id, onFocus, extra }: { graph: ProjectGraph; id: stri
     <button onClick={() => onFocus(id)} className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left hover:bg-surface-2">
       <StateIcon state={state} className="mt-1" />
       <span className="min-w-0 flex-1">
-        <span className="mono text-[11px] text-accent">{n.reference}</span>{" "}
+        <NodeRef reference={n.reference} className="text-[11px]" />{" "}
         <span className={cn("text-xs", isClosed(n) ? "text-muted line-through" : "text-text")}>{n.title}</span>
       </span>
       {extra && <span className="mono shrink-0 text-[11px] text-faint">{extra}</span>}
@@ -1042,7 +1047,7 @@ function FocusPanel({
         data-compact={compact}
       >
         <div className="flex items-center gap-2 text-xs">
-          <span data-testid="node-reference" className="mono text-accent">{node.reference}</span>
+          <NodeRef reference={node.reference} testId="node-reference" />
           <StateIcon state={state} />
           <span className={cn("mono", stateStyle[state].label)}>{state}</span>
           <KindIcon node={full} />
@@ -1068,7 +1073,7 @@ function FocusPanel({
         </div>
         {parent && (
           <button onClick={() => onFocus(parent.id)} className="mt-1 text-left text-[11px] text-muted hover:text-text">
-            part of <span className="mono text-accent">{parent.reference}</span> {parent.title}
+            part of <NodeRef reference={parent.reference} /> {parent.title}
           </button>
         )}
         {full.hold && (
