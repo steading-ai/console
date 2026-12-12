@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation } from "@tanstack/react-router";
 import { Menu, MessageSquare } from "lucide-react";
 import { Sidebar } from "./Sidebar";
@@ -19,6 +19,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // thread twice; the rail and the phone button step aside there.
   const { pathname, searchStr } = useLocation();
   const inlineThread = pathname === "/inbox" && /(^|[?&])item=/.test(searchStr);
+  // A sheet is opened for the moment: going somewhere from it closes it.
+  useEffect(() => setSheet(null), [pathname]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden md:flex-row">
@@ -33,7 +35,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Sidebar: rail on desktop, sheet on phone */}
       <div className={cn("hidden md:block md:h-full", sheet === "nav" && "!block fixed inset-y-0 left-0 z-40 shadow-2xl")}>
-        <Sidebar collapsed={sheet === "nav" ? false : collapsed} onToggle={() => (sheet === "nav" ? setSheet(null) : setCollapsed((c) => !c))} />
+        <Sidebar sheet={sheet === "nav"} collapsed={sheet === "nav" ? false : collapsed} onToggle={() => (sheet === "nav" ? setSheet(null) : setCollapsed((c) => !c))} />
       </div>
 
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

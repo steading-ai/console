@@ -1,4 +1,3 @@
-import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Home, Inbox, FolderKanban, Play, Cpu, Settings, Workflow, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { cn } from "@/components/ui/cn";
@@ -8,8 +7,12 @@ import { useTransports } from "@/routes/__root";
 import { useMillWatchState } from "@/services/mill/watch";
 import { DEFAULT_STATUSES, TERMINAL, statusOptions } from "@/services/mill/queries";
 import { useSkiftWatchState } from "@/services/skift/watch";
+import { NavItem, type NavEntry } from "./NavItem";
+import { ProjectsMore } from "./ProjectsMore";
 
-export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+// sheet: this is the phone's nav sheet, not the desktop rail: there is no
+// hover there, so a nav item's flyout shows inline instead.
+export function Sidebar({ collapsed, onToggle, sheet = false }: { collapsed: boolean; onToggle: () => void; sheet?: boolean }) {
   const transports = useTransports();
   const { stale: millStale, resynced: millResynced } = useMillWatchState();
   const millStatus = millResynced ? "resynced" : millStale ? "stale" : "ok";
@@ -27,15 +30,15 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
   const status = useQuery(statusOptions(transports.mill, { statuses: DEFAULT_STATUSES }));
   const runsMoving = (status.data?.runs ?? []).filter((r) => r.run && !TERMINAL.has(r.run.status)).length;
 
-  const nav = [
+  const nav: NavEntry[] = [
     { to: "/", label: "Home", icon: Home },
     { to: "/inbox", label: "Inbox", icon: Inbox, count: count(inbox()) },
-    { to: "/projects", label: "Projects", icon: FolderKanban },
+    { to: "/projects", label: "Projects", icon: FolderKanban, more: ProjectsMore },
     { to: "/runs", label: "Runs", icon: Play, count: runsMoving },
     { to: "/workflows", label: "Workflows", icon: Workflow },
     { to: "/workers", label: "Workers", icon: Cpu },
     { to: "/settings", label: "Settings", icon: Settings },
-  ] as const;
+  ];
 
   return (
     <aside
@@ -54,21 +57,8 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
         </button>
       </div>
       <nav className="flex flex-col gap-0.5 p-2">
-        {nav.map(({ to, label, icon: Icon, ...rest }) => (
-          <Link
-            key={to}
-            to={to}
-            title={label}
-            className={cn("flex items-center gap-2.5 rounded-md px-2 py-1.5 text-muted hover:bg-surface-2 hover:text-text", collapsed && "justify-center px-0")}
-            activeProps={{ className: "bg-surface-2 text-text" }}
-            activeOptions={{ exact: to === "/" }}
-          >
-            <Icon className="size-4 shrink-0" />
-            {!collapsed && <span className="flex-1 truncate">{label}</span>}
-            {!collapsed && "count" in rest && (
-              <span className="rounded-sm bg-surface-3 px-1.5 text-[10px] text-muted mono">{rest.count}</span>
-            )}
-          </Link>
+        {nav.map((entry) => (
+          <NavItem key={entry.to} entry={entry} collapsed={collapsed} sheet={sheet} />
         ))}
       </nav>
       {!collapsed && (
