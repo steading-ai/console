@@ -264,3 +264,16 @@ export function useNodeDetail(reference: string | undefined) {
     enabled: !!reference,
   });
 }
+
+// useProjects reads every project the caller may read, archived ones left
+// out: the one read behind /projects and the project switcher, so the two
+// share its cache. The stream invalidates it with any project's events,
+// which refetches it only while a reader keeps it live. A reader that
+// passes live: false still gets one read, when nothing is cached yet.
+export function useProjects({ live = true }: { live?: boolean } = {}) {
+  const { skift } = useTransports();
+  return useQuery({
+    ...createQueryOptions(GraphService.method.listProjects, { includeArchived: false }, { transport: skift }),
+    enabled: (query) => live || query.state.data === undefined,
+  });
+}

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
 import { Search as SearchIcon } from "lucide-react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { Switcher, type SwitcherItem } from "@/components/ui/Switcher";
 import type { Node } from "@/gen/skift/v1/skift_pb";
 import { AssigneeIcon, KindIcon, NodeTags, Principal } from "@/components/graph/attributes";
 import { exactTime, timeAgo, toMs } from "@/domain/time";
@@ -42,7 +43,7 @@ import {
 import { FilterPanel } from "@/components/graph/FilterPanel";
 import { FilterResults } from "@/components/graph/FilterResults";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
-import { useNodeDetail, useProjectComments, useProjectGraph } from "@/services/skift/graph";
+import { useNodeDetail, useProjectComments, useProjectGraph, useProjects } from "@/services/skift/graph";
 import { useSkiftWatchState } from "@/services/skift/watch";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
 import { PANEL_HIGHLIGHT, firstMatch, useMarkedText } from "@/components/graph/highlight";
@@ -420,7 +421,7 @@ function ProjectPage() {
         <div className="flex items-baseline gap-2">
           <Link to="/projects" className="text-lg font-semibold text-muted hover:text-text">Projects</Link>
           <span className="text-lg text-faint">/</span>
-          <h1 className="text-lg font-semibold">{slug}</h1>
+          <ProjectSwitcher slug={slug} />
           <span className="text-xs text-faint">blocking graph, from skift</span>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-3 text-xs">
@@ -572,6 +573,46 @@ const matchesTitle = (n: number) => `${n} match${n === 1 ? "" : "es"}`;
 
 function Centered({ children }: { children: ReactNode }) {
   return <div className="flex h-full items-center justify-center p-6 text-center text-sm text-faint">{children}</div>;
+}
+
+// The project name in the header: click it to jump to another project,
+// typing to narrow the list (console#100). The address of the new project
+// starts clean: this one's focus, filter and toggles name its own nodes.
+// The list is read once when the page opens, so typing and Enter work at
+// once, then kept up to date only while the switcher is open: closed, it
+// would be read again on every change the stream reports, for nothing on
+// screen. Opening shows what was read and refreshes it if it went stale.
+function ProjectSwitcher({ slug }: { slug: string }) {
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const { data, error } = useProjects({ live: open });
+  const items: SwitcherItem[] = (data?.projects ?? []).map((p) => ({
+    key: p.slug,
+    text: [p.slug, p.title],
+    current: p.slug === slug,
+    label: (
+      // A slug too long for the row is cut short (it keeps the row; the
+      // title then gets what is left, possibly nothing).
+      <span className="flex min-w-0 items-baseline gap-2">
+        <span title={p.slug} className="mono max-w-full shrink-0 truncate text-accent">{p.slug}</span>
+        <span className="min-w-0 truncate text-text">{p.title}</span>
+      </span>
+    ),
+  }));
+  return (
+    <Switcher
+      heading
+      onOpenChange={setOpen}
+      label="Switch project"
+      placeholder={slug}
+      empty="No project matches"
+      // A list already read stays up through a failed refresh.
+      status={data ? undefined : error ? `skift could not be read: ${error.message}` : "Loading…"}
+      value={<span className="text-lg font-semibold">{slug}</span>}
+      items={items}
+      onSelect={(to) => void navigate({ to: "/projects/$slug", params: { slug: to }, search: {} })}
+    />
+  );
 }
 
 function FindNode({ onFind }: { onFind: (n: number) => void }) {

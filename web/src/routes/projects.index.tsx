@@ -1,27 +1,20 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { createQueryOptions } from "@connectrpc/connect-query";
-import { GraphService } from "@/gen/skift/v1/service_pb";
-import { useTransports } from "@/routes/__root";
+import { useProjects } from "@/services/skift/graph";
 
 export const Route = createFileRoute("/projects/")({ component: ProjectsPage });
 
 // Every project the caller may read, each leading to its graph.
 function ProjectsPage() {
-  const { skift } = useTransports();
-  const { data, error, isPending } = useQuery(
-    createQueryOptions(GraphService.method.listProjects, { includeArchived: false }, { transport: skift }),
-  );
+  const { data, error } = useProjects();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="border-b border-border px-4 pt-3 pb-2 md:px-5">
         <h1 className="text-lg font-semibold">Projects</h1>
       </div>
       <div className="p-4 md:px-5">
-        {error ? (
-          <p className="text-sm text-faint">skift could not be read: {error.message}</p>
-        ) : isPending ? (
-          <p className="text-sm text-faint">Loading…</p>
+        {/* A list already read stays up through a failed refresh. */}
+        {!data ? (
+          <p className="text-sm text-faint">{error ? `skift could not be read: ${error.message}` : "Loading…"}</p>
         ) : (
           <ul className="flex max-w-2xl flex-col gap-2">
             {data.projects.map((p) => (
