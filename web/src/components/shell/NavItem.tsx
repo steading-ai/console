@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type ComponentType, type FocusEvent, type KeyboardEvent, type PointerEvent } from "react";
-import { Link } from "@tanstack/react-router";
+import { useEffect, useId, useRef, useState, type ComponentType, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { Link, useLocation } from "@tanstack/react-router";
 import { ChevronDown, type LucideIcon } from "lucide-react";
 import { cn } from "@/components/ui/cn";
 
@@ -28,6 +28,10 @@ const CLOSE_DELAY = 200;
 const canHover = (e: PointerEvent) =>
   e.pointerType !== "touch" && (typeof window.matchMedia !== "function" || window.matchMedia("(hover: hover)").matches);
 
+// A click that opens a link elsewhere (a new tab or window) leaves this
+// page as it is.
+export const plainClick = (e: MouseEvent) => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+
 // The links in a flyout or an expanded list, in order: what the arrow
 // keys move through.
 const links = (el: HTMLElement | null): HTMLElement[] => [...(el?.querySelectorAll<HTMLElement>("a[href]") ?? [])];
@@ -35,11 +39,18 @@ const links = (el: HTMLElement | null): HTMLElement[] => [...(el?.querySelectorA
 // One nav item. With `more`, on a desktop rail it opens a flyout beside
 // the sidebar when the pointer rests on it, or when it has focus and
 // ArrowRight is pressed; Escape (or ArrowLeft) closes it and returns focus
-// to the item. In the phone's nav sheet, where there is no hover, a
-// chevron beside it shows the same content inline under it. Clicking the
-// item itself still goes to its page.
-export function NavItem({ entry, collapsed, sheet }: { entry: NavEntry; collapsed: boolean; sheet: boolean }) {
-  const { to, label, icon: Icon, count, more: More } = entry;
+// to the item, and focus or a click going anywhere else closes it. In the
+// phone's nav sheet, where there is no hover, a chevron beside it shows
+// the same content inline under it. Clicking the item itself still goes
+// to its page. While the item's own page is open, the content is not
+// offered: that page already shows it.
+//
+// onNavigate is called when a plain click on the item or in its content
+// goes somewhere: the phone's sheet closes then.
+export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEntry; collapsed: boolean; sheet: boolean; onNavigate?: () => void }) {
+  const { to, label, icon: Icon, count } = entry;
+  const { pathname } = useLocation();
+  const More = pathname === to ? undefined : entry.more;
   const id = useId();
   const wrap = useRef<HTMLDivElement>(null);
   const item = useRef<HTMLAnchorElement>(null);
@@ -48,13 +59,25 @@ export function NavItem({ entry, collapsed, sheet }: { entry: NavEntry; collapse
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ left: 0, top: 0 });
   // Focus goes to the first link once the content has rendered it (it may
-  // still be loading): set by a keyboard open.
+  // still be loading): set by a keyboard open, dropped by any close.
   const focusFirst = useRef(false);
 
+  const hide = (now: boolean) => {
+    window.clearTimeout(timer.current);
+    if (now) {
+      focusFirst.current = false;
+      setOpen(false);
+    } else
+      timer.current = window.setTimeout(() => {
+        focusFirst.current = false;
+        setOpen(false);
+      }, CLOSE_DELAY);
+  };
   useEffect(() => () => window.clearTimeout(timer.current), []);
   // The sheet and the rail are one sidebar: switching between them drops
-  // whatever was open in the other.
-  useEffect(() => setOpen(false), [sheet]);
+  // whatever was open in the other. A new page drops it too, and any open
+  // still pending: it was asked for on the page left behind.
+  useEffect(() => hide(true), [sheet, pathname]);
 
   const place = () => {
     const r = item.current?.getBoundingClientRect();
@@ -73,24 +96,22 @@ export function NavItem({ entry, collapsed, sheet }: { entry: NavEntry; collapse
         setOpen(true);
       }, OPEN_DELAY);
   };
-  const hide = (now: boolean) => {
-    window.clearTimeout(timer.current);
-    if (now) setOpen(false);
-    else timer.current = window.setTimeout(() => setOpen(false), CLOSE_DELAY);
-  };
-  const done = () => {
-    focusFirst.current = false;
-    hide(true);
-  };
   const back = () => {
-    done();
+    hide(true);
     item.current?.focus();
   };
+  // Content went somewhere: close, and let the sheet close too.
+  const done = () => {
+    hide(true);
+    onNavigate?.();
+  };
 
-  // Content that loads after the open still gets the keyboard's focus.
+  // Content that loads after the open still gets the keyboard's focus,
+  // unless the flyout closed (focus moved on) first.
   useEffect(() => {
     if (!open || !focusFirst.current || !panel.current) return;
     const tryFocus = () => {
+      if (!focusFirst.current) return true;
       const first = links(panel.current)[0];
       if (!first) return false;
       focusFirst.current = false;
@@ -103,11 +124,27 @@ export function NavItem({ entry, collapsed, sheet }: { entry: NavEntry; collapse
     return () => watch.disconnect();
   }, [open]);
 
+  // A press anywhere outside the item and its flyout closes the flyout.
+  const flyout = !!More && !sheet;
+  useEffect(() => {
+    if (!open || !flyout) return;
+    const outside = (e: globalThis.PointerEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) hide(true);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
+  }, [open, flyout]);
+
   const onItemKey = (e: KeyboardEvent) => {
-    if (!More || sheet || e.key !== "ArrowRight") return;
+    if (!flyout || e.key !== "ArrowRight") return;
     e.preventDefault();
     focusFirst.current = true;
     show(true);
+  };
+  const onItemClick = (e: MouseEvent) => {
+    if (!plainClick(e)) return;
+    hide(true);
+    onNavigate?.();
   };
   const onPanelKey = (e: KeyboardEvent) => {
     if (e.key === "Escape" || e.key === "ArrowLeft") {
@@ -128,17 +165,15 @@ export function NavItem({ entry, collapsed, sheet }: { entry: NavEntry; collapse
   const onWrapKey = (e: KeyboardEvent) => {
     if (open && e.key === "Escape" && e.target === item.current) {
       e.preventDefault();
-      done();
+      hide(true);
     }
   };
-  // Focus moving out of the flyout (Tab past its last link, a click
-  // elsewhere) closes it.
+  // Focus moving out of the item and its flyout together (Tab past the
+  // last link, Shift+Tab past the item, a click elsewhere) closes it.
   const onBlur = (e: FocusEvent) => {
-    if (!open || !panel.current?.contains(e.target as Node)) return;
-    if (!wrap.current?.contains(e.relatedTarget as Node | null)) hide(true);
+    if (open && !wrap.current?.contains(e.relatedTarget as Node | null)) hide(true);
   };
 
-  const flyout = !!More && !sheet;
   return (
     <div
       ref={wrap}
@@ -152,11 +187,12 @@ export function NavItem({ entry, collapsed, sheet }: { entry: NavEntry; collapse
           ref={item}
           to={to}
           // The flyout says what the item is; a native tooltip would cover it.
-          title={More && !sheet ? undefined : label}
+          title={flyout ? undefined : label}
           aria-label={collapsed ? label : undefined}
-          aria-expanded={More ? open : undefined}
-          aria-controls={More && open ? id : undefined}
+          aria-expanded={flyout ? open : undefined}
+          aria-controls={flyout && open ? id : undefined}
           onKeyDown={onItemKey}
+          onClick={onItemClick}
           className={cn("flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 text-muted hover:bg-surface-2 hover:text-text", collapsed && "justify-center px-0")}
           activeProps={{ className: "bg-surface-2 text-text" }}
           activeOptions={{ exact: to === "/" }}

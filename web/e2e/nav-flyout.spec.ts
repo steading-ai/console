@@ -59,9 +59,11 @@ for (const collapsed of [false, true]) {
       // When the pointer rests on the Projects nav item: not at once, but
       // after a pause, a flyout lists the projects, beside the sidebar.
       await projectsItem(page).hover();
+      const rested = Date.now();
       await page.waitForTimeout(120);
       await expect(flyout(page)).toHaveCount(0);
       await expect(flyout(page)).toBeVisible();
+      expect(Date.now() - rested, "the flyout took too long to open").toBeLessThan(1000);
       const rail = (await sidebar(page).boundingBox())!;
       expect((await flyout(page).boundingBox())!.x).toBeGreaterThanOrEqual(rail.x + rail.width);
       const slugs = allSlugs();
@@ -131,6 +133,18 @@ test("keyboard: ArrowRight opens, arrows and Tab move, Escape returns, Enter nav
   await expect(flyout(page)).toHaveCount(0);
   await expect(sidebar(page).getByRole("link", { name: /^Runs/ })).toBeFocused();
 
+  // Shift+Tab back to Projects keeps it open; once more, to Inbox, closes it.
+  await projectsItem(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(links.first()).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(projectsItem(page)).toBeFocused();
+  await expect(flyout(page)).toBeVisible();
+  await page.keyboard.press("Shift+Tab");
+  await expect(sidebar(page).getByRole("link", { name: /^Inbox/ })).toBeFocused();
+  await expect(flyout(page)).toHaveCount(0);
+  await expect(projectsItem(page)).toHaveAttribute("aria-expanded", "false");
+
   await projectsItem(page).focus();
   await page.keyboard.press("ArrowRight");
   await expect(links.first()).toBeFocused();
@@ -147,6 +161,81 @@ test("keyboard: ArrowRight opens, arrows and Tab move, Escape returns, Enter nav
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/projects/${beta}$`));
   await expect(card(page, ids[beta])).toBeVisible();
+});
+
+test("a click outside closes a flyout the keyboard opened", async ({ page }) => {
+  await visit(page, alpha);
+  await projectsItem(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(flyout(page)).toBeVisible();
+  await page.getByText("blocking graph, from skift").click();
+  await expect(flyout(page)).toHaveCount(0);
+});
+
+test("focus that moved on while the list loads stays where it went", async ({ page }) => {
+  // The list answers late; the flyout opens on "Loading…".
+  await page.route("**/ListProjects", async (route) => {
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
+  await page.goto(`${state.baseURL}/workers`);
+  await projectsItem(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(flyout(page)).toContainText("Loading");
+  await page.keyboard.press("Tab");
+  const runs = sidebar(page).getByRole("link", { name: /^Runs/ });
+  await expect(runs).toBeFocused();
+  await expect(flyout(page)).toHaveCount(0);
+  await page.waitForTimeout(2500);
+  await expect(runs).toBeFocused();
+});
+
+test("on /projects, which lists every project, Projects offers no flyout", async ({ page }) => {
+  await page.goto(`${state.baseURL}/projects`);
+  await expect(page.getByRole("heading", { level: 1, name: "Projects" })).toBeVisible();
+  await expect(projectsItem(page)).not.toHaveAttribute("aria-expanded");
+  await projectsItem(page).hover();
+  await page.waitForTimeout(600);
+  await expect(flyout(page)).toHaveCount(0);
+  await projectsItem(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(100);
+  await expect(flyout(page)).toHaveCount(0);
+});
+
+test("an open still pending when the page changes is dropped", async ({ page }) => {
+  await visit(page, alpha);
+  await projectsItem(page).hover();
+  // A new page while the pointer rests on Projects, before the pause ends.
+  await page.evaluate(() => {
+    history.pushState(null, "", "/runs");
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(page).toHaveURL(/\/runs$/);
+  await page.waitForTimeout(600);
+  await expect(flyout(page)).toHaveCount(0);
+});
+
+test("a project opened in a new tab leaves the flyout open", async ({ page, context }) => {
+  await visit(page, alpha);
+  await projectsItem(page).hover();
+  await expect(flyout(page)).toBeVisible();
+  const opened = context.waitForEvent("page");
+  await entry(flyout(page), beta).getByRole("link").click({ modifiers: ["ControlOrMeta"] });
+  await (await opened).close();
+  await expect(flyout(page)).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/projects/${alpha}$`));
+});
+
+test("a touch on Projects is not a hover, even with no lift after it", async ({ page }) => {
+  await visit(page, alpha);
+  // The enter a touch fires, without the leave that follows on lift.
+  await projectsItem(page).dispatchEvent("pointerover", { pointerType: "touch", bubbles: true });
+  await page.waitForTimeout(600);
+  await expect(flyout(page)).toHaveCount(0);
+  // The same enter from a mouse opens it, so the probe reaches the item.
+  await projectsItem(page).dispatchEvent("pointerover", { pointerType: "mouse", bubbles: true });
+  await expect(flyout(page)).toBeVisible();
 });
 
 test.describe("on a phone", () => {
@@ -173,12 +262,32 @@ test.describe("on a phone", () => {
     await expect(sidebar(page)).toBeHidden();
   });
 
-  test("a tap on Projects opens no flyout", async ({ page }) => {
+  test("on /projects there is no chevron, and tapping Projects closes the sheet", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects`);
+    await page.getByTestId("open-nav").tap();
+    await expect(sidebar(page)).toBeVisible();
+    await expect(sidebar(page).getByRole("button", { name: "Show projects" })).toHaveCount(0);
+    await projectsItem(page).tap();
+    await expect(sidebar(page)).toBeHidden();
+    await expect(page).toHaveURL(/\/projects$/);
+  });
+
+  test("on a short screen the sheet scrolls to the last project", async ({ page }) => {
+    for (let i = 0; i < 15; i++) skift(["project", "create", `Many ${i}`, "--slug", `${prefix}-many-${String(i).padStart(2, "0")}`]);
+    await page.setViewportSize({ width: 393, height: 500 });
     await visit(page, alpha);
     await page.getByTestId("open-nav").tap();
-    await projectsItem(page).tap();
-    await expect(page).toHaveURL(new RegExp(`/projects$`));
-    await page.waitForTimeout(500);
-    await expect(flyout(page)).toHaveCount(0);
+    await sidebar(page).getByRole("button", { name: "Show projects" }).tap();
+    const list = sidebar(page).getByRole("group", { name: "Projects" });
+    await expect(list.locator("li")).toHaveCount(allSlugs().length);
+    const last = list.getByRole("link").last();
+    const href = (await last.getAttribute("href"))!;
+    await last.scrollIntoViewIfNeeded();
+    expect(await sidebar(page).locator("nav").evaluate((el) => el.scrollTop), "the nav did not scroll").toBeGreaterThan(0);
+    const box = (await last.boundingBox())!;
+    expect(box.y + box.height, "the last project is below the screen").toBeLessThanOrEqual(500);
+    await last.tap();
+    await expect(page).toHaveURL(new RegExp(`${href}$`));
+    await expect(sidebar(page)).toBeHidden();
   });
 });

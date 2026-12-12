@@ -11,8 +11,19 @@ import { NavItem, type NavEntry } from "./NavItem";
 import { ProjectsMore } from "./ProjectsMore";
 
 // sheet: this is the phone's nav sheet, not the desktop rail: there is no
-// hover there, so a nav item's flyout shows inline instead.
-export function Sidebar({ collapsed, onToggle, sheet = false }: { collapsed: boolean; onToggle: () => void; sheet?: boolean }) {
+// hover there, so a nav item's flyout shows inline instead. onNavigate is
+// called when a nav link is followed (the sheet closes then).
+export function Sidebar({
+  collapsed,
+  onToggle,
+  sheet = false,
+  onNavigate,
+}: {
+  collapsed: boolean;
+  onToggle: () => void;
+  sheet?: boolean;
+  onNavigate?: () => void;
+}) {
   const transports = useTransports();
   const { stale: millStale, resynced: millResynced } = useMillWatchState();
   const millStatus = millResynced ? "resynced" : millStale ? "stale" : "ok";
@@ -56,9 +67,10 @@ export function Sidebar({ collapsed, onToggle, sheet = false }: { collapsed: boo
           {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
         </button>
       </div>
-      <nav className="flex flex-col gap-0.5 p-2">
+      {/* Scrolls when the items (and a list expanded in the sheet) outgrow the screen. */}
+      <nav className="flex min-h-0 flex-col gap-0.5 overflow-y-auto p-2">
         {nav.map((entry) => (
-          <NavItem key={entry.to} entry={entry} collapsed={collapsed} sheet={sheet} />
+          <NavItem key={entry.to} entry={entry} collapsed={collapsed} sheet={sheet} onNavigate={onNavigate} />
         ))}
       </nav>
       {!collapsed && (

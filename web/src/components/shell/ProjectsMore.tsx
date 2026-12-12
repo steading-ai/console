@@ -1,5 +1,6 @@
 import { Link, useParams } from "@tanstack/react-router";
 import { useProjects } from "@/services/skift/graph";
+import { plainClick } from "./NavItem";
 
 // The Projects nav item's flyout: every project, each a link to its graph.
 // The project open now is listed dimmed and is not a link. It reads the
@@ -29,7 +30,7 @@ export function ProjectsMore({ onDone }: { onDone: () => void }) {
               to="/projects/$slug"
               params={{ slug: p.slug }}
               search={{}}
-              onClick={onDone}
+              onClick={(e) => plainClick(e) && onDone()}
               className={`${row} hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none`}
             >
               {label(p)}
