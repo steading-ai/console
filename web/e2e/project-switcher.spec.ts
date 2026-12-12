@@ -5,6 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
+import { expectNoHorizontalOverflow } from "./lib/layout";
 
 const state = JSON.parse(process.env.STEADING_E2E_STATE ?? "{}") as State;
 // Three projects sharing a prefix no other spec's project starts with, so
@@ -13,6 +14,8 @@ const prefix = `sw${Date.now().toString(36)}`;
 const alpha = `${prefix}-alpha`;
 const beta = `${prefix}-beta`;
 const bravo = `${prefix}-bravo`;
+// A slug far wider than the switcher's list, which skift accepts.
+const long = `${prefix}-long-${"x".repeat(50)}`;
 
 interface Filed {
   id: string;
@@ -35,6 +38,7 @@ test.beforeAll(() => {
     [alpha, "Alpha, the first"],
     [beta, "Beta, the second"],
     [bravo, "Bravo, the third"],
+    [long, "Long, a slug too wide for its row"],
   ]) {
     skift(["project", "create", title, "--slug", slug]);
     const a = create(`${slug} one`, slug);
@@ -83,6 +87,11 @@ test("Switch project from the header", async ({ page }) => {
   await expect(page).toHaveURL(new RegExp(`/projects/${alpha}$`));
   await expect(box(page)).toBeVisible();
 
+  // While open, the heading still reads as the project, not the typed text.
+  await box(page).fill("typed");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveAccessibleName(alpha);
+  await box(page).fill("");
+
   // Typing narrows the list after each character.
   const typed = `${prefix}-b`;
   let before = await options(page).count();
@@ -110,17 +119,77 @@ test("Switch project from the header", async ({ page }) => {
   await expect(box(page)).toHaveCount(0);
 });
 
-test("opening the switcher moves nothing on the page", async ({ page }) => {
-  await visit(page, alpha);
+for (const [what, slug, viewport] of [
+  ["on a desktop", alpha, undefined],
+  ["on a narrow phone", alpha, { width: 320, height: 640 }],
+  ["on a phone, with a long slug", long, { width: 393, height: 852 }],
+] as const) test(`opening and closing the switcher moves nothing on the page, ${what}`, async ({ page }) => {
+  if (viewport) await page.setViewportSize(viewport);
+  await visit(page, slug);
+  const scrolled = () => page.evaluate(() => [...document.querySelectorAll("*")].filter((el) => el.scrollLeft !== 0).length);
+  expect(await scrolled()).toBe(0);
   const header = page.getByRole("heading", { level: 1 }).locator("xpath=ancestor::div[contains(@class,'border-b')][1]");
   const projects = page.getByRole("link", { name: "Projects", exact: true }).last();
   const before = { header: (await header.boundingBox())!, crumb: (await projects.boundingBox())!, canvas: (await page.locator(".react-flow").boundingBox())! };
-  await name(page).click();
+  // Clicked where it shows, as a finger would: Playwright's own click
+  // first scrolls the whole element into view, and a long name runs past
+  // the screen's edge.
+  const at = (await name(page).boundingBox())!;
+  await page.mouse.click(at.x + 20, at.y + 10);
   await expect(box(page)).toBeFocused();
   const after = { header: (await header.boundingBox())!, crumb: (await projects.boundingBox())!, canvas: (await page.locator(".react-flow").boundingBox())! };
   expect(after.header.height, "the header changed height").toBeCloseTo(before.header.height, 1);
   expect(after.crumb.y, "the breadcrumb moved").toBeCloseTo(before.crumb.y, 1);
   expect(after.canvas.y, "the canvas moved").toBeCloseTo(before.canvas.y, 1);
+  expect(after.crumb.x, "the breadcrumb moved sideways").toBeCloseTo(before.crumb.x, 1);
+  expect(await scrolled(), "something scrolled sideways").toBe(0);
+  await page.keyboard.press("Escape");
+  await expect(name(page)).toBeFocused();
+  expect(await scrolled(), "something stayed scrolled sideways").toBe(0);
+  expect((await projects.boundingBox())!.x, "the breadcrumb stayed moved").toBeCloseTo(before.crumb.x, 1);
+});
+
+test("a long slug is cut short in its row, not spilling out of the list", async ({ page }) => {
+  await visit(page, alpha);
+  await name(page).click();
+  await box(page).fill(long);
+  await expect(options(page)).toHaveCount(1);
+  await expectNoHorizontalOverflow(page.getByRole("listbox", { name: "Switch project" }), "the switcher's list");
+  await expectNoHorizontalOverflow(options(page), "the long slug's row");
+});
+
+test("each keystroke highlights the first match again", async ({ page }) => {
+  await visit(page, alpha);
+  await name(page).click();
+  await box(page).fill(`${prefix}-b`);
+  const [first, second] = await shown(page);
+  await page.keyboard.press("ArrowDown");
+  await expect(option(page, second)).toHaveAttribute("aria-selected", "true");
+  // Widening the query keeps the second still listed; the highlight goes back to the top.
+  await box(page).press("Backspace");
+  const top = (await shown(page)).find((s) => s !== alpha)!;
+  await expect(option(page, top)).toHaveAttribute("aria-selected", "true");
+  // The pointer passing over the list chooses too, until the next keystroke.
+  await box(page).fill(`${prefix}-b`);
+  await option(page, second).hover();
+  await expect(option(page, second)).toHaveAttribute("aria-selected", "true");
+  await box(page).press("r");
+  const now = (await shown(page))[0];
+  await expect(option(page, now)).toHaveAttribute("aria-selected", "true");
+  expect(first).toBeTruthy();
+});
+
+test("the window losing focus leaves the switcher open with its text", async ({ page }) => {
+  await visit(page, alpha);
+  await name(page).click();
+  await box(page).fill("bet");
+  // What a switch to another app looks like from the page: the input
+  // blurs while the document no longer has focus.
+  await page.evaluate(() => {
+    document.hasFocus = () => false;
+    (document.activeElement as HTMLElement).blur();
+  });
+  await expect(box(page)).toHaveValue("bet");
 });
 
 test("keyboard only: Enter opens, type, ArrowDown, Enter navigates", async ({ page }) => {
@@ -128,6 +197,14 @@ test("keyboard only: Enter opens, type, ArrowDown, Enter navigates", async ({ pa
   await name(page).focus();
   await page.keyboard.press("Enter");
   await expect(box(page)).toBeFocused();
+  // Escape closes it and returns focus to the name; Enter opens it again.
+  await page.keyboard.type("x");
+  await page.keyboard.press("Escape");
+  await expect(box(page)).toHaveCount(0);
+  await expect(name(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(box(page)).toBeFocused();
+  await expect(box(page)).toHaveValue("");
   await page.keyboard.type(`${prefix}-b`);
   // The first match is highlighted; ArrowDown moves to the next.
   const order = await shown(page);
@@ -141,6 +218,9 @@ test("keyboard only: Enter opens, type, ArrowDown, Enter navigates", async ({ pa
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/projects/${second}$`));
   await expect(card(page, ids[second][0])).toBeVisible();
+  // Focus lands on the new project's name, not back at the top of the page.
+  await expect(name(page)).toHaveText(second);
+  await expect(name(page)).toBeFocused();
 });
 
 test("the current project is skipped by the arrow keys", async ({ page }) => {

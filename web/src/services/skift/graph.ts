@@ -264,3 +264,11 @@ export function useNodeDetail(reference: string | undefined) {
     enabled: !!reference,
   });
 }
+
+// useProjects reads every project the caller may read, archived ones left
+// out: the one read behind /projects and the project switcher, so the two
+// share its cache. The stream invalidates it with any project's events.
+export function useProjects() {
+  const { skift } = useTransports();
+  return useQuery(createQueryOptions(GraphService.method.listProjects, { includeArchived: false }, { transport: skift }));
+}

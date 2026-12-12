@@ -2,20 +2,21 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type Reac
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/components/ui/cn";
 
-// One choice in a Switcher. `text` is what typing matches; `current` is the
-// choice already in force: listed, dimmed, never selectable.
+// One choice in a Switcher. `text` is what typing matches, each string on
+// its own (a query never matches across two); `current` is the choice
+// already in force: listed, dimmed, never selectable.
 export interface SwitcherItem {
   key: string;
   label: ReactNode;
-  text: string;
+  text: readonly string[];
   current?: boolean;
 }
 
-// The items whose text holds the query, case ignored, in their order. An
-// empty (or blank) query keeps them all.
-export function filterItems<T extends { text: string }>(items: readonly T[], query: string): T[] {
+// The items one of whose texts holds the query, case ignored, in their
+// order. An empty (or blank) query keeps them all.
+export function filterItems<T extends { text: readonly string[] }>(items: readonly T[], query: string): T[] {
   const q = query.trim().toLowerCase();
-  return q ? items.filter((i) => i.text.toLowerCase().includes(q)) : [...items];
+  return q ? items.filter((i) => i.text.some((t) => t.toLowerCase().includes(q))) : [...items];
 }
 
 // The next selectable index from `from`, stepping by `step` and wrapping;
@@ -30,8 +31,8 @@ function step<T extends { current?: boolean }>(items: readonly T[], from: number
 
 // A heading-sized name that turns into a type-to-filter combobox when
 // clicked (ARIA combobox with a listbox popup). Picking an item calls
-// onSelect at once; Escape closes it and returns focus to the name, and
-// leaving it any other way (a click outside, Tab) just closes it.
+// onSelect at once and returns focus to the name, as Escape does; leaving
+// it any other way (a click outside, Tab) just closes it.
 export function Switcher({
   value,
   items,
@@ -53,7 +54,8 @@ export function Switcher({
   empty?: string;
   // Shown in place of the list while the items aren't there: loading, or an error.
   status?: string;
-  // Wrap the name (or the input that replaces it) in the page's h1.
+  // Wrap the name in the page's h1. The input that covers it while open
+  // stays outside, so the heading never reads as the typed text.
   heading?: boolean;
   className?: string;
 }) {
@@ -61,12 +63,14 @@ export function Switcher({
   const listId = `${id}-list`;
   const optionId = (i: number) => `${id}-opt-${i}`;
   const button = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const shown = filterItems(items, query);
   // The highlighted item, by key: the one the arrows or the pointer chose
-  // if it is still a selectable match, else the first selectable match.
+  // since the last keystroke, if it is still a selectable match, else the
+  // first selectable match. Each keystroke forgets the choice.
   const [chosen, setChosen] = useState<string>();
   const kept = shown.findIndex((i) => i.key === chosen && !i.current);
   const active = kept >= 0 ? kept : step(shown, -1, 1);
@@ -87,8 +91,19 @@ export function Switcher({
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
   }, [open]);
+  // Focused without scrolling: on a narrow screen the browser would scroll
+  // the header row sideways to show the input, and leave it there.
   useLayoutEffect(() => {
-    if (activeId) list.current?.querySelector(`#${CSS.escape(activeId)}`)?.scrollIntoView({ block: "nearest" });
+    if (open) input.current?.focus({ preventScroll: true });
+  }, [open]);
+  // The highlighted option is scrolled into the list's view, by the list
+  // alone: scrollIntoView would also scroll the page's own containers.
+  useLayoutEffect(() => {
+    const ul = list.current;
+    const li = activeId ? ul?.querySelector<HTMLElement>(`#${CSS.escape(activeId)}`) : null;
+    if (!ul || !li) return;
+    if (li.offsetTop < ul.scrollTop) ul.scrollTop = li.offsetTop;
+    else if (li.offsetTop + li.offsetHeight > ul.scrollTop + ul.clientHeight) ul.scrollTop = li.offsetTop + li.offsetHeight - ul.clientHeight;
   }, [activeId]);
 
   const close = (refocus: boolean) => {
@@ -100,7 +115,7 @@ export function Switcher({
   const pick = (i: number) => {
     const item = shown[i];
     if (!item || item.current) return;
-    close(false);
+    close(true);
     onSelect(item.key);
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -121,10 +136,12 @@ export function Switcher({
 
   const Name = heading ? "h1" : "span";
   // The name always holds its place in the layout; while the switcher is
-  // open it is hidden and the input lies over it, so opening moves nothing.
+  // open the input lies over it (outside the heading), so opening moves
+  // nothing. It is hidden by opacity, not visibility, so the heading still
+  // reads as the name.
   return (
     <div className={cn("relative", className)}>
-      <Name className="relative flex">
+      <Name className="flex">
         <button
           ref={button}
           type="button"
@@ -133,29 +150,34 @@ export function Switcher({
           title={label}
           tabIndex={open ? -1 : undefined}
           onClick={() => setOpen(true)}
-          className={cn("group -mx-1.5 flex items-center gap-1 rounded-md px-1.5 hover:bg-surface-3", open && "invisible")}
+          className={cn("group -mx-1.5 flex items-center gap-1 rounded-md px-1.5 hover:bg-surface-3", open && "pointer-events-none opacity-0")}
         >
           {value}
           <ChevronDown aria-hidden className="h-4 w-4 text-faint group-hover:text-text" />
         </button>
-        {open && (
-          <input
-            autoFocus
-            role="combobox"
-            aria-label={label}
-            aria-expanded
-            aria-controls={listId}
-            aria-autocomplete="list"
-            aria-activedescendant={activeId}
-            value={query}
-            placeholder={placeholder}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onKey}
-            onBlur={() => close(false)}
-            className="absolute top-0 -left-1.5 z-10 box-border h-full w-56 max-w-[calc(100vw-2rem)] rounded-md border border-accent bg-surface px-1.5 py-0 text-lg font-semibold text-text placeholder:font-normal placeholder:text-faint focus:outline-none"
-          />
-        )}
       </Name>
+      {open && (
+        <input
+          ref={input}
+          role="combobox"
+          aria-label={label}
+          aria-expanded
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={activeId}
+          value={query}
+          placeholder={placeholder}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setChosen(undefined);
+          }}
+          onKeyDown={onKey}
+          // The window losing focus (another app, a notification shade)
+          // blurs it too; that keeps it open, typed text and all.
+          onBlur={() => document.hasFocus() && close(false)}
+          className="absolute top-0 -left-1.5 z-10 box-border h-full w-56 max-w-[calc(100vw-2rem)] rounded-md border border-accent bg-surface px-1.5 py-0 text-lg font-semibold text-text placeholder:font-normal placeholder:text-faint focus:outline-none"
+        />
+      )}
       {open && (
         <ul
           ref={list}

@@ -1,10 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
 import { Search as SearchIcon } from "lucide-react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { createQueryOptions } from "@connectrpc/connect-query";
-import { GraphService } from "@/gen/skift/v1/service_pb";
-import { useTransports } from "@/routes/__root";
 import { Switcher, type SwitcherItem } from "@/components/ui/Switcher";
 import type { Node } from "@/gen/skift/v1/skift_pb";
 import { AssigneeIcon, KindIcon, NodeTags, Principal } from "@/components/graph/attributes";
@@ -47,7 +43,7 @@ import {
 import { FilterPanel } from "@/components/graph/FilterPanel";
 import { FilterResults } from "@/components/graph/FilterResults";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
-import { useNodeDetail, useProjectComments, useProjectGraph } from "@/services/skift/graph";
+import { useNodeDetail, useProjectComments, useProjectGraph, useProjects } from "@/services/skift/graph";
 import { useSkiftWatchState } from "@/services/skift/watch";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
 import { PANEL_HIGHLIGHT, firstMatch, useMarkedText } from "@/components/graph/highlight";
@@ -583,19 +579,18 @@ function Centered({ children }: { children: ReactNode }) {
 // typing to narrow the list (console#100). The address of the new project
 // starts clean: this one's focus, filter and toggles name its own nodes.
 function ProjectSwitcher({ slug }: { slug: string }) {
-  const { skift } = useTransports();
   const navigate = useNavigate();
-  const { data, error, isPending } = useQuery(
-    createQueryOptions(GraphService.method.listProjects, { includeArchived: false }, { transport: skift }),
-  );
+  const { data, error } = useProjects();
   const items: SwitcherItem[] = (data?.projects ?? []).map((p) => ({
     key: p.slug,
-    text: `${p.slug} ${p.title}`,
+    text: [p.slug, p.title],
     current: p.slug === slug,
     label: (
-      <span className="flex items-baseline gap-2">
-        <span className="mono text-accent">{p.slug}</span>
-        <span className="truncate text-text">{p.title}</span>
+      // A slug too long for the row is cut short (it keeps the row; the
+      // title then gets what is left, possibly nothing).
+      <span className="flex min-w-0 items-baseline gap-2">
+        <span title={p.slug} className="mono max-w-full shrink-0 truncate text-accent">{p.slug}</span>
+        <span className="min-w-0 truncate text-text">{p.title}</span>
       </span>
     ),
   }));
@@ -605,7 +600,8 @@ function ProjectSwitcher({ slug }: { slug: string }) {
       label="Switch project"
       placeholder={slug}
       empty="No project matches"
-      status={error ? `skift could not be read: ${error.message}` : isPending ? "Loading…" : undefined}
+      // A list already read stays up through a failed refresh.
+      status={data ? undefined : error ? `skift could not be read: ${error.message}` : "Loading…"}
       value={<span className="text-lg font-semibold">{slug}</span>}
       items={items}
       onSelect={(to) => void navigate({ to: "/projects/$slug", params: { slug: to }, search: {} })}
