@@ -256,7 +256,8 @@ test("focusing a node shows its neighborhood and what finishing it unblocks", as
   await expect(waitsOn).toContainText(g.a.reference);
   const unblocks = panel(page).locator("section", { hasText: "Finishing it unblocks" });
   await expect(unblocks).toContainText(g.c.reference);
-  await expect(panel(page)).toContainText(`part of ${g.epic.reference}`);
+  // The epic as the graph shows a node of its own project (console#99).
+  await expect(panel(page).getByRole("button", { name: `part of ${g.epic.reference} the epic` })).toBeVisible();
   // d is two hops from b only through a, upstream then down; it is not
   // b's neighborhood.
   await expect(card(page, g.d)).toHaveCount(0);
@@ -2433,7 +2434,7 @@ test.describe("filter mode", () => {
     // A term naming a node boxes that node's reference, whole, and nothing
     // else's; on an epic, the box header's.
     await page.getByTestId("filter-text").fill(`#${f.c.number}`);
-    await expect.poll(painted).toEqual([{ text: f.c.reference, in: "card-reference", node: f.c.id }]);
+    await expect.poll(painted).toEqual([{ text: `#${f.c.number}`, in: "card-reference", node: f.c.id }]);
     // A box shows its number alone (console#96); the term still names it.
     await page.getByTestId("filter-text").fill(f.epic.reference);
     await expect.poll(painted).toEqual([{ text: `#${f.epic.number}`, in: "box-reference", node: f.epic.id }]);
@@ -2528,10 +2529,10 @@ test.describe("filter mode", () => {
     await visit(page, `?filter=1&q=%23${f.c.number}`);
     await card(page, f.c).hover();
     await expect(page.getByTestId("node-popover")).toBeVisible();
-    await expect.poll(() => marks(page, "popover-search")).toEqual([{ text: f.c.reference, in: "node-popover-reference" }]);
+    await expect.poll(() => marks(page, "popover-search")).toEqual([{ text: `#${f.c.number}`, in: "node-popover-reference" }]);
     await card(page, f.c).click();
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
-    await expect.poll(() => marks(page, "panel-search")).toEqual([{ text: f.c.reference, in: "node-reference" }]);
+    await expect.poll(() => marks(page, "panel-search")).toEqual([{ text: `#${f.c.number}`, in: "node-reference" }]);
   });
 
   test("the search is carried by every way of focusing a hit, and only a hit; a view toggle keeps it, clear focus drops it", async ({ page }) => {
@@ -3139,6 +3140,11 @@ test.describe("sticky panel", () => {
     skift(["hold", n[1].reference, "--reason", reason, "-p", project]);
     const words = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
     skift(["update", n[1].reference, "--body", Array.from({ length: 6 }, (_, i) => `Paragraph ${i + 1}: ${words}`).join("\n\n"), "-p", project]);
+    // A long comment: the panel's last section is taller than the panel, so
+    // scrolled to the end its heading is the one stuck under the header,
+    // however short the sections before it read (console#99 shortened their
+    // references).
+    skift(["comment", n[1].reference, Array.from({ length: 6 }, (_, i) => `Note ${i + 1}, for project-graph.spec.ts: ${words}`).join("\n\n"), "-p", project]);
     return { project, n };
   }
 
@@ -4866,7 +4872,12 @@ test.describe("narrow epic box header", () => {
     expect(t.cut, "the title is cut").toBe(true);
     expect(t.overflow, "and ends in an ellipsis").toBe("ellipsis");
     expect(t.tooltip, "its full text is its tooltip").toBe("an epic whose title is far too long to fit in a box as narrow as its one child card");
-    const r = await reference.evaluate((el) => ({ whole: el.scrollWidth <= el.clientWidth, text: el.textContent, tooltip: el.getAttribute("title") }));
+    // What's shown: the full reference beside it is for screen readers only.
+    const r = await reference.evaluate((el) => ({
+      whole: el.scrollWidth <= el.clientWidth,
+      text: el.querySelector("[aria-hidden]")?.textContent,
+      tooltip: el.getAttribute("title"),
+    }));
     expect(r, "the reference shows whole, as the node's number, with the full reference its tooltip").toEqual({
       whole: true,
       text: `#${epic.number}`,
@@ -4885,5 +4896,41 @@ test.describe("narrow epic box header", () => {
     await page.goto(`${state.baseURL}/projects/${np}?focus=${epic.number}&flat=1&isolated=1`);
     await expect(card(page, child)).toBeVisible();
     await expectTitleCut(page);
+  });
+});
+
+// console#99: on a project's graph a node of that project shows as "#N":
+// the page already names the project. The full reference is its tooltip,
+// and what a screen reader hears.
+test.describe("references on a project's graph", () => {
+  async function expectShort(ref: Locator, n: Filed, where: string) {
+    const r = await ref.evaluate((el) => ({
+      shown: el.querySelector("[aria-hidden]")?.textContent,
+      tooltip: el.getAttribute("title"),
+      spoken: el.querySelector(".sr-only")?.textContent,
+    }));
+    expect(r, where).toEqual({ shown: `#${n.number}`, tooltip: n.reference, spoken: n.reference });
+    await expect(ref, `${where} reads as the full reference`).toHaveAccessibleName(n.reference);
+  }
+
+  test("a card, its popover, the focused node's panel and a results row each show #N, the full reference its tooltip and accessible name", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await expectShort(card(page, g.b).getByTestId("card-reference"), g.b, "the card");
+
+    await card(page, g.b).hover();
+    await expect(page.getByTestId("node-popover")).toBeVisible();
+    await expectShort(page.getByTestId("node-popover-reference"), g.b, "the popover");
+
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    await expect(page.getByTestId("node-detail")).toBeVisible();
+    await expectShort(page.getByTestId("node-reference"), g.b, "the panel's header");
+    // The panel's "part of" line names its epic the same way.
+    await expect(panel(page).getByRole("button", { name: `part of ${g.epic.reference} the epic` })).toBeVisible();
+
+    await page.goto(`${state.baseURL}/projects/${slug}?filter=1&q=${encodeURIComponent(g.b.reference)}`);
+    const row = page.getByTestId("filter-result").filter({ has: page.locator(`[title="${g.b.reference}"]`) });
+    await expect(row).toHaveCount(1);
+    await expectShort(row.locator(`[title="${g.b.reference}"]`), g.b, "the results row");
   });
 });

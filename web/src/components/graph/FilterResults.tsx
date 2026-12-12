@@ -5,6 +5,7 @@ import { isClosed, nodeState, type ProjectGraph } from "@/domain/graph";
 import type { GraphFilter, HiddenBy } from "@/domain/filter";
 import { textMatches, type FieldMatch, type TextRange } from "@/domain/search";
 import { StateIcon } from "./state";
+import { NodeRef } from "./NodeRef";
 import { cn } from "@/components/ui/cn";
 
 // What each line of undrawn hits names, and the toggles its button turns on.
@@ -128,7 +129,7 @@ function Row({
     >
       <StateIcon state={nodeState(n)} className="mt-1" />
       <span className="min-w-0 flex-1">
-        <span className="mono text-[11px] text-accent">{match.reference ? <Mark>{n.reference}</Mark> : n.reference}</span>{" "}
+        <NodeRef reference={n.reference} marked={match.reference} className="text-[11px]" />{" "}
         <span className={cn("text-xs [overflow-wrap:anywhere]", isClosed(n) ? "text-muted line-through" : "text-text")}>
           <Marked text={n.title} ranges={title} />
         </span>

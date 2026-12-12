@@ -22,10 +22,12 @@ const REFERENCES = '[data-testid="card-reference"], [data-testid="box-reference"
 // they do) asks this.
 export const highlightsNode = (hits: ReadonlySet<string> | undefined, id: string): boolean => !!hits?.has(id);
 
+// The text under el a reader sees: text visually hidden for screen readers
+// (NodeRef's full reference, console#99) is never painted.
 const textNodes = (el: Element): Text[] => {
   const out: Text[] = [];
   const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  for (let t = walk.nextNode(); t; t = walk.nextNode()) out.push(t as Text);
+  for (let t = walk.nextNode(); t; t = walk.nextNode()) if (!t.parentElement?.closest(".sr-only")) out.push(t as Text);
   return out;
 };
 
