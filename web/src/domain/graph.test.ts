@@ -83,9 +83,12 @@ describe("visibleIds", () => {
     expect([...visibleIds(g, { focus: "d", up: 1, down: 1, showClosed: true })].sort()).toEqual(["b", "c", "d", "e"]);
   });
 
-  it("hides nodes with no drawn edge when asked, judged after closed nodes go", () => {
-    // f has no edges at all; once x (done) is hidden, nothing else is cut off.
-    expect([...visibleIds(g, { up: 1, down: 1, showClosed: false, showIsolated: false })].sort()).toEqual(["a", "b", "c", "d", "e"]);
+  it("hides nodes related to nothing drawn when asked, judged after closed nodes go", () => {
+    // f has no edges, but it is in a's epic, and being part of an epic is a
+    // relationship (console#93); once x (done) is hidden, nothing is cut off.
+    expect([...visibleIds(g, { up: 1, down: 1, showClosed: false, showIsolated: false })].sort()).toEqual(["a", "b", "c", "d", "e", "f"]);
+    const lone = buildGraph([...nodes, node("lone")], edges);
+    expect([...visibleIds(lone, { up: 1, down: 1, showClosed: false, showIsolated: false })]).not.toContain("lone");
   });
 
   it("keeps a closed focus even when closed nodes are hidden", () => {
@@ -128,12 +131,14 @@ describe("visibleIds", () => {
       expect(view("epic", { showIsolated: true })).toContain("lone");
     });
 
-    it("hides an edgeless child when unconnected nodes are hidden, like any other node", () => {
-      // Being in the epic doesn't count as a connection yet.
+    it("draws an edgeless child when unconnected nodes are hidden: being in the epic is a relationship (console#93)", () => {
       const shown = view("epic", { showIsolated: false });
-      expect(shown).not.toContain("lone");
-      expect(shown).not.toContain("g2");
+      expect(shown).toContain("lone");
+      expect(shown).toContain("g2");
       expect(shown).toContain("k1");
+      // A done child still follows "show done".
+      expect(shown).not.toContain("gone");
+      expect(view("epic", { showIsolated: false, showClosed: true })).toContain("gone");
     });
 
     it("hides a done child unless done nodes are shown", () => {
@@ -280,5 +285,76 @@ describe("kindClass", () => {
     ["Bug", "other"],
   ] as const)("kind %j is %s", (kind, cls) => {
     expect(kindClass(create(NodeSchema, { id: "n", kind }))).toBe(cls);
+  });
+});
+
+// console#93: "unconnected" means related to nothing drawn, and being part
+// of an epic is a relationship.
+describe("visibleIds: an epic and its children are never unconnected", () => {
+  const all = { up: 1, down: 1, showClosed: false, showIsolated: false };
+  const g = buildGraph(
+    [
+      node("epic"),
+      node("kid", { parentId: "epic" }),
+      node("donekid", { parentId: "epic", status: Status.DONE }),
+      node("lone"),
+      node("spent"),
+      node("old1", { parentId: "spent", status: Status.DONE }),
+      node("old2", { parentId: "spent", status: Status.DONE }),
+      node("closedepic", { status: Status.DONE }),
+      node("orphan", { parentId: "closedepic" }),
+    ],
+    [],
+  );
+  const shown = (over: Partial<Parameters<typeof visibleIds>[1]> = {}) => [...visibleIds(g, { ...all, ...over })];
+
+  it("with nothing focused, draws an edgeless open child of a drawn epic, but not a lone edgeless node", () => {
+    expect(shown()).toContain("kid");
+    expect(shown()).not.toContain("lone");
+  });
+
+  it("leaves a done edgeless child out unless done nodes are shown", () => {
+    expect(shown()).not.toContain("donekid");
+    expect(shown({ showClosed: true })).toContain("donekid");
+  });
+
+  it("draws an open epic with no edges and an open child", () => {
+    expect(shown()).toContain("epic");
+  });
+
+  it("leaves out an epic whose children are all done, unless done nodes are shown", () => {
+    expect(shown()).not.toContain("spent");
+    expect(shown({ showClosed: true })).toContain("spent");
+  });
+
+  it("leaves a done epic to \"show done\", and its open child with it unless it is otherwise related", () => {
+    expect(shown()).not.toContain("closedepic");
+    expect(shown()).not.toContain("orphan");
+    expect(shown({ showClosed: true })).toEqual(expect.arrayContaining(["closedepic", "orphan"]));
+  });
+
+  it("treats an open child of a done epic as unconnected, even when the epic is drawn as a box around a sibling", () => {
+    // Done epic D, open k1 (blocked by o) and k2 (no edges). With "show done"
+    // off a relationship with a done node doesn't count: k2 is unconnected,
+    // though grouping draws D as a box around k1. (An epic shouldn't be done
+    // before its children; the user, 2026-12-12.)
+    const d = buildGraph(
+      [node("D", { status: Status.DONE }), node("k1", { parentId: "D" }), node("k2", { parentId: "D" }), node("o")],
+      [blocks("o", "k1")],
+    );
+    expect([...visibleIds(d, all)].sort()).toEqual(["k1", "o"]);
+  });
+
+  it("keeps an open sub-epic of a drawn epic, whatever is under it: being in an epic is a relationship", () => {
+    const n = buildGraph([node("P"), node("S", { parentId: "P" }), node("gk", { parentId: "S", status: Status.DONE })], []);
+    expect([...visibleIds(n, all)].sort()).toEqual(["P", "S"]);
+  });
+
+  it("does the same with the epic focused", () => {
+    const focused = shown({ focus: "epic" });
+    expect(focused).toEqual(expect.arrayContaining(["epic", "kid"]));
+    expect(focused).not.toContain("donekid");
+    expect(shown({ focus: "spent" })).toEqual(["spent"]);
+    expect(shown({ focus: "spent", showClosed: true }).sort()).toEqual(["old1", "old2", "spent"]);
   });
 });

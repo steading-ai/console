@@ -558,7 +558,7 @@ function ProjectPage() {
                 search={search.hl ? { query: search.hl, body: !!search.hlBody, comments: !!search.hlComments } : undefined}
               />
             ) : (
-              <SummaryPanel graph={graph} shown={ids.size} onFocus={focusOn} />
+              <SummaryPanel graph={graph} shown={(grouping?.ids ?? ids).size} onFocus={focusOn} />
             )}
             </CollapsedSections>
             <div className="border-t border-border px-4 py-2 text-[10px] text-faint" data-testid="graph-footer">
