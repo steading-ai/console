@@ -7,6 +7,7 @@ import { AssigneeIcon, KindIcon, NodeTags } from "./attributes";
 import { StateIcon, stateStyle } from "./state";
 import { namesNode, searchTerms } from "@/domain/search";
 import { POPOVER_HIGHLIGHT, useMarkedText } from "./highlight";
+import { NodeRef } from "./NodeRef";
 
 // The search to highlight in a popover (console#85): set only for a node the
 // filter counts a hit (highlightsNode), with the body toggle, since the
@@ -46,7 +47,7 @@ export function NodeSummary({ node, state, onOpen, search }: { node: Node; state
     <div ref={root} data-testid="node-popover" className="flex flex-col gap-2">
       <div className="flex items-center gap-1.5">
         <StateIcon state={state} />
-        <span data-testid="node-popover-reference" className="mono text-accent">{node.reference}</span>
+        <NodeRef reference={node.reference} testId="node-popover-reference" />
         <span className={cn("mono", stateStyle[state].label)}>{state}</span>
         <KindIcon node={node} />
         <AssigneeIcon node={node} />
