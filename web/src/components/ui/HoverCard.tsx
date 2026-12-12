@@ -68,6 +68,10 @@ export function noteRest(): void {
 // and left behind. A deliberate hover during the motion isn't lost: its
 // open waits, and happens as soon as `moving` turns false, at the
 // anchor's resting place, if the pointer is still on it.
+//
+// While `disabled` is true it never opens, on hover or keyboard focus, and
+// turning it on closes an open one at once: for an anchor whose content is
+// already shown in full elsewhere (the focused node's card, console#75).
 export function HoverCard({
   children,
   card,
@@ -75,6 +79,7 @@ export function HoverCard({
   closeDelay = 0,
   closeKey,
   moving = false,
+  disabled = false,
   className,
 }: {
   children: ReactNode;
@@ -83,6 +88,7 @@ export function HoverCard({
   closeDelay?: number;
   closeKey?: unknown;
   moving?: boolean;
+  disabled?: boolean;
   className?: string;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -93,6 +99,9 @@ export function HoverCard({
   // `moving` as of now, for the open timer, which reads it when it fires.
   const movingRef = useRef(moving);
   movingRef.current = moving;
+  // `disabled` as of now, for the same timer.
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
   // The pointer is on the anchor by the user's doing (an enter away from
   // the resting spot, or keyboard focus), and an open is due.
   const wanted = useRef(false);
@@ -113,6 +122,7 @@ export function HoverCard({
     return pointer.x >= r.left && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
   };
   const place = () => {
+    if (disabledRef.current) return;
     const r = anchor.current?.getBoundingClientRect();
     if (!r) return;
     const above = window.innerHeight - r.bottom < 300 && r.top > 300;
@@ -120,6 +130,7 @@ export function HoverCard({
     setOpen(true);
   };
   const show = () => {
+    if (disabledRef.current) return;
     window.clearTimeout(timer.current);
     wanted.current = true;
     deferred.current = false;
@@ -160,6 +171,14 @@ export function HoverCard({
     deferred.current = false;
     setOpen(false);
   }, [closeKey]);
+  // Disabled: close at once, and drop any open that was due.
+  useEffect(() => {
+    if (!disabled) return;
+    window.clearTimeout(timer.current);
+    wanted.current = false;
+    deferred.current = false;
+    setOpen(false);
+  }, [disabled]);
 
   return (
     <span ref={anchor} className={className} onMouseEnter={enter} onMouseLeave={hide} onFocus={show} onBlur={hide}>
