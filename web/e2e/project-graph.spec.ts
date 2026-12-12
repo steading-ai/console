@@ -4908,6 +4908,71 @@ test.describe("narrow epic box header", () => {
   });
 });
 
+// console#103: a click anywhere in an epic's box, outside its children,
+// focuses the epic, so the whole box shows the pointing finger, not just
+// its header. A child card inside it is its own target.
+test.describe("an epic box looks clickable where it is clickable", () => {
+  const bp = `${slug}-box-pointer`;
+  let epic: Filed;
+  let first: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", bp, "--slug", bp]);
+    epic = create("an epic around two children", undefined, bp);
+    first = create("its first child", epic, bp);
+    create("its second child", epic, bp);
+  });
+
+  // A point in the box, below its header, where the box itself is what
+  // the pointer is over: none of its children, no edge, no handle.
+  async function emptySpot(page: Page): Promise<{ x: number; y: number; cursor: string }> {
+    const spot = await card(page, epic).evaluate((node) => {
+      const r = node.getBoundingClientRect();
+      const header = node.querySelector("[data-testid=box-header]")!.getBoundingClientRect();
+      for (let y = header.bottom + 2; y < r.bottom - 2; y += 4) {
+        for (let x = r.left + 2; x < r.right - 2; x += 4) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit && hit.closest(".react-flow__node") === node && !hit.closest("[data-testid=box-header]") && !hit.closest(".react-flow__handle")) {
+            return { x, y, cursor: getComputedStyle(hit).cursor };
+          }
+        }
+      }
+      return null;
+    });
+    expect(spot, "the box has empty space outside its header and children").not.toBeNull();
+    return spot!;
+  }
+
+  test("An epic box looks clickable where it is clickable: over its empty space the cursor is the pointing finger, and a click there focuses the epic", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${bp}`);
+    await expect(card(page, first)).toBeVisible();
+    await expect(card(page, epic).locator("[data-box]")).toBeVisible();
+
+    const spot = await emptySpot(page);
+    expect(spot.cursor, "the box's empty space shows the pointing finger").toBe("pointer");
+    await expect(card(page, epic).locator("[data-box]"), "and says what a click does").toHaveAttribute("title", "focus this epic");
+    await page.mouse.click(spot.x, spot.y);
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${epic.number}(&|$)`));
+  });
+
+  test("the same over the box header", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${bp}`);
+    const header = card(page, epic).getByTestId("box-header");
+    await expect(header).toBeVisible();
+    expect(await header.evaluate((el) => getComputedStyle(el).cursor)).toBe("pointer");
+    await header.click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${epic.number}(&|$)`));
+  });
+
+  test("a child card inside the box keeps its own cursor, and clicking it focuses the child, not the epic", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${bp}`);
+    const child = card(page, first);
+    await expect(child).toBeVisible();
+    expect(await child.locator("[data-card]").first().evaluate((el) => getComputedStyle(el).cursor)).toBe("pointer");
+    await child.click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${first.number}(&|$)`));
+  });
+});
+
 // console#99: on a project's graph a node of that project shows as "#N":
 // the page already names the project. The full reference is its tooltip,
 // and what a screen reader hears.
