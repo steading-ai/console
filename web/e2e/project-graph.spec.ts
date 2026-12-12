@@ -4962,7 +4962,9 @@ test.describe("narrow epic box header", () => {
     expect(t.width, "some of the title shows").toBeGreaterThan(0);
     expect(t.cut, "the title is cut").toBe(true);
     expect(t.overflow, "and ends in an ellipsis").toBe("ellipsis");
-    expect(t.tooltip, "its full text is its tooltip").toBe("an epic whose title is far too long to fit in a box as narrow as its one child card");
+    // Its full text is in its popover (console#59), or in the panel when
+    // focused: no native tooltip competes with the popover.
+    expect(t.tooltip, "no native tooltip on the title").toBe("");
     // What's shown: the full reference beside it is for screen readers only.
     const r = await reference.evaluate((el) => ({
       whole: el.scrollWidth <= el.clientWidth,
@@ -4990,6 +4992,26 @@ test.describe("narrow epic box header", () => {
   });
 });
 
+// A point in the box, below its header, where the box itself is what
+// the pointer is over: none of its children, no edge, no handle.
+async function boxEmptySpot(page: Page, epic: Filed): Promise<{ x: number; y: number; cursor: string }> {
+  const spot = await card(page, epic).evaluate((node) => {
+    const r = node.getBoundingClientRect();
+    const header = node.querySelector("[data-testid=box-header]")!.getBoundingClientRect();
+    for (let y = header.bottom + 2; y < r.bottom - 2; y += 4) {
+      for (let x = r.left + 2; x < r.right - 2; x += 4) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit && hit.closest(".react-flow__node") === node && !hit.closest("[data-testid=box-header]") && !hit.closest(".react-flow__handle")) {
+          return { x, y, cursor: getComputedStyle(hit).cursor };
+        }
+      }
+    }
+    return null;
+  });
+  expect(spot, "the box has empty space outside its header and children").not.toBeNull();
+  return spot!;
+}
+
 // console#103: a click anywhere in an epic's box, outside its children,
 // focuses the epic, so the whole box shows the pointing finger, not just
 // its header. A child card inside it is its own target.
@@ -5004,25 +5026,7 @@ test.describe("an epic box looks clickable where it is clickable", () => {
     create("its second child", epic, bp);
   });
 
-  // A point in the box, below its header, where the box itself is what
-  // the pointer is over: none of its children, no edge, no handle.
-  async function emptySpot(page: Page): Promise<{ x: number; y: number; cursor: string }> {
-    const spot = await card(page, epic).evaluate((node) => {
-      const r = node.getBoundingClientRect();
-      const header = node.querySelector("[data-testid=box-header]")!.getBoundingClientRect();
-      for (let y = header.bottom + 2; y < r.bottom - 2; y += 4) {
-        for (let x = r.left + 2; x < r.right - 2; x += 4) {
-          const hit = document.elementFromPoint(x, y);
-          if (hit && hit.closest(".react-flow__node") === node && !hit.closest("[data-testid=box-header]") && !hit.closest(".react-flow__handle")) {
-            return { x, y, cursor: getComputedStyle(hit).cursor };
-          }
-        }
-      }
-      return null;
-    });
-    expect(spot, "the box has empty space outside its header and children").not.toBeNull();
-    return spot!;
-  }
+  const emptySpot = (page: Page) => boxEmptySpot(page, epic);
 
   test("An epic box looks clickable where it is clickable: over its empty space the cursor is the pointing finger, and a click there focuses the epic", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${bp}`);
@@ -5118,4 +5122,141 @@ test.describe("an epic's children are never unconnected", () => {
       await expect(card(page, lone)).toHaveCount(0);
     });
   }
+});
+
+// console#59: an epic box's title is the epic's popover, as a card is; the
+// rest of the box opens nothing. A box drawn on its own names its epic's
+// parent, as a card does.
+test.describe("an epic box's title popover", () => {
+  const ep = `${slug}-box-popover`;
+  let outer: Filed;
+  let epic: Filed;
+  let first: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", ep, "--slug", ep]);
+    outer = create("the outer epic", undefined, ep);
+    epic = create("the inner epic", outer, ep);
+    first = create("its first child", epic, ep);
+    const second = create("its second child", epic, ep);
+    // The second waits on the first: blocked.
+    skift(["link", first.reference, second.reference, "-p", ep]);
+    const gone = create("its finished child", epic, ep);
+    skift(["complete", gone.reference, "--result", "done, for project-graph.spec.ts", "-p", ep]);
+  });
+
+  const title = (page: Page) => card(page, epic).getByTestId("box-title");
+
+  test("Hovering an epic's title: with grouping on, resting the pointer on it opens the epic's popover, and its Open focuses the epic", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${ep}`);
+    await expect(card(page, first)).toBeVisible();
+    const popover = page.getByTestId("node-popover");
+
+    await title(page).hover();
+    await expect(popover).toBeVisible();
+    await expect(popover.getByTestId("node-popover-reference")).toHaveAccessibleName(epic.reference);
+    await expect(popover.getByTestId("node-popover-title")).toHaveText("the inner epic");
+    // Its children by state: every state, each an icon and a count, in the
+    // whole project summary's order, zeros included.
+    const counts = popover.getByTestId("node-popover-children");
+    await expect(counts).toContainText("3 children");
+    const states = counts.getByTestId("node-popover-children-state");
+    expect(
+      await states.evaluateAll((els) => els.map((el) => [el.getAttribute("data-state"), el.textContent])),
+      "each state an icon and a count, no state word",
+    ).toEqual([
+      ["ready", "1"],
+      ["claimed", "0"],
+      ["held", "0"],
+      ["blocked", "1"],
+      ["open", "0"],
+      ["done", "1"],
+      ["dropped", "0"],
+    ]);
+    await expect(states.first().locator('[aria-label="ready"]'), "the icon names its state").toHaveCount(1);
+    await page.getByTestId("node-popover-open").click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${epic.number}(&|$)`));
+  });
+
+  test("Hovering inside an epic: resting on the box's empty space opens no popover, and a child card opens its own", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${ep}`);
+    await expect(card(page, first)).toBeVisible();
+    const popover = page.getByTestId("node-popover");
+
+    const spot = await boxEmptySpot(page, epic);
+    await page.mouse.move(spot.x, spot.y);
+    await page.waitForTimeout(700);
+    await expect(popover, "the box's empty space opens nothing").toHaveCount(0);
+
+    await card(page, first).hover();
+    await expect(popover).toBeVisible();
+    await expect(popover.getByTestId("node-popover-title"), "the child's popover is the child's").toHaveText("its first child");
+  });
+
+  test("clicking the title still focuses the epic", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${ep}`);
+    await title(page).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${epic.number}(&|$)`));
+  });
+
+  test("a box drawn on its own names its epic's parent; inside the parent's box it doesn't repeat it", async ({ page }) => {
+    // Grouping off, the epic focused: drawn as a box with its parent left out.
+    await page.goto(`${state.baseURL}/projects/${ep}?focus=${epic.number}&flat=1`);
+    await expect(card(page, first)).toBeVisible();
+    await expect(card(page, outer)).toHaveCount(0);
+    // box-epic is display: contents, so its parts are what show.
+    const named = card(page, epic).getByTestId("box-epic");
+    await expect(named.getByTestId("box-epic-reference")).toBeVisible();
+    await expect(named).toContainText(`#${outer.number}`);
+    await expect(named.getByTestId("box-epic-title")).toBeVisible();
+    await expect(named).toContainText("the outer epic");
+    await expectNoHorizontalOverflow(card(page, epic).getByTestId("box-header"), "box header");
+
+    // Grouping on: the epic's box sits in its parent's, which says it.
+    await page.goto(`${state.baseURL}/projects/${ep}`);
+    await expect(card(page, first)).toBeVisible();
+    expect(await within(card(page, epic), card(page, outer)), "the epic's box is inside its parent's").toBe(true);
+    await expect(card(page, epic).getByTestId("box-epic")).toHaveCount(0);
+    await expect(card(page, outer).getByTestId("box-epic"), "a root epic names no parent").toHaveCount(0);
+  });
+});
+
+// console#59, from its audit: in a box as narrow as its one child, the
+// parent line gives way before the epic's own title, down to "in #N",
+// and nothing overflows the header. The focused epic opens no popover:
+// its panel shows it all (console#75).
+test.describe("a narrow epic box naming its parent", () => {
+  const np = `${slug}-narrow-parent`;
+  let outer: Filed;
+  let epic: Filed;
+  let child: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", np, "--slug", np]);
+    outer = create("an outer epic whose title is also far too long to fit in any narrow box header", undefined, np);
+    epic = create("an inner epic whose title is far too long to fit in a box as narrow as its one child", outer, np);
+    child = create("its one child", epic, np);
+  });
+
+  test("the parent line gives way before the title, down to in #N, with no overflow; the focused epic opens no popover", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${np}?focus=${epic.number}&flat=1`);
+    await expect(card(page, child)).toBeVisible();
+    const box = card(page, epic);
+    const title = box.getByTestId("box-title");
+    await expect(title).toBeVisible();
+    const t = await title.evaluate((el) => ({ width: el.getBoundingClientRect().width, cut: el.scrollWidth > el.clientWidth }));
+    test.info().annotations.push({ type: "title", description: JSON.stringify(t) });
+    expect(t.width, "the epic's own title keeps room").toBeGreaterThan(40);
+    expect(t.cut, "and is cut, not the whole of it").toBe(true);
+    const reference = box.getByTestId("box-epic-reference");
+    await expect(reference, "in #N stays").toBeVisible();
+    expect(await reference.evaluate((el) => el.scrollWidth <= el.clientWidth), "whole").toBe(true);
+    await expect(reference).toContainText(`#${outer.number}`);
+    const parentTitle = await box.getByTestId("box-epic-title").evaluate((el) => el.getBoundingClientRect().width);
+    expect(parentTitle, "the parent's title gave way first").toBeLessThan(t.width);
+    await expectNoHorizontalOverflow(box.getByTestId("box-header"), "box header");
+
+    // Focused: its panel already shows what the popover would.
+    await title.hover();
+    await page.waitForTimeout(700);
+    await expect(page.getByTestId("node-popover")).toHaveCount(0);
+  });
 });
