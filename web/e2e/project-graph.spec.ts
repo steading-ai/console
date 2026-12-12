@@ -1771,9 +1771,9 @@ test("pointing at a card as a glide starts opens its popover only when the glide
   // The glide has run at most one step; point at "cut 2" now.
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 2 });
   // Past the card's open delay (delay={300} in GraphCanvas.tsx), the glide
-  // still runs: it began at most one 16ms step ago and lasts
-  // GRAPH_ANIMATION_MS (340), so it ends no sooner than 324ms from now.
-  // None opens.
+  // still runs: the class appeared within one 16ms step of the glide's
+  // start, and it lasts GRAPH_ANIMATION_MS (340), so it ends no sooner than
+  // 324ms from now. None opens.
   await page.clock.runFor(310);
   expect(await gliding(), "the glide ended before the popover's open delay").toBe(true);
   // Then past the glide's end: it opens, at the card's resting place. The
