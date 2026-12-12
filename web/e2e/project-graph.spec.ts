@@ -243,8 +243,12 @@ test("an epic is drawn as a box around its children, until flattened", async ({ 
 
   await page.getByLabel("group by epic").uncheck();
   await expect(page).toHaveURL(/flat=/);
-  await expect(card(page, g.epic)).toHaveCount(0);
+  // Flattened, the epic is a card of its own, no longer around its
+  // children; it's drawn though it has no edges (console#93).
+  await expect(page.locator(`.react-flow__node-card[data-id="${g.epic.id}"]`)).toBeVisible();
+  await expect(page.locator(`.react-flow__node-box[data-id="${g.epic.id}"]`)).toHaveCount(0);
   await expect(card(page, g.b)).toBeVisible();
+  expect(await within(card(page, g.b), card(page, g.epic))).toBe(false);
 });
 
 test("focusing a node shows its neighborhood and what finishing it unblocks", async ({ page }) => {
@@ -1292,12 +1296,17 @@ test("ungrouping epics glides a card out of its epic box", async ({ page }) => {
 });
 
 test("focusing a node glides its neighborhood and the camera to the new fit", async ({ page }) => {
+  // d: its place in the whole project (below the epic) isn't its place in
+  // its own neighborhood, so focusing it moves it. (b no longer moves: since
+  // console#93 the edgeless epic is in the drawn set in node order, first,
+  // rather than added last as a box, and the layout, which follows input
+  // order, now puts b where its focus view does.)
   await page.goto(`${state.baseURL}/projects/${slug}`);
-  await expect(card(page, g.b)).toBeVisible();
+  await expect(card(page, g.d)).toBeVisible();
   await page.waitForTimeout(500);
-  await recordMove(page, g.b);
-  await card(page, g.b).click();
-  await expect(page).toHaveURL(new RegExp(`focus=${g.b.number}`));
+  await recordMove(page, g.d);
+  await card(page, g.d).click();
+  await expect(page).toHaveURL(new RegExp(`focus=${g.d.number}`));
   const { from, to, samples } = await recordedMove(page);
   expectGlide(from, to, samples);
   // The camera eases to the fit rather than jumping: some frame's zoom or
@@ -4933,4 +4942,33 @@ test.describe("references on a project's graph", () => {
     await expect(row).toHaveCount(1);
     await expectShort(row.locator(`[title="${g.b.reference}"]`), g.b, "the results row");
   });
+});
+
+// console#93: "unconnected" means related to nothing drawn, and being part
+// of an epic is a relationship: with "show unconnected" off, an epic's
+// edgeless child is drawn (and so is the epic), and a lone node is not.
+test.describe("an epic's children are never unconnected", () => {
+  const up = `${slug}-membership`;
+  let epic: Filed;
+  let kid: Filed;
+  let lone: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", up, "--slug", up]);
+    epic = create("an epic with no edges", undefined, up);
+    kid = create("its child, with no edges either", epic, up);
+    lone = create("a lone node, related to nothing", undefined, up);
+  });
+
+  for (const [label, view] of [
+    ["grouping on", ""],
+    ["grouping off", "&flat=1"],
+  ] as const) {
+    test(`with "show unconnected" off and ${label}, the epic's edgeless child is drawn, and the lone node is not`, async ({ page }) => {
+      // "Show unconnected" is off unless the address says otherwise.
+      await page.goto(`${state.baseURL}/projects/${up}${view ? `?${view.slice(1)}` : ""}`);
+      await expect(card(page, kid)).toBeVisible();
+      await expect(card(page, epic)).toBeVisible();
+      await expect(card(page, lone)).toHaveCount(0);
+    });
+  }
 });

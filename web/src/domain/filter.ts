@@ -359,8 +359,9 @@ export function orderHits(hits: Iterable<string>, order: readonly string[], grap
 
 // Which view toggle keeps each undrawn hit off the canvas (console#64), in
 // the whole-project view, where only the two toggles hide anything. The
-// node's own state says why: an open node is hidden only for having no
-// edge to a drawn node, so by Show unconnected, even when Show done would
+// node's own state says why: an open node is hidden only for being related
+// to nothing drawn (no blocking edge, parent or child drawn; console#93), so
+// by Show unconnected, even when Show done would
 // happen to draw it by drawing a closed neighbor. A closed node is hidden
 // by Show done, or by both when Show done alone wouldn't draw it either.
 // `withDone` is what turning on Show done alone would draw.

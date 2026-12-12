@@ -111,8 +111,10 @@ export interface ViewOptions {
   down: number;
   // Whether done and dropped nodes are shown. The focus always is.
   showClosed: boolean;
-  // Whether nodes with no edge to another drawn node are shown. Without a
-  // focus they are most of a backlog and say nothing about its shape.
+  // Whether unconnected nodes are shown: those related to nothing drawn (no
+  // blocking edge, no parent, no child drawn; console#93). With "show done"
+  // off that means related to nothing that isn't done. Without a focus they
+  // are most of a backlog and say nothing about its shape.
   showIsolated?: boolean;
 }
 
@@ -125,8 +127,10 @@ function descendants(g: ProjectGraph, id: string): Set<string> {
 // The ids the view draws. Focusing an epic draws the work it contains too
 // (console#60): every descendant, on top of the focus's own neighborhood.
 // Descendants follow "show done" and "show unconnected" like any other
-// node. Only the focus's own neighborhood is followed; a child's blockers
-// outside the set are left to the card's hidden count.
+// node, and since being in an epic is a relationship (console#93), an open
+// descendant whose parent is drawn is never unconnected. Only the focus's
+// own neighborhood is followed; a child's blockers outside the set are left
+// to the card's hidden count.
 export function visibleIds(g: ProjectGraph, o: ViewOptions): Set<string> {
   let ids: Set<string>;
   if (o.focus && g.nodes.has(o.focus)) {
@@ -145,8 +149,22 @@ export function visibleIds(g: ProjectGraph, o: ViewOptions): Set<string> {
     }
   }
   if (o.showIsolated === false) {
+    // "Unconnected" means related to nothing drawn (console#93): no blocking
+    // edge to another drawn node, and no parent or child drawn either, since
+    // being part of an epic is a relationship. Judged against what "show
+    // done" leaves, so with it off, a relationship with a done node doesn't
+    // count: an open epic with an open child is drawn whatever its edges,
+    // one whose children are all done is not, and an open child of a done
+    // epic is unconnected unless otherwise related, even when the epic is
+    // drawn as a box around a sibling (an epic shouldn't be done before its
+    // children are). An open sub-epic of a drawn epic is related to it, and
+    // stays, whatever is under it.
+    const shown = new Set(ids);
     const linked = (id: string) =>
-      (g.blockers.get(id) ?? []).some((b) => ids.has(b)) || (g.dependents.get(id) ?? []).some((d) => ids.has(d));
+      (g.blockers.get(id) ?? []).some((b) => shown.has(b)) ||
+      (g.dependents.get(id) ?? []).some((d) => shown.has(d)) ||
+      shown.has(g.nodes.get(id)?.parentId ?? "") ||
+      (g.children.get(id) ?? []).some((c) => shown.has(c));
     for (const id of [...ids]) {
       if (id !== o.focus && !linked(id)) ids.delete(id);
     }
