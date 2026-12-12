@@ -204,8 +204,11 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
       data-dimmed={dimmed}
       data-preview={preview || undefined}
       style={{ width, height }}
+      // A click anywhere in the box, outside its children, focuses the epic
+      // (the canvas's onNodeClick), so the whole box says so (console#103).
+      title="focus this epic"
       className={cn(
-        "rounded-lg border border-dashed transition-opacity duration-150 motion-reduce:transition-none",
+        "cursor-pointer rounded-lg border border-dashed transition-opacity duration-150 motion-reduce:transition-none",
         dimmed && "opacity-25",
         preview && "graph-preview",
         depth % 2 === 0 ? "bg-surface-2/40" : "bg-surface-3/40",
@@ -221,8 +224,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
       <div
         data-testid="box-header"
         style={{ height: BOX_HEADER }}
-        className="flex cursor-pointer items-center gap-1.5 truncate px-3 text-[11px] hover:text-text"
-        title="focus this epic"
+        className="flex items-center gap-1.5 truncate px-3 text-[11px] hover:text-text"
       >
         <StateIcon state={state} />
         <NodeRef reference={node.reference} testId="box-reference" />
