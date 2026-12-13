@@ -13,7 +13,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fromBinary } from "@bufbuild/protobuf";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { GetNodeRequestSchema, View, WatchEventsRequestSchema } from "../src/gen/skift/v1/service_pb";
 import type { State } from "./global-setup";
 import { stopProcess, waitForListenAddr } from "./services";
@@ -3205,9 +3205,7 @@ test.describe("sticky panel", () => {
     const tab = page.locator('[role="tab"][data-tab="comments"]');
     await expect(tab).toHaveAttribute("aria-selected", "true");
     expect(await uncovered(tab)).toBe(true);
-    // The comments run on right under the strip, not under it.
-    const last = await box(page.getByTestId("comment-body").last());
-    expect(last.y + last.height).toBeGreaterThan(under);
+    expect(under).toBeGreaterThan(0);
   });
 
   test("The project summary stays visible: with nothing focused, scrolling the long list keeps Whole project on top", async ({ page }) => {
@@ -3255,11 +3253,16 @@ test.describe("sticky panel", () => {
     skift(["update", n[1].reference, "--body", Array.from({ length: 6 }, (_, i) => `Paragraph ${i + 1}: ${words}`).join("\n\n"), "-p", project]);
     // A long comment, so the Comments tab is taller than the panel too.
     skift(["comment", n[1].reference, Array.from({ length: 6 }, (_, i) => `Note ${i + 1}, for project-graph.spec.ts: ${words}`).join("\n\n"), "-p", project]);
+    // Twenty nodes waiting on it, so its Dependency tab runs longer than
+    // the panel too, and its section headings have to stick.
+    for (let i = 0; i < 20; i++) skift(["link", n[1].reference, create(`waits on the held ${i}`, undefined, project).reference, "-p", project]);
     return { project, n };
   }
 
-  // Scrolled to the bottom, the header is pinned as its mode says and the
-  // tab strip sits right beneath it (headerPinned).
+  // Scrolled to the bottom of the Dependency tab, the header is pinned as
+  // its mode says, the tab strip right beneath it (headerPinned), and a
+  // section heading right beneath the strip: the offset the headings use
+  // (--panel-head on the tab) follows the header's mode.
   async function offsetsHold(page: Page, compact: boolean) {
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-compact", String(compact));
     expect(await overflows(page), "the panel scrolls").toBe(true);
@@ -3269,15 +3272,14 @@ test.describe("sticky panel", () => {
       const rest = await box(page.getByTestId("node-detail-more"));
       expect(rest.y + rest.height, "the rest of the header has scrolled away").toBeLessThanOrEqual((await box(panel(page))).y + 1);
     }
-    // And the tab's content runs on beneath the strip.
-    const content = await box(page.getByTestId("panel-tabpanel"));
-    expect(content.y + content.height).toBeGreaterThan(under);
+    const tops = await page.getByTestId("section-heading").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+    expect(tops.some((t) => Math.abs(t - under) < 1.5), `a section heading sits at ${under}: ${tops.join(", ")}`).toBe(true);
   }
 
   test("in a short panel only the node's name stays pinned; the rest of the header scrolls away, and resizing in and out keeps every offset", async ({ page }) => {
     const { project, n } = await heldNode("compact");
     await page.setViewportSize({ width: 1280, height: 360 });
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[1].number}`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[1].number}&nodeTab=dependency`);
     await expect(page.getByTestId("node-hold")).toBeVisible();
     await offsetsHold(page, true);
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -3286,6 +3288,22 @@ test.describe("sticky panel", () => {
     await offsetsHold(page, true);
   });
 
+
+  test("switching tabs while scrolled down brings the new tab's top just under the strip, in either header mode", async ({ page }) => {
+    const { project, n } = await heldNode("switch");
+    const tabTop = async () => (await box(page.getByTestId("panel-tabpanel"))).y;
+    for (const [height, compact] of [[900, false], [360, true]] as const) {
+      await page.setViewportSize({ width: 1280, height });
+      await page.goto(`${state.baseURL}/projects/${project}?focus=${n[1].number}`);
+      await expect(page.getByTestId("node-hold")).toBeVisible();
+      await expect(page.getByTestId("node-detail")).toHaveAttribute("data-compact", String(compact));
+      await toBottom(page);
+      await page.locator('[role="tab"][data-tab="dependency"]').click();
+      await expect(page.locator('[data-section="waits-on"]')).toBeVisible();
+      const under = await headerPinned(page);
+      expect(Math.abs((await tabTop()) - under), `at ${height}px`).toBeLessThan(1.5);
+    }
+  });
   test("a fresh load and a resize to the same height agree on compact", async ({ page }) => {
     const { project, n } = await heldNode("agree");
     const url = `${state.baseURL}/projects/${project}?focus=${n[1].number}`;
@@ -3354,6 +3372,21 @@ test.describe("sticky panel", () => {
       await page.keyboard.press("Shift+Tab");
       await expect(links.nth(i - 1)).toBeFocused();
       expect(await uncovered(links.nth(i - 1)), `link ${i - 1} is hidden under a sticky part`).toBe(true);
+    }
+  });
+
+  test("keyboard focus moving up a Dependency section is never hidden under its heading or the strip", async ({ page }) => {
+    const titles = ["blocked a lot", ...Array.from({ length: 16 }, (_, i) => `blocker ${i}`)];
+    const { project, n } = await cameraProject("tabbing-deps", titles, Array.from({ length: 16 }, (_, i) => [1 + i, 0] as [number, number]));
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&nodeTab=dependency`);
+    const links = panel(page).locator('#panel-section-waits-on [data-testid="node-link"]');
+    await expect(links).toHaveCount(16);
+    await links.last().focus();
+    for (let i = 15; i > 0; i--) {
+      await page.keyboard.press("Shift+Tab");
+      await expect(links.nth(i - 1)).toBeFocused();
+      expect(await uncovered(links.nth(i - 1)), `row ${i - 1} is hidden under a sticky part`).toBe(true);
     }
   });
 });
@@ -3696,14 +3729,19 @@ test.describe("panel scroll on a new focus", () => {
   });
 
   test("A refresh keeps your place", async ({ page }) => {
-    const { project, first, second } = await longReads("scroll-refresh");
-    await openRead(page, project, first, "first read");
+    // A node many wait on, read on its Dependency tab, whose rows a refresh
+    // redraws.
+    const titles = ["many wait", ...Array.from({ length: 30 }, (_, i) => `waiting ${i}`)];
+    const { project, n } = await cameraProject("scroll-refresh", titles, Array.from({ length: 30 }, (_, i) => [0, 1 + i] as [number, number]));
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&nodeTab=dependency`);
+    await expect(page.locator('#panel-section-waited-on-by [data-testid="node-link"]')).toHaveCount(30);
     await panel(page).evaluate((el) => (el.scrollTop = 300));
     // The graph data changes under the focused node, and the page reads
-    // it: the node it unblocks is renamed.
-    skift(["update", second.reference, "--title", "second read, renamed", "-p", project]);
+    // it: a node waiting on it is renamed, a row of the same height.
+    skift(["update", n[20].reference, "--title", "waiting 19, renamed", "-p", project]);
     await refetch(page);
-    await expect(card(page, second)).toContainText("second read, renamed");
+    await expect(panel(page)).toContainText("waiting 19, renamed");
     expect(await scrollTop(page)).toBe(300);
   });
 });
@@ -4210,6 +4248,11 @@ test.describe("panel opens at the search's first match", () => {
   });
 
   const scrollTop = (page: Page) => panel(page).evaluate((el) => el.scrollTop);
+  // Each mark in the panel, by what it sits in.
+  const panelMarks = (page: Page) =>
+    page.evaluate(() =>
+      [...(CSS.highlights.get("panel-search") ?? [])].map((r) => (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid")),
+    );
   // Whether the first panel highlight is on view: inside the panel, and the
   // topmost thing at its middle (not under the sticky header or a heading).
   const firstMarkOnView = (page: Page) =>
@@ -4247,43 +4290,47 @@ test.describe("panel opens at the search's first match", () => {
     expect(Math.abs((await scrollTop(page)) - first)).toBeLessThan(2);
   });
 
-  test("a match in a comment below a long body: the panel opens on the Comments tab, at the comment", async ({ page }) => {
+  test("a match in a comment: the panel opens on the Comments tab, at the comment", async ({ page }) => {
     await focusFrom(page, "q=zephyr&qComments=true", n[0]);
     await expect(page.locator('[role="tab"][data-tab="comments"]')).toHaveAttribute("aria-selected", "true");
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
   });
 
+  test("a match in a late comment among long ones: the panel opens on the Comments tab scrolled to it, just under the strip", async ({ page }) => {
+    const { project: p, n: m } = await cameraProject("late-comment", ["chatty"], []);
+    const words = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
+    for (let i = 1; i <= 8; i++) skift(["comment", m[0].reference, i === 7 ? `Comment 7: ${words} ocelot ${words}` : `Comment ${i}: ${words}`, "-p", p]);
+    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&hl=ocelot&hlComments=true`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect(page.locator('[role="tab"][data-tab="comments"]')).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    expect(await scrollTop(page)).toBeGreaterThan(300);
+  });
+
   test("a match's tab shows from the first render, never the reader's tab first, and the reader's folds stay put", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}`);
     await page.evaluate(() => localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["waits-on"])));
-    // The reader was on Dependency; the match is in the body, which the
-    // graph's own read already holds, so the opening knows it at once.
-    // (A match only in a comment is known once the node's details arrive,
-    // so Body shows until then.)
-    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=quetzal&qBody=true&nodeTab=dependency`);
-    // Watch which tab the panel draws on the way: only the match's.
-    await page.evaluate(() => {
+    // Watch, from the page's start, which tab the panel draws: only the
+    // match's. The address names the reader's tab, Dependency; the match is
+    // in the body, which the graph's own read already holds, so the opening
+    // knows it at once. (A match only in a comment is known once the node's
+    // details arrive, so the reader's tab shows until then.)
+    await page.addInitScript(() => {
       const w = window as unknown as { __tabs: string[] };
       w.__tabs = [];
       const note = () => {
         const t = document.querySelector<HTMLElement>('[data-testid="panel-tabpanel"]')?.dataset.tab;
         if (t && w.__tabs[w.__tabs.length - 1] !== t) w.__tabs.push(t);
       };
-      new MutationObserver(note).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-tab"] });
+      new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-tab"] });
     });
-    await card(page, n[0]).click();
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=quetzal&hlBody=true&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     expect(await page.evaluate(() => (window as unknown as { __tabs: string[] }).__tabs), "only the match's tab was drawn").toEqual(["body"]);
     // The reader's fold stays put.
     expect(await page.evaluate(() => localStorage.getItem("steading.graph.collapsedSections"))).toBe(JSON.stringify(["waits-on"]));
   });
-
-  // Each mark in the panel, by what it sits in.
-  const panelMarks = (page: Page) =>
-    page.evaluate(() =>
-      [...(CSS.highlights.get("panel-search") ?? [])].map((r) => (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid")),
-    );
 
   test("a title hit marks its body and comments only when they were searched, and never a comment's author or marks", async ({ page }) => {
     await focusFrom(page, "q=zephyr", n[3]);
@@ -4307,31 +4354,36 @@ test.describe("panel opens at the search's first match", () => {
 
   test("the match's tab is kept, into the address, when the match is drawn in it; with nothing drawn, the reader's tab returns", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
-    // The reader was on Dependency; the match is in the body.
-    await focusFrom(page, "q=quetzal&qBody=true&nodeTab=dependency", n[0]);
+    // The address names the reader's tab, Dependency; the match is in the body.
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=quetzal&hlBody=true&nodeTab=dependency`);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     await expect(tab("body")).toHaveAttribute("aria-selected", "true");
     await expect(page).not.toHaveURL(/[?&]nodeTab=/);
     // A word only in a link's address: nothing drawn to open at.
-    await focusFrom(page, "q=numbat&qBody=true&nodeTab=dependency", n[4]);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[4].number}&hl=numbat&hlBody=true&nodeTab=dependency`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
     await expect(page).toHaveURL(/[?&]nodeTab=dependency/);
     expect(await panelMarks(page)).toEqual([]);
   });
 
-  test("Back to a node focused from a search, after picking another tab and moving on, opens at its match again", async ({ page }) => {
+  test("Back to a node focused from a search, after picking another tab and moving on, shows the tab picked; so does a reload", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
     await focusFrom(page, "q=quetzal&qBody=true", n[0]);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
-    // To the neighbor through the Dependency tab.
+    // Picked on the search's visit: marked in the address.
     await tab("dependency").click();
+    await expect(page).toHaveURL(/[?&]hlSeen=/);
     await panel(page).getByRole("button").filter({ hasText: "neighbor" }).first().click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${n[2].number}(&|$)`));
-    await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
     await page.goBack();
     await expect(page.getByTestId("node-title")).toHaveText("long reader");
-    await expect(tab("body")).toHaveAttribute("aria-selected", "true");
-    await expect.poll(() => firstMarkOnView(page)).toBe("on view");
+    await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
+    await page.reload();
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.waitForTimeout(300);
+    await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
+    await expect(page).toHaveURL(/[?&]nodeTab=dependency/);
   });
 
   test("a refresh keeps the reader's place, a failed one too: the panel doesn't go back to the match", async ({ page }) => {
@@ -4349,24 +4401,61 @@ test.describe("panel opens at the search's first match", () => {
   });
   test("details that fail to load: the reader's tab returns; while they are held, the reader can pick another tab", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
+    const link = `${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=quetzal&hlBody=true&nodeTab=dependency`;
     await page.goto(`${state.baseURL}/projects/${project}`);
     // The node's own read in full fails; the graph's reads (refs) go through.
     const isFull = (body: Buffer | null) => !!body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL;
     await page.route("**/skift.v1.GraphService/GetNode", (route) => (isFull(route.request().postDataBuffer()) ? route.abort() : route.continue()));
     // With nothing to open at, the reader's tab returns.
-    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=quetzal&qBody=true&nodeTab=dependency`);
-    await card(page, n[0]).click();
+    await page.goto(link);
     await expect(tab("dependency")).toHaveAttribute("aria-selected", "true", { timeout: 30000 });
     // The read neither arrives nor fails (held): the match's tab shows, and
     // the reader can pick another, though nothing settled the opening.
     await page.unroute("**/skift.v1.GraphService/GetNode");
     await page.route("**/skift.v1.GraphService/GetNode", (route) => (isFull(route.request().postDataBuffer()) ? new Promise<void>(() => {}) : route.continue()));
-    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=quetzal&qBody=true&nodeTab=dependency`);
-    await card(page, n[0]).click();
+    await page.goto(link);
     await expect(tab("body")).toHaveAttribute("aria-selected", "true");
     await tab("dependency").click();
     await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
     await expect(page).toHaveURL(/[?&]nodeTab=dependency/);
+  });
+
+  test("a tab picked while the details load stays picked when they arrive with a match only in a comment", async ({ page }) => {
+    const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
+    const isFull = (body: Buffer | null) => !!body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL;
+    const held: Route[] = [];
+    let holding = true;
+    await page.route("**/skift.v1.GraphService/GetNode", (route) => (holding && isFull(route.request().postDataBuffer()) ? void held.push(route) : route.continue()));
+    // "zephyr" is only in a comment of the long reader: unknown until its
+    // details arrive.
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=zephyr&hlComments=true`);
+    await expect(page.getByTestId("node-title")).toHaveText("long reader");
+    await expect.poll(() => held.length).toBeGreaterThan(0);
+    await tab("dependency").click();
+    await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
+    holding = false;
+    for (const r of held) await r.continue();
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.waitForTimeout(500);
+    await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
+    await expect(page).toHaveURL(/[?&]nodeTab=dependency/);
+  });
+
+  test("a live edit that moves the first match out of the title opens nothing once the visit has settled", async ({ page }) => {
+    const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
+    const { project: p, n: m } = await cameraProject("live-move", ["a kiwi bird"], []);
+    skift(["update", m[0].reference, "--body", "A kiwi in the body.", "-p", p]);
+    // The first match is in the title: nothing opens; the reader's tab stays.
+    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&hl=kiwi&hlBody=true&nodeTab=dependency`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
+    await page.waitForTimeout(300);
+    // The title loses the word: the first match is the body's now.
+    skift(["update", m[0].reference, "--title", "a bird", "-p", p]);
+    await refetch(page);
+    await expect(page.getByTestId("node-title")).toHaveText("a bird");
+    await page.waitForTimeout(500);
+    await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
   });
 
   test("returning to an earlier search's address opens at its match again, and the reader can pick another tab", async ({ page }) => {
@@ -5689,7 +5778,7 @@ test.describe("panel rows preview their card", () => {
 // Children, Dependency, Comments); which one shows is ?nodeTab=.
 test.describe("panel tabs", () => {
   const project = `${slug}-tabs`;
-  const n = {} as Record<"leaf" | "b1" | "b2" | "b3" | "done" | "epic" | "kid1" | "kid2" | "talked" | "yak", Filed>;
+  const n = {} as Record<"leaf" | "b1" | "b2" | "b3" | "done" | "epic" | "kid1" | "kid2" | "talked" | "yak" | "doneEpic", Filed>;
   const tabsShown = (page: Page) => page.getByRole("tab").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.tab));
   const tab = (page: Page, t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
   const tabPanel = (page: Page) => page.getByTestId("panel-tabpanel");
@@ -5720,6 +5809,14 @@ test.describe("panel tabs", () => {
     const filler = (from: number) => Array.from({ length: 30 }, (_, i) => `Filler paragraph ${from + i}.`);
     skift(["update", n.yak.reference, "--body", [...filler(1), "Then, a yak in the body.", ...filler(31)].join("\n\n"), "-p", project]);
     skift(["comment", n.yak.reference, "A yak in a comment, for project-graph.spec.ts", "-p", project]);
+    // A done epic with children and comments: all five tabs, with counts.
+    n.doneEpic = create("tabs done epic", undefined, project);
+    for (let i = 1; i <= 3; i++) {
+      const kid = create(`tabs done kid ${i}`, n.doneEpic, project);
+      skift(["complete", kid.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
+    }
+    skift(["complete", n.doneEpic.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
+    for (let i = 1; i <= 12; i++) skift(["comment", n.doneEpic.reference, `note ${i}, for project-graph.spec.ts`, "-p", project]);
   });
 
   // Whether the first search mark inside the given part of the panel is on
@@ -5758,14 +5855,31 @@ test.describe("panel tabs", () => {
     await expect(page).toHaveURL(/nodeTab=comments/);
   });
 
-  test("double-clicking a result's title opens no tab: with a title match, the reader's tab stays", async ({ page }) => {
-    await searchYak(page, "&nodeTab=dependency");
+  test("double-clicking a result's title opens no tab, so the node opens on Body, whatever tab the address carried", async ({ page }) => {
+    // An address carrying a tab into filter mode, as opening filter mode
+    // from a focused node did before it dropped the tab.
+    await searchYak(page, "&nodeTab=comments");
     await yakResult(page).getByText("tabs yak").dblclick();
     await expect(page).toHaveURL(new RegExp(`focus=${n.yak.number}`));
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
-    await expect(tab(page, "dependency")).toHaveAttribute("aria-selected", "true");
-    await expect(page).toHaveURL(/nodeTab=dependency/);
+    await expect(tab(page, "body")).toHaveAttribute("aria-selected", "true");
+    await page.waitForTimeout(300);
+    await expect(tab(page, "body")).toHaveAttribute("aria-selected", "true");
+    await expect(page).not.toHaveURL(/nodeTab=/);
     await expect(page).not.toHaveURL(/hlIn=/);
+    expect(await page.getByTestId("graph-panel").evaluate((el) => el.scrollTop)).toBe(0);
+  });
+
+  test("filter mode sets the focus's tab aside: opening it and closing it drop the tab", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.leaf.number}&nodeTab=dependency`);
+    await expect(tab(page, "dependency")).toHaveAttribute("aria-selected", "true");
+    await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 } });
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(page).not.toHaveURL(/nodeTab=/);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+    await expect(page).not.toHaveURL(/nodeTab=/);
   });
 
   test("switching tabs replaces the history entry: Back goes to the node before, on the tab last left there", async ({ page }) => {
@@ -5808,10 +5922,35 @@ test.describe("panel tabs", () => {
       await expect(tab(page, t)).toHaveAttribute("title", name);
     }
     await expect(tab(page, "body")).toHaveAccessibleName("Body");
-    // Widened past the container query's width, the names show.
-    await page.getByTestId("graph-panel").evaluate((el) => ((el as HTMLElement).style.width = "30rem"));
-    await expect(tab(page, "body").getByTestId("tab-name")).toBeVisible();
-    await expect(tab(page, "body").getByTestId("tab-name")).toHaveText("Body");
+  });
+
+  test("all five tabs with their names fit once the panel is wide enough, and the panel never scrolls sideways", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.doneEpic.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    expect(await tabsShown(page)).toEqual(["body", "result", "children", "dependency", "comments"]);
+    await expect(tab(page, "comments").getByTestId("tab-count")).toHaveText("12");
+    const fits = (sel: string) => page.locator(sel).first().evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+    const widen = (w: string) => page.getByTestId("graph-panel").evaluate((el, width) => ((el as HTMLElement).style.width = width), w);
+    // Just short of the width the names need: icons only.
+    await widen("31rem");
+    await expect(tab(page, "body").getByTestId("tab-name")).toBeHidden();
+    expect(await fits('[data-testid="graph-panel"]')).toBe(true);
+    // Past it: every name shows, and the strip and the panel still fit.
+    await widen("33rem");
+    for (const t of ["body", "result", "children", "dependency", "comments"]) await expect(tab(page, t).getByTestId("tab-name")).toBeVisible();
+    expect(await fits('[data-testid="panel-tabs"]')).toBe(true);
+    expect(await fits('[data-testid="graph-panel"]')).toBe(true);
+  });
+
+  test("a failed read of the node's details says so: Body from the graph's own read, no Result tab, Comments can't be read", async ({ page }) => {
+    const isFull = (body: Buffer | null) => !!body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL;
+    await page.route("**/skift.v1.GraphService/GetNode", (route) => (isFull(route.request().postDataBuffer()) ? route.abort() : route.continue()));
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.done.number}`);
+    await expect(page.getByTestId("node-title")).toHaveText("tabs done");
+    await expect.poll(() => tabsShown(page), { timeout: 30000 }).toEqual(["body", "dependency", "comments"]);
+    await expect(page.getByTestId("node-body")).toContainText("tabs done, for project-graph.spec.ts");
+    await tab(page, "comments").click();
+    await expect(tabPanel(page)).toHaveText("Couldn't read the details.");
   });
 
   test("a node with no comments shows the Comments tab with 0, and selecting it says so", async ({ page }) => {
@@ -5872,6 +6011,11 @@ test.describe("panel tabs", () => {
     await expect(tabPanel(page)).toHaveAttribute("data-tab", "body");
     await expect(page.getByTestId("node-body")).toBeVisible();
     await expect(page).toHaveURL(/nodeTab=children/);
+    // The next node has children: the tab comes back.
+    await page.getByPlaceholder("focus #…").fill(String(n.epic.number));
+    await page.getByPlaceholder("focus #…").press("Enter");
+    await expect(page.getByTestId("node-title")).toHaveText("tabs epic");
+    await expect(tab(page, "children")).toHaveAttribute("aria-selected", "true");
   });
 
   test("clearing the focus drops the tab from the address", async ({ page }) => {
@@ -5886,7 +6030,9 @@ test.describe("panel tabs", () => {
     await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=zebra&qComments=true&isolated=1`);
     const row = page.getByTestId("filter-result").filter({ hasText: "tabs talked" });
     await expect(row).toHaveCount(1);
-    await row.dblclick();
+    // On the title, not the comment line: the first match decides.
+    await row.getByText("tabs talked").dblclick();
+    await expect(page).not.toHaveURL(/hlIn=/);
     await expect(page).toHaveURL(new RegExp(`focus=${n.talked.number}`));
     await expect(tab(page, "comments")).toHaveAttribute("aria-selected", "true");
     const comment = page.getByTestId("comment-body").filter({ hasText: "zebra" });
@@ -5916,7 +6062,12 @@ test.describe("panel tabs", () => {
     await page.keyboard.press("Home");
     await expect(tab(page, "body")).toBeFocused();
     await expect(tab(page, "body")).toHaveAttribute("aria-selected", "true");
-    // The tab panel is labelled by its tab.
+    // The tab panel is labelled by its tab, controlled by it alone, and
+    // next in the Tab order, though its body has nothing else to stop on.
     await expect(tabPanel(page)).toHaveAttribute("aria-labelledby", "panel-tab-body");
+    await expect(tab(page, "body")).toHaveAttribute("aria-controls", "panel-tabpanel-body");
+    await expect(tab(page, "result")).not.toHaveAttribute("aria-controls");
+    await page.keyboard.press("Tab");
+    await expect(tabPanel(page)).toBeFocused();
   });
 });

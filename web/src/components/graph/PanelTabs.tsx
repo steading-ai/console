@@ -53,7 +53,9 @@ export function PanelTabs({
     strip.current?.querySelector<HTMLElement>(`#${tabId(tabs[to])}`)?.focus();
   };
   return (
-    <div ref={strip} role="tablist" aria-label="Node details" data-testid="panel-tabs" onKeyDown={move} className="flex gap-0.5 px-2">
+    // The strip scrolls sideways on its own if its tabs ever outgrow it
+    // (large counts), never the whole panel.
+    <div ref={strip} role="tablist" aria-label="Node details" data-testid="panel-tabs" onKeyDown={move} className="flex gap-0.5 overflow-x-auto px-2">
       {tabs.map((t) => {
         const { name, icon: Icon } = meta[t];
         const count = counts[t];
@@ -65,19 +67,20 @@ export function PanelTabs({
             role="tab"
             type="button"
             aria-selected={on}
-            aria-controls={tabPanelId(t)}
+            // Only the selected tab's panel is drawn.
+            aria-controls={on ? tabPanelId(t) : undefined}
             aria-label={count === undefined ? name : `${name}, ${count}`}
             title={name}
             tabIndex={on ? 0 : -1}
             data-tab={t}
             onClick={() => onSelect(t)}
             className={cn(
-              "-mb-px flex items-center gap-1 border-b-2 px-2 py-1.5 text-xs",
+              "-mb-px flex shrink-0 items-center gap-1 border-b-2 px-2 py-1.5 text-xs",
               on ? "border-accent text-text" : "border-transparent text-faint hover:text-text",
             )}
           >
             <Icon aria-hidden className="size-3.5 shrink-0" />
-            <span data-testid="tab-name" className="hidden @min-[28rem]:inline">
+            <span data-testid="tab-name" className="hidden @min-[32rem]:inline">
               {name}
             </span>
             {count !== undefined && (
