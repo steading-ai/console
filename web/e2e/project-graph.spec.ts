@@ -5481,8 +5481,12 @@ test.describe("dependency lists at any depth", () => {
   test("Holding up the most counts nothing beyond a done node", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}`);
     const holding = rows(page, "holding-up");
+    // up2 and up2b tie at 5 behind; the lower number leads. "up two" alone
+    // matches both, so the second row pins the order.
     await expect(holding.first()).toContainText("up two");
     await expect(holding.first()).toContainText("5 behind");
+    await expect(holding.nth(1)).toContainText("up two b");
+    await expect(holding.nth(1)).toContainText("5 behind");
     await expect(holding.filter({ hasText: "p, before a done node" })).toHaveCount(0);
   });
 });
