@@ -5885,6 +5885,7 @@ test.describe("panel tabs", () => {
     // An address from before opening filter mode dropped the tab.
     await page.goto(`${state.baseURL}/projects/${project}?filter=1&focus=${n.leaf.number}&nodeTab=comments`);
     await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(page).toHaveURL(/nodeTab=comments/);
     await page.getByTestId("filter-close").click();
     await expect(page.getByTestId("filter-panel")).toHaveCount(0);
     await expect(page).not.toHaveURL(/nodeTab=/);
@@ -5917,7 +5918,9 @@ test.describe("panel tabs", () => {
     expect(await list.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
     const l = (await list.boundingBox())!;
     const t = (await tab(page, "body").boundingBox())!;
-    expect(t.y + t.height).toBeLessThanOrEqual(l.y + l.height + 0.5);
+    // The selected tab's underline ends on the list's bottom, where the
+    // line is drawn: it covers the line, neither clipped nor short of it.
+    expect(Math.abs(t.y + t.height - (l.y + l.height))).toBeLessThan(0.5);
     await list.hover();
     await page.mouse.wheel(0, 200);
     await page.waitForTimeout(200);
