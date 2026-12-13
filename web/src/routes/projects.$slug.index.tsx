@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
 import { Search as SearchIcon } from "lucide-react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Switcher, type SwitcherItem } from "@/components/ui/Switcher";
@@ -258,27 +258,35 @@ function ProjectPage() {
   // isn't address state, so neither is this; it goes with filter mode.
   const [located, setLocated] = useState<{ id: string; key: number }>();
   // The row under the pointer and the row with keyboard focus, whose node
-  // the canvas points out, the pointer's first.
+  // the canvas points out, the pointer's first: a filter result's, or any
+  // node row in the side panel's lists (console#110).
   const [hovered, setHovered] = useState<string>();
   const [focusedRow, setFocusedRow] = useState<string>();
+  // Opening or closing filter mode, or focusing another node, swaps the
+  // panel's rows for others, and a row that unmounts sends no leave or blur.
   useEffect(() => {
-    if (open) return;
-    setLocated(undefined);
+    if (!open) setLocated(undefined);
     setHovered(undefined);
     setFocusedRow(undefined);
-  }, [open]);
-  // A row can go while it is hovered or focused (the filter changes, or a
-  // refresh drops the hit), and then no leave or blur event comes: so each
-  // counts only while its node is still a drawn hit.
+  }, [open, focus]);
   const drawnHit = (id: string | undefined) => (id && lit?.hits.has(id) ? id : undefined);
-  const previewed = drawnHit(hovered) ?? drawnHit(focusedRow);
+  // A row's node can be previewed only while it is drawn: in filter mode,
+  // as a hit; otherwise, as any card or box on the canvas. A row can go, or
+  // its node leave the canvas, while it is hovered or focused (the filter
+  // changes, a refresh drops it, a view toggle hides it), and then no leave
+  // or blur event comes: so each counts only while its node still is.
+  const drawnNow = grouping?.ids ?? ids;
+  const previewable = (id: string | undefined) => (open ? drawnHit(id) : id && drawnNow.has(id) ? id : undefined);
+  const previewed = previewable(hovered) ?? previewable(focusedRow);
   // And once gone, they're forgotten: the row coming back later (typed back,
-  // or matching again) mustn't bring a preview with it the pointer or the
-  // keyboard has long since left.
+  // matching again, drawn again) mustn't bring a preview with it the pointer
+  // or the keyboard has long since left.
   useEffect(() => {
-    if (hovered && !lit?.hits.has(hovered)) setHovered(undefined);
-    if (focusedRow && !lit?.hits.has(focusedRow)) setFocusedRow(undefined);
-  }, [lit, hovered, focusedRow]);
+    const still = (id: string) => (open ? !!lit?.hits.has(id) : drawnNow.has(id));
+    if (hovered && !still(hovered)) setHovered(undefined);
+    if (focusedRow && !still(focusedRow)) setFocusedRow(undefined);
+  }, [open, lit, drawnNow, hovered, focusedRow]);
+  const rowPreview = useMemo(() => ({ onHover: setHovered, onFocusRow: setFocusedRow }), []);
   // Locating takes the camera from the filter's hits, as a user's own move
   // would: a hits fit still to come for this filter (waiting on comments,
   // or on a layout that draws every hit) is dropped, and the filter counts
@@ -509,7 +517,7 @@ function ProjectPage() {
               highlightBody={!!search.qBody}
               locate={located}
               onOrder={setOrder}
-              preview={open ? previewed : undefined}
+              preview={previewed}
             />
           )}
           <Legend ref={legendRef} />
@@ -517,6 +525,7 @@ function ProjectPage() {
         {graph && (
           <aside ref={panelRef} data-testid="graph-panel" data-graph-panel className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
             <CollapsedSections>
+            <RowPreview.Provider value={rowPreview}>
             {open ? (
               <>
                 <FilterPanel
@@ -563,6 +572,7 @@ function ProjectPage() {
             ) : (
               <SummaryPanel graph={graph} shown={(grouping?.ids ?? ids).size} onFocus={focusOn} />
             )}
+            </RowPreview.Provider>
             </CollapsedSections>
             <div className="border-t border-border px-4 py-2 text-[10px] text-faint" data-testid="graph-footer">
               read {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "—"}, <StreamState />
@@ -679,12 +689,55 @@ function Legend({ ref }: { ref?: Ref<HTMLDivElement> }) {
   );
 }
 
+// Where a node row in the side panel reports the pointer and keyboard
+// focus, so the canvas previews its card as a filter result's does
+// (console#110). The route's state, shared with the filter results.
+const RowPreview = createContext<{ onHover: (id: string | undefined) => void; onFocusRow: (id: string | undefined) => void } | undefined>(undefined);
+
 function NodeLink({ graph, id, onFocus, extra }: { graph: ProjectGraph; id: string; onFocus: (id: string) => void; extra?: ReactNode }) {
+  const preview = useContext(RowPreview);
+  // Whether this row set the hover or the keyboard preview and hasn't let it
+  // go. A row can leave its list while its node stays drawn (another
+  // blocker appears, the ranking moves), and an unmounted row sends no
+  // leave or blur: so it lets go of what it set itself. Per row, not per
+  // node, since one node can be listed in several sections.
+  const owns = useRef({ hover: false, focus: false });
+  useEffect(() => {
+    const own = owns.current;
+    return () => {
+      if (own.hover) preview?.onHover(undefined);
+      if (own.focus) preview?.onFocusRow(undefined);
+    };
+  }, [preview]);
   const n = graph.nodes.get(id);
   if (!n) return null;
   const state = nodeState(n);
   return (
-    <button onClick={() => onFocus(id)} className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left hover:bg-surface-2">
+    <button
+      onClick={() => onFocus(id)}
+      onMouseEnter={() => {
+        owns.current.hover = true;
+        preview?.onHover(id);
+      }}
+      onMouseLeave={() => {
+        owns.current.hover = false;
+        preview?.onHover(undefined);
+      }}
+      // Keyboard focus only, as in the filter results: a click's preview
+      // ends with the pointer.
+      onFocus={(e) => {
+        if (!e.currentTarget.matches(":focus-visible")) return;
+        owns.current.focus = true;
+        preview?.onFocusRow(id);
+      }}
+      onBlur={() => {
+        owns.current.focus = false;
+        preview?.onFocusRow(undefined);
+      }}
+      data-testid="node-link"
+      data-reference={n.reference}
+      className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left hover:bg-surface-2"
+    >
       <StateIcon state={state} className="mt-1" />
       <span className="min-w-0 flex-1">
         <NodeRef reference={n.reference} className="text-[11px]" />{" "}
