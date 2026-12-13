@@ -370,7 +370,7 @@ function ProjectPage() {
   // this entry shows the reader's tab, not the match's again.
   const setTab = (tab: PanelTab, picked = false) =>
     void navigate({
-      search: (s) => ({ ...s, nodeTab: tab === "body" ? undefined : tab, ...(picked && s.hl ? { hlSeen: true as const } : {}) }),
+      search: (s) => ({ ...s, nodeTab: tab === "body" ? undefined : tab, hlSeen: s.hl && (picked || s.hlSeen) ? true : undefined }),
       replace: true,
     });
   // Asking for the cursor in the filter's text box: set by an explicit open
@@ -1062,11 +1062,12 @@ function FocusPanel({
   const result = state === "done" ? detail.data?.result?.body : undefined;
   // The tabs this node has: Result once done (shown while its details load,
   // so a link to it doesn't fall back to Body meanwhile; dropped if they
-  // fail, as there is nothing it could show), Children for an epic. Body,
+  // never arrive, as there is nothing it could show, but kept through a
+  // failed refresh of a read that did), Children for an epic. Body,
   // Dependency and Comments always.
   const tabs: PanelTab[] = [
     "body",
-    ...(state === "done" && !detail.isError && (!detail.data || result) ? (["result"] as const) : []),
+    ...(state === "done" && !(detail.isError && !detail.data) && (!detail.data || result) ? (["result"] as const) : []),
     ...(children.length > 0 ? (["children"] as const) : []),
     "dependency",
     "comments",
@@ -1287,7 +1288,7 @@ function FocusPanel({
       <div
         ref={strip}
         data-testid="panel-tab-strip"
-        className="sticky z-20 border-b border-border bg-surface pt-1"
+        className="sticky z-20 bg-surface pt-1"
         style={{ top: "var(--panel-head)" }}
       >
         <PanelTabs

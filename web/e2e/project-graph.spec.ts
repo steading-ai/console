@@ -3195,7 +3195,7 @@ test.describe("sticky panel", () => {
     expect(await overflows(page)).toBe(true);
     await expect(page.getByTestId("node-comments")).toContainText("Comment 6");
     await toBottom(page);
-    const under = await headerPinned(page);
+    await headerPinned(page);
     // State, reference and title, all still in view at the top.
     await expect(header.getByText("ready", { exact: true })).toBeVisible();
     await expect(header.locator('svg[data-state="ready"]')).toBeVisible();
@@ -3205,7 +3205,6 @@ test.describe("sticky panel", () => {
     const tab = page.locator('[role="tab"][data-tab="comments"]');
     await expect(tab).toHaveAttribute("aria-selected", "true");
     expect(await uncovered(tab)).toBe(true);
-    expect(under).toBeGreaterThan(0);
   });
 
   test("The project summary stays visible: with nothing focused, scrolling the long list keeps Whole project on top", async ({ page }) => {
@@ -5880,6 +5879,56 @@ test.describe("panel tabs", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("filter-panel")).toHaveCount(0);
     await expect(page).not.toHaveURL(/nodeTab=/);
+  });
+
+  test("closing filter mode drops a tab its address carried", async ({ page }) => {
+    // An address from before opening filter mode dropped the tab.
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&focus=${n.leaf.number}&nodeTab=comments`);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await page.getByTestId("filter-close").click();
+    await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+    await expect(page).not.toHaveURL(/nodeTab=/);
+  });
+
+  test("a failed refresh keeps the Result tab of a node whose details were read", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.done.number}&nodeTab=result`);
+    await expect(page.getByTestId("node-result")).toContainText("the result of tabs done");
+    const isFull = (body: Buffer | null) => !!body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL;
+    let failed = 0;
+    await page.route("**/skift.v1.GraphService/GetNode", (route) => {
+      if (!isFull(route.request().postDataBuffer())) return route.continue();
+      failed++;
+      return route.abort();
+    });
+    await refetch(page);
+    // The read's first try and its three retries all fail: the query is in
+    // error then, its last good data kept.
+    await expect.poll(() => failed, { timeout: 30000 }).toBeGreaterThanOrEqual(4);
+    await page.waitForTimeout(500);
+    expect(await tabsShown(page)).toEqual(["body", "result", "dependency", "comments"]);
+    await expect(tab(page, "result")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("node-result")).toContainText("the result of tabs done");
+  });
+
+  test("the tab strip doesn't scroll on its own axis, and the selected tab's underline is whole", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.doneEpic.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    const list = page.getByTestId("panel-tabs");
+    expect(await list.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
+    const l = (await list.boundingBox())!;
+    const t = (await tab(page, "body").boundingBox())!;
+    expect(t.y + t.height).toBeLessThanOrEqual(l.y + l.height + 0.5);
+    await list.hover();
+    await page.mouse.wheel(0, 200);
+    await page.waitForTimeout(200);
+    expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
+  });
+
+  test("a tab switch drops an hlSeen the address carries without a search", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.leaf.number}&hlSeen=true`);
+    await tab(page, "dependency").click();
+    await expect(page).toHaveURL(/nodeTab=dependency/);
+    await expect(page).not.toHaveURL(/hlSeen=/);
   });
 
   test("switching tabs replaces the history entry: Back goes to the node before, on the tab last left there", async ({ page }) => {

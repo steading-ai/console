@@ -54,8 +54,18 @@ export function PanelTabs({
   };
   return (
     // The strip scrolls sideways on its own if its tabs ever outgrow it
-    // (large counts), never the whole panel.
-    <div ref={strip} role="tablist" aria-label="Node details" data-testid="panel-tabs" onKeyDown={move} className="flex gap-0.5 overflow-x-auto px-2">
+    // (large counts), never the whole panel. Its bottom line is drawn inside
+    // it (an inset shadow, under the tabs), so nothing hangs below the
+    // scroller to be clipped or scrolled: the selected tab's underline
+    // covers the line in place.
+    <div
+      ref={strip}
+      role="tablist"
+      aria-label="Node details"
+      data-testid="panel-tabs"
+      onKeyDown={move}
+      className="flex gap-0.5 overflow-x-auto overflow-y-hidden px-2 shadow-[inset_0_-1px_0_var(--color-border)]"
+    >
       {tabs.map((t) => {
         const { name, icon: Icon } = meta[t];
         const count = counts[t];
@@ -75,7 +85,8 @@ export function PanelTabs({
             data-tab={t}
             onClick={() => onSelect(t)}
             className={cn(
-              "-mb-px flex shrink-0 items-center gap-1 border-b-2 px-2 py-1.5 text-xs",
+              // The focus outline drawn inside the tab, so the scroller doesn't clip it.
+              "flex shrink-0 items-center gap-1 border-b-2 px-2 py-1.5 text-xs outline-offset-[-2px]",
               on ? "border-accent text-text" : "border-transparent text-faint hover:text-text",
             )}
           >
