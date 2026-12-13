@@ -4,11 +4,13 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Switcher, type SwitcherItem } from "@/components/ui/Switcher";
 import type { Node } from "@/gen/skift/v1/skift_pb";
 import { AssigneeIcon, KindIcon, NodeTags, Principal } from "@/components/graph/attributes";
+import { ChildCounts } from "@/components/graph/ChildCounts";
 import { exactTime, timeAgo, toMs } from "@/domain/time";
 import { Markdown } from "@/components/ui/Markdown";
 import {
   buildGraph,
   chainEdges,
+  childCount,
   downstream,
   groupByParent,
   isClosed,
@@ -921,6 +923,9 @@ function FocusPanel({
   const frees = unblocks(graph, node.id);
   const behind = [...downstream(graph, node.id).keys()].filter((d) => !isClosed(graph.nodes.get(d))).length;
   const children = graph.children.get(node.id) ?? [];
+  // Its children by state, as its popover shows them: a focused node has
+  // no popover (console#75), so the panel keeps them (console#104).
+  const counts = childCount(graph, node.id);
   // The node in full (body, hold, result, comments), read for this node
   // alone. The graph's own read already has the summary fields, so the
   // header renders at once and the rest fills in.
@@ -1076,6 +1081,7 @@ function FocusPanel({
             part of <NodeRef reference={parent.reference} /> {parent.title}
           </button>
         )}
+        {counts && <ChildCounts counts={counts} testId="node-children-counts" className="mt-1.5" />}
         {full.hold && (
           <div data-testid="node-hold" className="mt-2 rounded-md border border-state-held/40 bg-state-held/10 px-2.5 py-1.5 text-xs">
             <div className="flex items-center gap-1.5 text-state-held">

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Node } from "@/gen/skift/v1/skift_pb";
-import { nodeStates, type NodeState } from "@/domain/graph";
+import type { ChildCount, NodeState } from "@/domain/graph";
 import { Markdown } from "@/components/ui/Markdown";
 import { cn } from "@/components/ui/cn";
 import { AssigneeIcon, KindIcon, NodeTags } from "./attributes";
@@ -8,6 +8,7 @@ import { StateIcon, stateStyle } from "./state";
 import { namesNode, searchTerms } from "@/domain/search";
 import { POPOVER_HIGHLIGHT, useMarkedText } from "./highlight";
 import { NodeRef } from "./NodeRef";
+import { ChildCounts } from "./ChildCounts";
 
 // The search to highlight in a popover (console#85): set only for a node the
 // filter counts a hit (highlightsNode), with the body toggle, since the
@@ -15,12 +16,6 @@ import { NodeRef } from "./NodeRef";
 export interface PopoverSearch {
   query: string;
   body: boolean;
-}
-
-// How many children a node has, and how many are in each state.
-export interface ChildCount {
-  total: number;
-  byState: Partial<Record<NodeState, number>>;
 }
 
 // What a card's hover popover shows: enough to recognize the node without
@@ -76,26 +71,7 @@ export function NodeSummary({
         {node.title}
       </div>
       <NodeTags node={node} />
-      {/* Every state, as its icon and how many children are in it, in the
-          whole project summary's order: the same seven every time, so they
-          read at a glance; a zero is faint. The icon is the state's name to
-          a screen reader, and on hover. */}
-      {children && (
-        <div data-testid="node-popover-children" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-          <span className="text-muted">
-            {children.total} {children.total === 1 ? "child" : "children"}
-          </span>
-          {nodeStates.map((s) => {
-            const n = children.byState[s] ?? 0;
-            return (
-              <span key={s} data-testid="node-popover-children-state" data-state={s} title={s} className={cn("flex items-center gap-1.5", n === 0 && "opacity-40")}>
-                <StateIcon state={s} />
-                <span className="mono text-text">{n}</span>
-              </span>
-            );
-          })}
-        </div>
-      )}
+      {children && <ChildCounts counts={children} testId="node-popover-children" />}
       {node.body && (
         <div>
           <div

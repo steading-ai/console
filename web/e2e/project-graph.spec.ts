@@ -5192,6 +5192,47 @@ test.describe("an epic box's title popover", () => {
     await expect(popover.getByTestId("node-popover-title"), "the child's popover is the child's").toHaveText("its first child");
   });
 
+  // console#104: the focused node has no popover (console#75), so its
+  // panel keeps the counts, in its header above the description.
+  test("A focused epic keeps its child counts: its panel shows, above the description, its children counted by state, every state shown", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${ep}?focus=${epic.number}`);
+    const counts = panel(page).getByTestId("node-children-counts");
+    await expect(counts).toBeVisible();
+    await expect(counts).toContainText("3 children");
+    const states = counts.getByTestId("node-children-counts-state");
+    expect(
+      await states.evaluateAll((els) => els.map((el) => [el.getAttribute("data-state"), el.textContent])),
+      "every state an icon and a count, in the whole project summary's order, zeros included",
+    ).toEqual([
+      ["ready", "1"],
+      ["claimed", "0"],
+      ["held", "0"],
+      ["blocked", "1"],
+      ["open", "0"],
+      ["done", "1"],
+      ["dropped", "0"],
+    ]);
+    await expect(states.first().locator('[aria-label="ready"]'), "the icon names its state").toHaveCount(1);
+    // The states have a line of their own, below "N children", and all
+    // seven stay on it.
+    const tops = await states.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+    expect(new Set(tops).size, "all seven states on one line").toBe(1);
+    const total = await counts.getByText("3 children").boundingBox();
+    expect(total!.y + total!.height, "below N children").toBeLessThanOrEqual(tops[0]);
+    expect(await within(counts, panel(page).getByTestId("node-detail-more")), "in the panel's header").toBe(true);
+    const description = panel(page).getByTestId("node-body");
+    await expect(description).toBeVisible();
+    const [c, d] = await Promise.all([counts.boundingBox(), description.boundingBox()]);
+    expect(c!.y + c!.height, "above the description").toBeLessThanOrEqual(d!.y);
+  });
+
+  test("focusing a node without children shows no child counts in its panel", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${ep}?focus=${first.number}`);
+    await expect(panel(page).getByTestId("node-title")).toHaveText("its first child");
+    await expect(panel(page).getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect(panel(page).getByTestId("node-children-counts")).toHaveCount(0);
+  });
+
   test("clicking the title still focuses the epic", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${ep}`);
     await title(page).click();
