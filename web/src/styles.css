@@ -160,6 +160,11 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
 .panel-section-body * {
   scroll-margin-top: calc(var(--panel-head, 0px) + var(--section-head, 0px));
 }
+/* A tab of the focused node's panel (console#108): its own content keeps
+   clear of the header and the tab strip, which --panel-head here counts. */
+.panel-tab * {
+  scroll-margin-top: var(--panel-head, 0px);
+}
 .panel-head-rest * {
   scroll-margin-top: var(--head-name, 0px);
 }
