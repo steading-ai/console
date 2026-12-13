@@ -21,8 +21,8 @@ import {
   visibleIds,
   type NodeState,
   type ProjectGraph,
-  waitedOnBy as heldUpBy,
-  waitsOn as holdingUp,
+  waitedOnBy,
+  waitsOn,
   type Held,
 } from "@/domain/graph";
 import {
@@ -934,10 +934,10 @@ function FocusPanel({
   const parent = node.parentId ? graph.nodes.get(node.parentId) : undefined;
   // Everything open on either side, at any depth, through open nodes only
   // (console#109). The header's count is the "Waited on by" list's.
-  const waitsOn = holdingUp(graph, node.id);
-  const waitedOnBy = heldUpBy(graph, node.id);
+  const blockers = waitsOn(graph, node.id);
+  const waiting = waitedOnBy(graph, node.id);
   const frees = unblocks(graph, node.id);
-  const behind = waitedOnBy.length;
+  const behind = waiting.length;
   const children = graph.children.get(node.id) ?? [];
   // Its children by state, as its popover shows them: a focused node has
   // no popover (console#75), so the panel keeps them (console#104).
@@ -1130,14 +1130,14 @@ function FocusPanel({
           </div>
         </Section>
       )}
-      <Section id="waits-on" title="Waits on" count={waitsOn.length} hint="open nodes it is held up by, directly or through others">
-        <HeldList graph={graph} held={waitsOn} onFocus={onFocus} empty="Nothing open: no blocker stands in its way." />
+      <Section id="waits-on" title="Waits on" count={blockers.length} hint="open nodes it is held up by, directly or through others">
+        <HeldList graph={graph} held={blockers} onFocus={onFocus} empty="Nothing open: no blocker stands in its way." />
       </Section>
       <Section id="unblocks" title="Finishing it unblocks" count={frees.length} hint="dependents left with no other open blocker">
         <List graph={graph} ids={frees} onFocus={onFocus} empty="Nothing on its own." />
       </Section>
-      <Section id="waited-on-by" title="Waited on by" count={waitedOnBy.length} hint="open nodes held up by it, directly or through others">
-        <HeldList graph={graph} held={waitedOnBy} onFocus={onFocus} empty="Nothing open waits on it." />
+      <Section id="waited-on-by" title="Waited on by" count={waiting.length} hint="open nodes held up by it, directly or through others">
+        <HeldList graph={graph} held={waiting} onFocus={onFocus} empty="Nothing open waits on it." />
       </Section>
       {chain.length > 1 && (
         <Section id="chain" title={`Longest open chain · ${chain.length - 1} step${chain.length === 2 ? "" : "s"} before it`} hint="the most nodes that still have to finish one after another">
@@ -1176,7 +1176,9 @@ function SummaryPanel({ graph, shown, onFocus }: { graph: ProjectGraph; shown: n
   for (const n of graph.nodes.values()) counts.set(nodeState(n), (counts.get(nodeState(n)) ?? 0) + 1);
   let edges = 0;
   for (const list of graph.blockers.values()) edges += list.length;
-  const blocking = mostBlocking(graph, 12);
+  // A walk from every open node: kept until the graph changes, not redone on
+  // every render.
+  const blocking = useMemo(() => mostBlocking(graph, 12), [graph]);
   const head = useStickyHead();
   return (
     <div style={head.style}>

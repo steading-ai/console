@@ -5400,13 +5400,14 @@ test.describe("minimap colors", () => {
 // and "Holding up the most" follow the same rule.
 test.describe("dependency lists at any depth", () => {
   const project = `${slug}-held`;
-  const n = {} as Record<"up2" | "up1a" | "up1b" | "mid" | "down1" | "down2a" | "down2b" | "p" | "q" | "r", Filed>;
+  const n = {} as Record<"up2" | "up2b" | "up1a" | "up1b" | "mid" | "down1" | "down2a" | "down2b" | "p" | "q" | "r", Filed>;
   const rows = (page: Page, id: string) => page.locator(`#panel-section-${id} button`);
 
   test.beforeAll(() => {
     skift(["project", "create", project, "--slug", project]);
-    // up2 → up1a → mid ← up1b; mid → down1 → {down2a, down2b}
+    // {up2, up2b} → up1a → mid ← up1b; mid → down1 → {down2a, down2b}
     n.up2 = create("up two", undefined, project);
+    n.up2b = create("up two b", undefined, project);
     n.up1a = create("up one a", undefined, project);
     n.up1b = create("up one b", undefined, project);
     n.mid = create("the middle", undefined, project);
@@ -5415,6 +5416,7 @@ test.describe("dependency lists at any depth", () => {
     n.down2b = create("down two b", undefined, project);
     for (const [a, b] of [
       [n.up2, n.up1a],
+      [n.up2b, n.up1a],
       [n.up1a, n.mid],
       [n.up1b, n.mid],
       [n.mid, n.down1],
@@ -5422,25 +5424,29 @@ test.describe("dependency lists at any depth", () => {
       [n.down1, n.down2b],
     ])
       skift(["link", a.reference, b.reference, "-p", project]);
-    // p → q(dropped) → r: q no longer holds r up, so neither does p.
-    n.p = create("p, before a closed node", undefined, project);
-    n.q = create("q, closed", undefined, project);
-    n.r = create("r, after a closed node", undefined, project);
+    // p → q(done) → r: q no longer holds r up, so neither does p. q is
+    // completed before it is linked, while nothing blocks it.
+    n.p = create("p, before a done node", undefined, project);
+    n.q = create("q, done", undefined, project);
+    n.r = create("r, after a done node", undefined, project);
+    skift(["complete", n.q.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
     skift(["link", n.p.reference, n.q.reference, "-p", project]);
     skift(["link", n.q.reference, n.r.reference, "-p", project]);
-    skift(["drop", n.q.reference, "--reason", "no_longer_relevant", "-p", project]);
   });
 
   test("everything on either side is listed, nearest first, with the far ones marked", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}?focus=${n.mid.number}`);
     const waits = rows(page, "waits-on");
-    await expect(waits).toHaveCount(3);
+    // Two blockers two hops up, behind one of the two direct ones.
+    await expect(waits).toHaveCount(4);
     await expect(waits.nth(0)).toContainText("up one a");
     await expect(waits.nth(1)).toContainText("up one b");
     await expect(waits.nth(2)).toContainText("up two");
+    await expect(waits.nth(3)).toContainText("up two b");
     await expect(waits.nth(0).getByTestId("hops")).toHaveCount(0);
     await expect(waits.nth(1).getByTestId("hops")).toHaveCount(0);
     await expect(waits.nth(2).getByTestId("hops")).toHaveText("2 hops");
+    await expect(waits.nth(3).getByTestId("hops")).toHaveText("2 hops");
 
     const waited = rows(page, "waited-on-by");
     await expect(waited).toHaveCount(3);
@@ -5462,7 +5468,7 @@ test.describe("dependency lists at any depth", () => {
     await expect(page.getByTestId("node-detail-more")).toContainText("5 open nodes wait on this, transitively");
   });
 
-  test("a closed node in between breaks the chain", async ({ page }) => {
+  test("a done node in between breaks the chain", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}?focus=${n.p.number}`);
     await expect(rows(page, "waited-on-by")).toHaveCount(0);
     await expect(page.locator("#panel-section-waited-on-by")).toContainText("Nothing open waits on it.");
@@ -5472,11 +5478,11 @@ test.describe("dependency lists at any depth", () => {
     await expect(page.locator("#panel-section-waits-on")).toContainText("Nothing open: no blocker stands in its way.");
   });
 
-  test("Holding up the most counts nothing beyond a closed node", async ({ page }) => {
+  test("Holding up the most counts nothing beyond a done node", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}`);
     const holding = rows(page, "holding-up");
     await expect(holding.first()).toContainText("up two");
     await expect(holding.first()).toContainText("5 behind");
-    await expect(holding.filter({ hasText: "p, before a closed node" })).toHaveCount(0);
+    await expect(holding.filter({ hasText: "p, before a done node" })).toHaveCount(0);
   });
 });

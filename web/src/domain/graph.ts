@@ -209,26 +209,31 @@ export interface Held {
 // distance; nearest first, then by node number.
 function openReach(g: ProjectGraph, next: Map<string, string[]>, from: string): Held[] {
   const found: Held[] = [];
+  walkOpen(g, next, from, (ring, hops) => {
+    const byNumber = ring.map((id) => ({ id, number: g.nodes.get(id)?.number ?? 0n }));
+    byNumber.sort((a, b) => (a.number < b.number ? -1 : a.number > b.number ? 1 : 0));
+    for (const { id } of byNumber) found.push({ id, hops });
+  });
+  return found;
+}
+
+// The walk behind openReach, a ring of open nodes at a time, so a caller
+// that needs only how many (mostBlocking) skips the sorting and the list.
+function walkOpen(g: ProjectGraph, next: Map<string, string[]>, from: string, visit: (ring: string[], hops: number) => void): void {
   const seen = new Set([from]);
   let frontier = [from];
   for (let hops = 1; frontier.length > 0; hops++) {
-    const ring: Held[] = [];
+    const ring: string[] = [];
     for (const id of frontier) {
       for (const n of next.get(id) ?? []) {
         if (seen.has(n)) continue;
         seen.add(n);
-        if (!isClosed(g.nodes.get(n))) ring.push({ id: n, hops });
+        if (!isClosed(g.nodes.get(n))) ring.push(n);
       }
     }
-    ring.sort((a, b) => {
-      const x = g.nodes.get(a.id)?.number ?? 0n;
-      const y = g.nodes.get(b.id)?.number ?? 0n;
-      return x < y ? -1 : x > y ? 1 : 0;
-    });
-    found.push(...ring);
-    frontier = ring.map((h) => h.id);
+    if (ring.length > 0) visit(ring, hops);
+    frontier = ring;
   }
-  return found;
 }
 
 // Every open node `id` is held up by, directly or through other open
@@ -287,7 +292,9 @@ export function mostBlocking(g: ProjectGraph, limit = 10): { id: string; waiting
   const ranked: { id: string; waiting: number; number: bigint }[] = [];
   for (const [id, n] of g.nodes) {
     if (isClosed(n)) continue;
-    const waiting = waitedOnBy(g, id).length;
+    // waitedOnBy(g, id).length, without building and sorting the list.
+    let waiting = 0;
+    walkOpen(g, g.dependents, id, (ring) => (waiting += ring.length));
     if (waiting > 0) ranked.push({ id, waiting, number: n.number });
   }
   ranked.sort((a, b) => b.waiting - a.waiting || (a.number < b.number ? -1 : a.number > b.number ? 1 : 0));
