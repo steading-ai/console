@@ -19,10 +19,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // thread twice; the rail and the phone button step aside there.
   const { pathname, searchStr } = useLocation();
   const inlineThread = pathname === "/inbox" && /(^|[?&])item=/.test(searchStr);
-  // A sheet is opened for the moment: a new page (by a link, Back or
-  // Forward) closes it. A link to the page already open is closed by the
-  // sidebar's onNavigate below.
+  // Either sheet is opened for the moment: a new page closes it, and so
+  // does Back or Forward, even when only the search params move (undoing
+  // a focus on the graph). Search params a page rewrites on its own leave
+  // it open. A link to the page already open is closed by the sidebar's
+  // onNavigate below.
   useEffect(() => setSheet(null), [pathname]);
+  useEffect(() => {
+    const close = () => setSheet(null);
+    window.addEventListener("popstate", close);
+    return () => window.removeEventListener("popstate", close);
+  }, []);
 
   return (
     <div className="flex h-full flex-col overflow-hidden md:flex-row">

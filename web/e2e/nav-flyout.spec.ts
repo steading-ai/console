@@ -210,7 +210,7 @@ test("a press inside a keyboard-opened flyout keeps it open, wherever it lands",
   await expect(page).toHaveURL(new RegExp(`/projects/${beta}$`));
 });
 
-for (const path of ["/projects", "/projects/"]) test(`on ${path}, which lists every project, Projects offers no flyout`, async ({ page }) => {
+for (const path of ["/projects", "/projects/", "/PROJECTS"]) test(`on ${path}, which lists every project, Projects offers no flyout`, async ({ page }) => {
   await page.goto(`${state.baseURL}${path}`);
   await expect(page.getByRole("heading", { level: 1, name: "Projects" })).toBeVisible();
   await expect(projectsItem(page)).not.toHaveAttribute("aria-expanded");
@@ -288,6 +288,17 @@ test.describe("on a phone", () => {
     await sidebar(page).getByRole("button", { name: "Show projects" }).tap();
     await entry(sidebar(page).getByRole("group", { name: "Projects" }), beta).getByRole("link").tap();
     await expect(card(page, ids[beta])).toBeVisible();
+    await page.getByTestId("open-nav").tap();
+    await expect(sidebar(page)).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/projects/${alpha}$`));
+    await expect(sidebar(page)).toBeHidden();
+  });
+
+  test("Back that only undoes a focus closes the sheet", async ({ page }) => {
+    await visit(page, alpha);
+    await card(page, ids[alpha]).tap();
+    await expect(page).toHaveURL(/[?&]focus=/);
     await page.getByTestId("open-nav").tap();
     await expect(sidebar(page)).toBeVisible();
     await page.goBack();

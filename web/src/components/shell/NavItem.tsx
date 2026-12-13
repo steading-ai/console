@@ -50,8 +50,9 @@ const links = (el: HTMLElement | null): HTMLElement[] => [...(el?.querySelectorA
 export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEntry; collapsed: boolean; sheet: boolean; onNavigate?: () => void }) {
   const { to, label, icon: Icon, count } = entry;
   const { pathname } = useLocation();
-  // "/projects/" is the same page as "/projects".
-  const More = (pathname.replace(/\/+$/, "") || "/") === to ? undefined : entry.more;
+  // "/projects/" and "/Projects" are the same page as "/projects", as the
+  // router matches them.
+  const More = (pathname.replace(/\/+$/, "").toLowerCase() || "/") === to ? undefined : entry.more;
   const id = useId();
   const wrap = useRef<HTMLDivElement>(null);
   const item = useRef<HTMLAnchorElement>(null);
