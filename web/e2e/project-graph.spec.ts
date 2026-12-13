@@ -5490,3 +5490,132 @@ test.describe("dependency lists at any depth", () => {
     await expect(holding.filter({ hasText: "p, before a done node" })).toHaveCount(0);
   });
 });
+
+// console#110: hovering a node row in the side panel's lists, or reaching
+// one by keyboard, previews its card on the canvas, as a filter result does.
+test.describe("panel rows preview their card", () => {
+  const project = `${slug}-rowpv`;
+  const n = {} as Record<"a" | "b" | "c" | "epic" | "k1" | "k2" | "kDone", Filed>;
+  const rowsIn = (page: Page, section: string) => page.locator(`#panel-section-${section} [data-testid="node-link"]`);
+  const cardOf = (page: Page, f: Filed) => card(page, f).locator("[data-card]");
+  const anyPreview = (page: Page) => page.locator("[data-preview]");
+  // Somewhere in the panel that is no row.
+  const offRows = (page: Page) => page.getByTestId("graph-panel").locator("h2").first().hover();
+
+  test.beforeAll(() => {
+    skift(["project", "create", project, "--slug", project]);
+    // a → b → c; an epic with two open children and a done one.
+    n.a = create("row a", undefined, project);
+    n.b = create("row b", undefined, project);
+    n.c = create("row c", undefined, project);
+    skift(["link", n.a.reference, n.b.reference, "-p", project]);
+    skift(["link", n.b.reference, n.c.reference, "-p", project]);
+    n.epic = create("row epic", undefined, project);
+    n.k1 = create("row kid one", n.epic, project);
+    n.k2 = create("row kid two", n.epic, project);
+    n.kDone = create("row kid done", n.epic, project);
+    skift(["complete", n.kDone.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
+  });
+
+  test("hovering a Waits on row previews its card, and moving off lets it go", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.b.number}`);
+    await expect(cardOf(page, n.a)).toBeVisible();
+    await rowsIn(page, "waits-on").filter({ hasText: "row a" }).hover();
+    await expect(cardOf(page, n.a)).toHaveAttribute("data-preview", "true");
+    expect(await cardOf(page, n.a).evaluate((el) => el.getAnimations().map((a) => (a as CSSAnimation).animationName))).toContain("graph-jump");
+    await expect(anyPreview(page)).toHaveCount(1);
+    // Only a preview: the focus stays.
+    await expect(page).toHaveURL(new RegExp(`focus=${n.b.number}`));
+    await offRows(page);
+    await expect(anyPreview(page)).toHaveCount(0);
+  });
+
+  test("hovering an epic's Children row previews the child's card", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.epic.number}`);
+    await expect(cardOf(page, n.k2)).toBeVisible();
+    await rowsIn(page, "children").filter({ hasText: "row kid two" }).hover();
+    await expect(cardOf(page, n.k2)).toHaveAttribute("data-preview", "true");
+    await offRows(page);
+    await expect(anyPreview(page)).toHaveCount(0);
+  });
+
+  test("hovering a Holding up the most row previews its card with nothing focused", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    await expect(cardOf(page, n.a)).toBeVisible();
+    const first = rowsIn(page, "holding-up").first();
+    await expect(first).toContainText("row a");
+    await first.hover();
+    await expect(cardOf(page, n.a)).toHaveAttribute("data-preview", "true");
+    await offRows(page);
+    await expect(anyPreview(page)).toHaveCount(0);
+  });
+
+  test("a row reached by Tab previews its card until focus moves on; a clicked one leaves none", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.b.number}`);
+    await expect(cardOf(page, n.c)).toBeVisible();
+    // Tab from the section's heading onto its first row.
+    await page.locator('[data-section="unblocks"]').getByTestId("section-toggle").focus();
+    await page.keyboard.press("Tab");
+    const row = rowsIn(page, "unblocks").first();
+    await expect(row).toBeFocused();
+    await expect(cardOf(page, n.c)).toHaveAttribute("data-preview", "true");
+    // Keyboard focus holds it wherever the pointer is...
+    await offRows(page);
+    await expect(cardOf(page, n.c)).toHaveAttribute("data-preview", "true");
+    // ...and focus moving on lets it go.
+    await page.locator('[data-section="unblocks"]').getByTestId("section-toggle").focus();
+    await expect(anyPreview(page)).toHaveCount(0);
+  });
+
+  test("clicking a row focuses its node and leaves no card previewed", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.b.number}`);
+    await expect(cardOf(page, n.a)).toBeVisible();
+    await rowsIn(page, "waits-on").filter({ hasText: "row a" }).click();
+    await expect(page).toHaveURL(new RegExp(`focus=${n.a.number}`));
+    await expect(page.getByTestId("node-title")).toHaveText("row a");
+    // The row went with b's panel, so no leave event came; the pointer
+    // moving off must still find nothing previewed.
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + 20, pane.y + pane.height - 20);
+    await expect(anyPreview(page)).toHaveCount(0);
+  });
+
+  test("a hovered row whose node leaves the canvas is forgotten, so it doesn't come back previewed", async ({ page }) => {
+    // Its own nodes, since it closes and reopens one mid-test.
+    const { project: p, n: m } = await cameraProject("row-stale", ["stale a", "stale b"], [[0, 1]]);
+    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[1].number}`);
+    await expect(cardOf(page, m[0])).toBeVisible();
+    await rowsIn(page, "waits-on").filter({ hasText: "stale a" }).hover();
+    await expect(cardOf(page, m[0])).toHaveAttribute("data-preview", "true");
+    // Done, a no longer waits in front of b: its row goes from under the
+    // pointer (no leave event) and, with Show done off, its card too.
+    skift(["complete", m[0].reference, "--result", "done, for project-graph.spec.ts", "-p", p]);
+    await refetch(page);
+    await expect(card(page, m[0])).toHaveCount(0);
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + 20, pane.y + pane.height - 20);
+    // Reopened, it is drawn again, and nothing points at it.
+    execFileSync("skift", ["patch", "apply", "-", "--socket", state.skiftSocket, "-o", "json"], {
+      input: JSON.stringify({ project: p, ops: [{ reopen_node: { node: m[0].reference, reason: "for project-graph.spec.ts" } }] }),
+    });
+    await refetch(page);
+    await expect(cardOf(page, m[0])).toBeVisible();
+    await expect(rowsIn(page, "waits-on").filter({ hasText: "stale a" })).toHaveCount(1);
+    await page.waitForTimeout(300);
+    await expect(anyPreview(page)).toHaveCount(0);
+  });
+
+  test("hovering a row whose node isn't drawn previews nothing", async ({ page }) => {
+    // Show done is off, so the done child is listed but not drawn.
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.epic.number}`);
+    await expect(cardOf(page, n.k1)).toBeVisible();
+    await expect(card(page, n.kDone)).toHaveCount(0);
+    const row = rowsIn(page, "children").filter({ hasText: "row kid done" });
+    await row.hover();
+    await page.waitForTimeout(300);
+    await expect(anyPreview(page)).toHaveCount(0);
+    // A drawn sibling still previews: the hover itself works here.
+    await rowsIn(page, "children").filter({ hasText: "row kid one" }).hover();
+    await expect(cardOf(page, n.k1)).toHaveAttribute("data-preview", "true");
+  });
+});
