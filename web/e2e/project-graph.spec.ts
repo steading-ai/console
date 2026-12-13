@@ -5301,3 +5301,96 @@ test.describe("a narrow epic box naming its parent", () => {
     await expect(page.getByTestId("node-popover")).toHaveCount(0);
   });
 });
+
+// console#40: the minimap draws a card in its state's color, and an epic's
+// box translucent with a stroke, below the cards inside it and above the
+// box it sits in.
+test.describe("minimap colors", () => {
+  const mp = `${slug}-minimap`;
+  let outer: Filed;
+  let inner: Filed;
+  let inInner: Filed;
+  let inOuter: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", mp, "--slug", mp]);
+    outer = create("the outer epic", undefined, mp);
+    inner = create("the inner epic", outer, mp);
+    inInner = create("a card in the inner epic", inner, mp);
+    inOuter = create("a card in the outer epic", outer, mp);
+  });
+
+  const rect = (page: Page, n: Filed) => page.locator(`.react-flow__minimap .graph-minimap-${n.id}`);
+
+  // What a CSS color resolves to on this page, as computed style reports
+  // it, so a token compares with a rectangle's fill.
+  const resolve = (page: Page, color: string) =>
+    page.evaluate((c) => {
+      const probe = document.createElement("span");
+      probe.style.color = c;
+      document.body.append(probe);
+      const out = getComputedStyle(probe).color;
+      probe.remove();
+      return out;
+    }, color);
+  const paint = (l: Locator) => l.evaluate((el) => ({ fill: getComputedStyle(el).fill, stroke: getComputedStyle(el).stroke, strokeWidth: getComputedStyle(el).strokeWidth }));
+  // The alpha of a computed color: rgba(), color(srgb … / a), or opaque.
+  const alpha = (c: string) => {
+    const m = c.match(/\/\s*([\d.]+)\s*\)$/) ?? c.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/);
+    return m ? Number(m[1]) : 1;
+  };
+  // Where a rectangle is in the minimap's drawing order: later is on top.
+  const order = (page: Page, n: Filed) =>
+    page.locator(".react-flow__minimap-node").evaluateAll((els, id) => els.findIndex((el) => el.classList.contains(`graph-minimap-${id}`)), n.id);
+
+  test("a card's rectangle has its state's color, for each state in the fixture", async ({ page }) => {
+    // The main fixture: a and e ready, b and c blocked, d held, f dropped.
+    await page.goto(`${state.baseURL}/projects/${slug}?closed=1&isolated=1&flat=1`);
+    await expect(card(page, g.f)).toBeVisible();
+    const cases: [Filed, string][] = [
+      [g.a, "ready"],
+      [g.b, "blocked"],
+      [g.d, "held"],
+      [g.f, "dropped"],
+    ];
+    for (const [n, s] of cases) {
+      const r = rect(page, n);
+      await expect(r, `${s} card ${n.reference} on the minimap`).toHaveCount(1);
+      expect((await paint(r)).fill, `${s} card's fill`).toBe(await resolve(page, `var(--color-state-${s})`));
+    }
+  });
+
+  test("an epic's rectangle is translucent with a stroke, under the cards inside it and over the epic it sits in", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${mp}`);
+    await expect(card(page, inInner)).toBeVisible();
+    for (const epic of [outer, inner]) {
+      const r = rect(page, epic);
+      await expect(r).toHaveCount(1);
+      await expect(r).toHaveClass(/graph-minimap-box/);
+      const p = await paint(r);
+      test.info().annotations.push({ type: epic.reference, description: JSON.stringify(p) });
+      expect(alpha(p.fill), "the box's fill is translucent").toBeLessThan(0.3);
+      expect(alpha(p.fill), "but there").toBeGreaterThan(0);
+      expect(p.stroke, "with a stroke").not.toBe("none");
+      expect(alpha(p.stroke), "a visible one").toBeGreaterThan(0.5);
+      expect(Number.parseFloat(p.strokeWidth)).toBeGreaterThan(0);
+    }
+    const [o, i, c1, c2] = await Promise.all([order(page, outer), order(page, inner), order(page, inInner), order(page, inOuter)]);
+    expect(o, "the outer epic is drawn").toBeGreaterThanOrEqual(0);
+    expect(i, "the nested epic is drawn over its parent").toBeGreaterThan(o);
+    expect(c1, "a card in the inner epic over that epic").toBeGreaterThan(i);
+    expect(c2, "a card in the outer epic over that epic").toBeGreaterThan(o);
+    // A card keeps its state's color inside a box.
+    expect((await paint(rect(page, inInner))).fill).toBe(await resolve(page, "var(--color-state-ready)"));
+  });
+
+  test("with grouping off there are no box rectangles, and cards keep their state colors", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${mp}?flat=1`);
+    await expect(card(page, inInner)).toBeVisible();
+    await expect(page.locator(".react-flow__minimap .graph-minimap-box")).toHaveCount(0);
+    await expect(rect(page, inner), "the inner epic is a card").toHaveClass(/graph-minimap-card/);
+    expect((await paint(rect(page, inInner))).fill).toBe(await resolve(page, "var(--color-state-ready)"));
+    expect((await paint(rect(page, inner))).fill, "an epic drawn as a card has its state's color too").toBe(
+      await resolve(page, `var(--color-state-${await card(page, inner).getByTestId("state-bar").getAttribute("data-state")})`),
+    );
+  });
+});

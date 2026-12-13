@@ -282,6 +282,26 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
 
 const nodeTypes = { card: Card, box: Box };
 
+// How the minimap draws an epic's box (console#40): a translucent fill, so
+// the cards inside it show through and nested boxes visibly stack, and a
+// stroke giving its extent. Neutral for now; console#37 gives each epic its
+// own color, here.
+function minimapBox(_node: Node): { fill: string; stroke: string } {
+  return { fill: "color-mix(in srgb, var(--color-text) 12%, transparent)", stroke: "var(--color-border-strong)" };
+}
+
+// The minimap draws a card in its state's color (the --color-state-*
+// token behind stateStyle's fill), so the overview reads like the canvas
+// zoomed out. Its rectangles are drawn in the order of the canvas's nodes,
+// which puts a box before everything inside it: cards over their boxes,
+// nested boxes over their parents.
+const minimapFill = (n: FlowNode) =>
+  n.type === "box" ? minimapBox((n.data as BoxData).node).fill : `var(--color-state-${(n.data as CardData).state})`;
+const minimapStroke = (n: FlowNode) => (n.type === "box" ? minimapBox((n.data as BoxData).node).stroke : "none");
+// Named for what it draws, for tests and anyone inspecting the page.
+const minimapClass = (n: FlowNode) =>
+  n.type === "box" ? `graph-minimap-box graph-minimap-${n.id}` : `graph-minimap-card graph-minimap-${n.id}`;
+
 interface RoutedData extends Record<string, unknown> {
   // ELK's route around the nodes in the way, in canvas coordinates.
   route?: Point[];
@@ -951,7 +971,10 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         zoomable
         position="bottom-right"
         style={{ width: 140, height: 90 }}
-        nodeColor="var(--color-surface-3)"
+        nodeColor={minimapFill}
+        nodeStrokeColor={minimapStroke}
+        nodeStrokeWidth={4}
+        nodeClassName={minimapClass}
         maskColor="rgba(10,10,11,0.7)"
       />
     </ReactFlow>
