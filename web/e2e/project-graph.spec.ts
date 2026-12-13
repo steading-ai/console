@@ -5522,7 +5522,9 @@ test.describe("panel rows preview their card", () => {
     await expect(cardOf(page, n.a)).toBeVisible();
     await rowsIn(page, "waits-on").filter({ hasText: "row a" }).hover();
     await expect(cardOf(page, n.a)).toHaveAttribute("data-preview", "true");
+    // Grown and ringed.
     expect(await cardOf(page, n.a).evaluate((el) => el.getAnimations().map((a) => (a as CSSAnimation).animationName))).toContain("graph-jump");
+    await expect(cardOf(page, n.a)).toHaveCSS("outline-style", "solid");
     await expect(anyPreview(page)).toHaveCount(1);
     // Only a preview: the focus stays.
     await expect(page).toHaveURL(new RegExp(`focus=${n.b.number}`));
@@ -5550,7 +5552,7 @@ test.describe("panel rows preview their card", () => {
     await expect(anyPreview(page)).toHaveCount(0);
   });
 
-  test("a row reached by Tab previews its card until focus moves on; a clicked one leaves none", async ({ page }) => {
+  test("a row reached by Tab previews its card until focus moves on", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}?focus=${n.b.number}`);
     await expect(cardOf(page, n.c)).toBeVisible();
     // Tab from the section's heading onto its first row.
@@ -5564,6 +5566,42 @@ test.describe("panel rows preview their card", () => {
     await expect(cardOf(page, n.c)).toHaveAttribute("data-preview", "true");
     // ...and focus moving on lets it go.
     await page.locator('[data-section="unblocks"]').getByTestId("section-toggle").focus();
+    await expect(anyPreview(page)).toHaveCount(0);
+  });
+
+  test("a row focused by the mouse, not the keyboard, leaves no preview once the pointer leaves", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.b.number}`);
+    await expect(cardOf(page, n.c)).toBeVisible();
+    // Pressed but not released on the row: the mouse focuses it (no
+    // :focus-visible) without clicking, so the focus doesn't change.
+    const row = rowsIn(page, "unblocks").first();
+    await row.hover();
+    await page.mouse.down();
+    await expect(row).toBeFocused();
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + 20, pane.y + pane.height - 20);
+    await page.mouse.up();
+    await expect(row).toBeFocused();
+    await expect(page).toHaveURL(new RegExp(`focus=${n.b.number}`));
+    await expect(anyPreview(page)).toHaveCount(0);
+  });
+
+  test("a hovered row that leaves its list while its card stays drawn lets the card go", async ({ page }) => {
+    // Its own nodes, since it links a new blocker mid-test.
+    const { project: p, n: m } = await cameraProject("row-gone", ["gone b", "gone c", "gone x"], [[0, 1]]);
+    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}`);
+    await expect(cardOf(page, m[1])).toBeVisible();
+    await rowsIn(page, "unblocks").filter({ hasText: "gone c" }).hover();
+    await expect(cardOf(page, m[1])).toHaveAttribute("data-preview", "true");
+    // A second blocker: finishing b no longer unblocks c, so c's row goes
+    // from under the pointer (no leave event), but c is still b's dependent
+    // and its card stays drawn.
+    skift(["link", m[2].reference, m[1].reference, "-p", p]);
+    await refetch(page);
+    await expect(rowsIn(page, "unblocks")).toHaveCount(0);
+    await expect(cardOf(page, m[1])).toBeVisible();
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    await page.mouse.move(pane.x + 20, pane.y + pane.height - 20);
     await expect(anyPreview(page)).toHaveCount(0);
   });
 

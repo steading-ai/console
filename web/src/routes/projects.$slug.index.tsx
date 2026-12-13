@@ -696,18 +696,44 @@ const RowPreview = createContext<{ onHover: (id: string | undefined) => void; on
 
 function NodeLink({ graph, id, onFocus, extra }: { graph: ProjectGraph; id: string; onFocus: (id: string) => void; extra?: ReactNode }) {
   const preview = useContext(RowPreview);
+  // Whether this row set the hover or the keyboard preview and hasn't let it
+  // go. A row can leave its list while its node stays drawn (another
+  // blocker appears, the ranking moves), and an unmounted row sends no
+  // leave or blur: so it lets go of what it set itself. Per row, not per
+  // node, since one node can be listed in several sections.
+  const owns = useRef({ hover: false, focus: false });
+  useEffect(() => {
+    const own = owns.current;
+    return () => {
+      if (own.hover) preview?.onHover(undefined);
+      if (own.focus) preview?.onFocusRow(undefined);
+    };
+  }, [preview]);
   const n = graph.nodes.get(id);
   if (!n) return null;
   const state = nodeState(n);
   return (
     <button
       onClick={() => onFocus(id)}
-      onMouseEnter={() => preview?.onHover(id)}
-      onMouseLeave={() => preview?.onHover(undefined)}
+      onMouseEnter={() => {
+        owns.current.hover = true;
+        preview?.onHover(id);
+      }}
+      onMouseLeave={() => {
+        owns.current.hover = false;
+        preview?.onHover(undefined);
+      }}
       // Keyboard focus only, as in the filter results: a click's preview
       // ends with the pointer.
-      onFocus={(e) => e.currentTarget.matches(":focus-visible") && preview?.onFocusRow(id)}
-      onBlur={() => preview?.onFocusRow(undefined)}
+      onFocus={(e) => {
+        if (!e.currentTarget.matches(":focus-visible")) return;
+        owns.current.focus = true;
+        preview?.onFocusRow(id);
+      }}
+      onBlur={() => {
+        owns.current.focus = false;
+        preview?.onFocusRow(undefined);
+      }}
       data-testid="node-link"
       data-reference={n.reference}
       className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left hover:bg-surface-2"
