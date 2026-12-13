@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation } from "@tanstack/react-router";
 import { Menu, MessageSquare } from "lucide-react";
 import { Sidebar } from "./Sidebar";
@@ -19,6 +19,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // thread twice; the rail and the phone button step aside there.
   const { pathname, searchStr } = useLocation();
   const inlineThread = pathname === "/inbox" && /(^|[?&])item=/.test(searchStr);
+  // Either sheet is opened for the moment: a new page closes it, and so
+  // does Back or Forward, even when only the search params move (undoing
+  // a focus on the graph). Search params a page rewrites on its own leave
+  // it open. A link to the page already open is closed by the sidebar's
+  // onNavigate below.
+  useEffect(() => setSheet(null), [pathname]);
+  useEffect(() => {
+    const close = () => setSheet(null);
+    window.addEventListener("popstate", close);
+    return () => window.removeEventListener("popstate", close);
+  }, []);
 
   return (
     <div className="flex h-full flex-col overflow-hidden md:flex-row">
@@ -33,7 +44,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Sidebar: rail on desktop, sheet on phone */}
       <div className={cn("hidden md:block md:h-full", sheet === "nav" && "!block fixed inset-y-0 left-0 z-40 shadow-2xl")}>
-        <Sidebar collapsed={sheet === "nav" ? false : collapsed} onToggle={() => (sheet === "nav" ? setSheet(null) : setCollapsed((c) => !c))} />
+        <Sidebar
+          sheet={sheet === "nav"}
+          // A sheet is opened for the moment: following a link from it closes it.
+          onNavigate={sheet === "nav" ? () => setSheet(null) : undefined}
+          collapsed={sheet === "nav" ? false : collapsed} onToggle={() => (sheet === "nav" ? setSheet(null) : setCollapsed((c) => !c))} />
       </div>
 
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
