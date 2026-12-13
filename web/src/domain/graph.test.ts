@@ -17,9 +17,11 @@ import {
   unblocks,
   upstream,
   visibleIds,
+  waitedOnBy,
+  waitsOn,
 } from "./graph";
 
-type Over = { status?: Status; held?: boolean; ready?: boolean; blocked?: boolean; parentId?: string };
+type Over = { status?: Status; held?: boolean; ready?: boolean; blocked?: boolean; parentId?: string; number?: bigint };
 const node = (id: string, over: Over = {}) =>
   create(NodeSchema, { id, reference: `p#${id}`, status: Status.OPEN, ...over });
 const blocks = (from: string, to: string) => create(EdgeSchema, { from, to, kind: EdgeKind.BLOCKS });
@@ -191,6 +193,93 @@ describe("mostBlocking", () => {
       { id: "b", waiting: 2 },
       { id: "c", waiting: 2 },
       { id: "d", waiting: 1 },
+    ]);
+  });
+  // console#109: a node beyond a closed one isn't held up through it.
+  it("counts nothing beyond a closed node", () => {
+    const g = buildGraph([node("a"), node("b", { status: Status.DONE }), node("c")], [blocks("a", "b"), blocks("b", "c")]);
+    expect(mostBlocking(g)).toEqual([]);
+  });
+
+  it("counts every open node down an open chain", () => {
+    const g = buildGraph([node("a"), node("b"), node("c")], [blocks("a", "b"), blocks("b", "c")]);
+    expect(mostBlocking(g)).toEqual([
+      { id: "a", waiting: 2 },
+      { id: "b", waiting: 1 },
+    ]);
+  });
+});
+
+// console#109: everything open on either side of a node, at any depth.
+describe("waitsOn and waitedOnBy", () => {
+  it("list everything open held up by a node, nearest first", () => {
+    // a → b → {c, d}
+    const g = buildGraph(
+      [node("a", { number: 1n }), node("b", { number: 2n }), node("c", { number: 3n }), node("d", { number: 4n })],
+      [blocks("a", "b"), blocks("b", "c"), blocks("b", "d")],
+    );
+    expect(waitedOnBy(g, "a")).toEqual([
+      { id: "b", hops: 1 },
+      { id: "c", hops: 2 },
+      { id: "d", hops: 2 },
+    ]);
+  });
+
+  it("list everything open a node is held up by, nearest first", () => {
+    // {a, b} → c → d
+    const g = buildGraph(
+      [node("a", { number: 1n }), node("b", { number: 2n }), node("c", { number: 3n }), node("d", { number: 4n })],
+      [blocks("a", "c"), blocks("b", "c"), blocks("c", "d")],
+    );
+    expect(waitsOn(g, "d")).toEqual([
+      { id: "c", hops: 1 },
+      { id: "a", hops: 2 },
+      { id: "b", hops: 2 },
+    ]);
+  });
+
+  it("order a ring by node number, not edge order", () => {
+    const g = buildGraph(
+      [node("a", { number: 1n }), node("b", { number: 9n }), node("c", { number: 5n })],
+      [blocks("a", "b"), blocks("a", "c")],
+    );
+    expect(waitedOnBy(g, "a").map((h) => h.id)).toEqual(["c", "b"]);
+  });
+
+  it("stop at a closed node in between", () => {
+    // a → b(done) → c
+    const g = buildGraph([node("a"), node("b", { status: Status.DONE }), node("c")], [blocks("a", "b"), blocks("b", "c")]);
+    expect(waitedOnBy(g, "a")).toEqual([]);
+    expect(waitsOn(g, "c")).toEqual([]);
+  });
+
+  it("list a node reachable two ways once, at its shortest distance", () => {
+    // a → b → c → d, and a → d
+    const g = buildGraph(
+      [node("a"), node("b"), node("c"), node("d")],
+      [blocks("a", "b"), blocks("b", "c"), blocks("c", "d"), blocks("a", "d")],
+    );
+    expect(waitedOnBy(g, "a")).toEqual([
+      { id: "b", hops: 1 },
+      { id: "d", hops: 1 },
+      { id: "c", hops: 2 },
+    ]);
+    expect(waitsOn(g, "d")).toEqual([
+      { id: "c", hops: 1 },
+      { id: "a", hops: 1 },
+      { id: "b", hops: 2 },
+    ]);
+  });
+
+  it("agree with the shared fixture", () => {
+    const g = buildGraph(nodes, edges);
+    // x is done, so c's "Waits on" is a alone.
+    expect(waitsOn(g, "c")).toEqual([{ id: "a", hops: 1 }]);
+    expect(waitedOnBy(g, "a").map((h) => [h.id, h.hops])).toEqual([
+      ["b", 1],
+      ["c", 1],
+      ["d", 2],
+      ["e", 3],
     ]);
   });
 });

@@ -3412,12 +3412,12 @@ test.describe("collapsible sections", () => {
     await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
     const waits = page.locator('[data-section="waits-on"]');
     await expect(waits.getByTestId("section-toggle")).toHaveText("Waits on · 1");
-    await expect(waits.getByText("open nodes that must finish first")).toBeVisible();
+    await expect(waits.getByText("open nodes it is held up by, directly or through others")).toBeVisible();
     await waits.getByTestId("section-toggle").click();
     await expect(waits.getByTestId("section-toggle")).toHaveText("Waits on · 1");
-    await expect(waits.getByText("open nodes that must finish first")).toHaveCount(0);
+    await expect(waits.getByText("open nodes it is held up by, directly or through others")).toHaveCount(0);
     await waits.getByTestId("section-toggle").click();
-    await expect(waits.getByText("open nodes that must finish first")).toBeVisible();
+    await expect(waits.getByText("open nodes it is held up by, directly or through others")).toBeVisible();
     for (const [id, text] of [
       ["unblocks", "Finishing it unblocks · 1"],
       ["waited-on-by", "Waited on by · 1"],
@@ -5392,5 +5392,91 @@ test.describe("minimap colors", () => {
     expect((await paint(rect(page, inner))).fill, "an epic drawn as a card has its state's color too").toBe(
       await resolve(page, `var(--color-state-${await card(page, inner).getByTestId("state-bar").getAttribute("data-state")})`),
     );
+  });
+});
+
+// console#109: "Waits on" and "Waited on by" list everything open on either
+// side, at any depth, walking only through open nodes; the header's count
+// and "Holding up the most" follow the same rule.
+test.describe("dependency lists at any depth", () => {
+  const project = `${slug}-held`;
+  const n = {} as Record<"up2" | "up1a" | "up1b" | "mid" | "down1" | "down2a" | "down2b" | "p" | "q" | "r", Filed>;
+  const rows = (page: Page, id: string) => page.locator(`#panel-section-${id} button`);
+
+  test.beforeAll(() => {
+    skift(["project", "create", project, "--slug", project]);
+    // up2 → up1a → mid ← up1b; mid → down1 → {down2a, down2b}
+    n.up2 = create("up two", undefined, project);
+    n.up1a = create("up one a", undefined, project);
+    n.up1b = create("up one b", undefined, project);
+    n.mid = create("the middle", undefined, project);
+    n.down1 = create("down one", undefined, project);
+    n.down2a = create("down two a", undefined, project);
+    n.down2b = create("down two b", undefined, project);
+    for (const [a, b] of [
+      [n.up2, n.up1a],
+      [n.up1a, n.mid],
+      [n.up1b, n.mid],
+      [n.mid, n.down1],
+      [n.down1, n.down2a],
+      [n.down1, n.down2b],
+    ])
+      skift(["link", a.reference, b.reference, "-p", project]);
+    // p → q(dropped) → r: q no longer holds r up, so neither does p.
+    n.p = create("p, before a closed node", undefined, project);
+    n.q = create("q, closed", undefined, project);
+    n.r = create("r, after a closed node", undefined, project);
+    skift(["link", n.p.reference, n.q.reference, "-p", project]);
+    skift(["link", n.q.reference, n.r.reference, "-p", project]);
+    skift(["drop", n.q.reference, "--reason", "no_longer_relevant", "-p", project]);
+  });
+
+  test("everything on either side is listed, nearest first, with the far ones marked", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.mid.number}`);
+    const waits = rows(page, "waits-on");
+    await expect(waits).toHaveCount(3);
+    await expect(waits.nth(0)).toContainText("up one a");
+    await expect(waits.nth(1)).toContainText("up one b");
+    await expect(waits.nth(2)).toContainText("up two");
+    await expect(waits.nth(0).getByTestId("hops")).toHaveCount(0);
+    await expect(waits.nth(1).getByTestId("hops")).toHaveCount(0);
+    await expect(waits.nth(2).getByTestId("hops")).toHaveText("2 hops");
+
+    const waited = rows(page, "waited-on-by");
+    await expect(waited).toHaveCount(3);
+    await expect(waited.nth(0)).toContainText("down one");
+    await expect(waited.nth(1)).toContainText("down two a");
+    await expect(waited.nth(2)).toContainText("down two b");
+    await expect(waited.nth(0).getByTestId("hops")).toHaveCount(0);
+    await expect(waited.nth(1).getByTestId("hops")).toHaveText("2 hops");
+    await expect(waited.nth(2).getByTestId("hops")).toHaveText("2 hops");
+
+    // Finishing it unblocks only what it alone holds up.
+    await expect(rows(page, "unblocks")).toHaveCount(1);
+    await expect(rows(page, "unblocks").first()).toContainText("down one");
+  });
+
+  test("the header's count is the Waited on by count", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.up2.number}`);
+    await expect(page.locator('[data-section="waited-on-by"]').getByTestId("section-toggle")).toHaveText("Waited on by · 5");
+    await expect(page.getByTestId("node-detail-more")).toContainText("5 open nodes wait on this, transitively");
+  });
+
+  test("a closed node in between breaks the chain", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.p.number}`);
+    await expect(rows(page, "waited-on-by")).toHaveCount(0);
+    await expect(page.locator("#panel-section-waited-on-by")).toContainText("Nothing open waits on it.");
+    await expect(page.getByTestId("node-detail-more")).toContainText("0 open nodes wait on this, transitively");
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.r.number}`);
+    await expect(rows(page, "waits-on")).toHaveCount(0);
+    await expect(page.locator("#panel-section-waits-on")).toContainText("Nothing open: no blocker stands in its way.");
+  });
+
+  test("Holding up the most counts nothing beyond a closed node", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    const holding = rows(page, "holding-up");
+    await expect(holding.first()).toContainText("up two");
+    await expect(holding.first()).toContainText("5 behind");
+    await expect(holding.filter({ hasText: "p, before a closed node" })).toHaveCount(0);
   });
 });
