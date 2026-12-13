@@ -4,7 +4,7 @@ import { cn } from "@/components/ui/cn";
 
 // The focused node's panel, split into tabs (console#108) so a long body
 // doesn't push the dependencies and comments out of reach. Which tab shows
-// is address state (?panel=), Body the default.
+// is address state (?nodeTab=), Body the default.
 export const panelTabs = ["body", "result", "children", "dependency", "comments"] as const;
 export type PanelTab = (typeof panelTabs)[number];
 

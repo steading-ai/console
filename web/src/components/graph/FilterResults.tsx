@@ -8,6 +8,11 @@ import { StateIcon } from "./state";
 import { NodeRef } from "./NodeRef";
 import { cn } from "@/components/ui/cn";
 
+// The part of a node, outside its title, a result's line says the text
+// matched in. A double-click on that line opens the focused node's panel
+// there (console#108).
+export type MatchedIn = "body" | "comments";
+
 // What each line of undrawn hits names, and the toggles its button turns on.
 const hiddenLines: { by: HiddenBy; toggle: string }[] = [
   { by: "done", toggle: "Show done" },
@@ -28,7 +33,7 @@ export interface FilterResultsProps {
   current?: string;
   onLocate: (id: string) => void;
   // A double-click on a row: focus its node, as clicking its card does.
-  onOpen: (id: string) => void;
+  onOpen: (id: string, where?: MatchedIn) => void;
   // The row under the pointer, and the row with keyboard focus (not focus a
   // click gave it), for the
   // canvas to point their nodes out; undefined when left. Tracked apart,
@@ -100,7 +105,7 @@ function Row({
   comments?: ReadonlyMap<string, readonly Comment[]>;
   current: boolean;
   onLocate: (id: string) => void;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, where?: MatchedIn) => void;
   onHover: (id: string | undefined) => void;
   onFocusRow: (id: string | undefined) => void;
 }) {
@@ -117,7 +122,7 @@ function Row({
       aria-current={current ? "true" : undefined}
       title="Click to center the canvas on it; double-click to focus it"
       onClick={() => onLocate(id)}
-      onDoubleClick={() => onOpen(id)}
+      onDoubleClick={(e) => onOpen(id, (e.target as HTMLElement).closest<HTMLElement>("[data-where]")?.dataset.where as MatchedIn | undefined)}
       onMouseEnter={() => onHover(id)}
       onMouseLeave={() => onHover(undefined)}
       // Keyboard focus only: a click focuses the button too in some browsers
@@ -133,10 +138,11 @@ function Row({
         <span className={cn("text-xs [overflow-wrap:anywhere]", isClosed(n) ? "text-muted line-through" : "text-text")}>
           <Marked text={n.title} ranges={title} />
         </span>
-        {body && <Where icon={FileText} where="in body" text={body.snippet.text} ranges={body.snippet.ranges} />}
+        {body && <Where icon={FileText} field="body" where="in body" text={body.snippet.text} ranges={body.snippet.ranges} />}
         {inComments.length > 0 && (
           <Where
             icon={MessageSquare}
+            field="comments"
             count={inComments.length}
             where={inComments.length === 1 ? "in a comment" : `in ${inComments.length} comments`}
             text={inComments[0].snippet.text}
@@ -151,9 +157,9 @@ function Row({
 // Where text matched outside the title, and the snippet around it. The
 // field is an icon, with a count past one comment; its words are there for
 // screen readers and as the icon's tooltip.
-function Where({ icon: Icon, count = 1, where, text, ranges }: { icon: LucideIcon; count?: number; where: string; text: string; ranges: TextRange[] }) {
+function Where({ icon: Icon, field, count = 1, where, text, ranges }: { icon: LucideIcon; field: MatchedIn; count?: number; where: string; text: string; ranges: TextRange[] }) {
   return (
-    <span data-testid="filter-result-where" className="mt-0.5 flex items-start gap-1 text-[11px] leading-snug text-muted">
+    <span data-testid="filter-result-where" data-where={field} className="mt-0.5 flex items-start gap-1 text-[11px] leading-snug text-muted">
       <span title={where} className="mt-px flex shrink-0 items-center gap-0.5 text-faint">
         <Icon aria-hidden className="size-3" />
         {count > 1 && <span aria-hidden className="mono text-[10px]">{count}</span>}

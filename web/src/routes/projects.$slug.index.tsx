@@ -44,7 +44,7 @@ import {
   type GraphFilter,
 } from "@/domain/filter";
 import { FilterPanel } from "@/components/graph/FilterPanel";
-import { FilterResults } from "@/components/graph/FilterResults";
+import { FilterResults, type MatchedIn } from "@/components/graph/FilterResults";
 import { PanelTabs, parsePanelTab, tabId, tabPanelId, type PanelTab } from "@/components/graph/PanelTabs";
 import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
@@ -90,11 +90,14 @@ interface Search extends FilterSearch {
   hl?: string;
   hlBody?: true;
   hlComments?: true;
+  // Where the reader asked to open the carried search's match: the body or
+  // a comment line of a search result, double-clicked (console#108).
+  hlIn?: MatchedIn;
   // The focused node's panel tab (console#108); Body when left out. Kept
   // as the focus moves, so a reader walking the dependencies stays on them.
-  // Not "tab": the step page's own tab param shares the router's search
-  // type, which links between run pages pass through whole.
-  panel?: PanelTab;
+  // Not "tab": the run step page's own tab param shares the router's
+  // search type, which links between run pages pass through whole.
+  nodeTab?: PanelTab;
 }
 
 const flag = (v: unknown): true | undefined => (v === true || v === "1" || v === 1 ? true : undefined);
@@ -114,7 +117,8 @@ export const Route = createFileRoute("/projects/$slug/")({
     hl: ["string", "number", "boolean"].includes(typeof s.hl) && String(s.hl).trim() !== "" ? String(s.hl) : undefined,
     hlBody: flag(s.hlBody),
     hlComments: flag(s.hlComments),
-    panel: parsePanelTab(s.panel),
+    hlIn: s.hlIn === "body" || s.hlIn === "comments" ? s.hlIn : undefined,
+    nodeTab: parsePanelTab(s.nodeTab),
     ...parseFilterSearch(s),
   }),
   component: ProjectPage,
@@ -130,6 +134,7 @@ function withoutFilter(s: Search): Search {
   delete out.hl;
   delete out.hlBody;
   delete out.hlComments;
+  delete out.hlIn;
   return out;
 }
 
@@ -332,27 +337,30 @@ function ProjectPage() {
   // the panel to highlight; any other focus drops it.
   // Only from a hit of the whole filter, as it stands when the focus is made
   // (pending text written first): a highlight marks a hit (console#84).
-  const focusNumber = (n: number | undefined) =>
+  const focusNumber = (n: number | undefined, at?: MatchedIn) =>
     void flushText().then(() =>
       navigate({
         search: (s) => {
           const target = n ? byNumber.get(n) : undefined;
           const hit = !!graph && !!target && matches(target, filterFromSearch(s), { graph, comments });
-          const out: Search = { ...withoutFilter(s), focus: n, ...(hit ? carriedSearch(s) : {}) };
+          const carried = hit ? carriedSearch(s) : {};
+          const out: Search = { ...withoutFilter(s), focus: n, ...carried, ...(at && carried.hl ? { hlIn: at } : {}) };
           // The whole project has no tabs: clearing the focus drops the tab.
-          if (!n) delete out.panel;
+          if (!n) delete out.nodeTab;
           return out;
         },
       }),
     );
-  const focusOn = (id: string | undefined) => {
+  const focusOn = (id: string | undefined, at?: MatchedIn) => {
     const n = id ? graph?.nodes.get(id) : undefined;
-    focusNumber(n ? Number(n.number) : undefined);
+    focusNumber(n ? Number(n.number) : undefined, at);
   };
-  // A tab the reader picked is a history entry, as any other view change;
-  // one the panel settles on itself (opening at a search's match) replaces.
-  const setTab = (tab: PanelTab, replace = false) =>
-    void navigate({ search: (s) => ({ ...s, panel: tab === "body" ? undefined : tab }), replace });
+  // The tab is in the address (a reload or a shared link keeps it), but
+  // switching tabs replaces the history entry rather than adding one: Back
+  // goes to the node before, on the tab last left there, not through every
+  // tab looked at on this one.
+  const setTab = (tab: PanelTab) =>
+    void navigate({ search: (s) => ({ ...s, nodeTab: tab === "body" ? undefined : tab }), replace: true });
   // Asking for the cursor in the filter's text box: set by an explicit open
   // (the button, "/"), taken once by the text box. Coming back to filter
   // mode by Back doesn't move the cursor.
@@ -566,7 +574,7 @@ function ProjectPage() {
                       comments={comments}
                       current={drawnHit(located?.id)}
                       onLocate={locate}
-                      onOpen={focusOn}
+                      onOpen={(id, at) => focusOn(id, at)}
                       onHover={setHovered}
                       onFocusRow={setFocusedRow}
                       onShow={showHidden}
@@ -581,8 +589,8 @@ function ProjectPage() {
                 node={focusNode}
                 chain={chain}
                 onFocus={focusOn}
-                search={search.hl ? { query: search.hl, body: !!search.hlBody, comments: !!search.hlComments } : undefined}
-                tab={search.panel}
+                search={search.hl ? { query: search.hl, body: !!search.hlBody, comments: !!search.hlComments, in: search.hlIn } : undefined}
+                tab={search.nodeTab}
                 onTab={setTab}
               />
             ) : (
@@ -964,6 +972,9 @@ interface PanelSearch {
   query: string;
   body: boolean;
   comments: boolean;
+  // Where to open at, when the reader said (a result's body or comment
+  // line); otherwise the first match outside the title.
+  in?: MatchedIn;
 }
 
 // What the footer says about skift's stream (console#42): live while it
@@ -1003,7 +1014,7 @@ function FocusPanel({
   onFocus: (id: string | undefined) => void;
   search?: PanelSearch;
   tab?: PanelTab;
-  onTab: (tab: PanelTab, replace?: boolean) => void;
+  onTab: (tab: PanelTab) => void;
 }) {
   const state = nodeState(node);
   const parent = node.parentId ? graph.nodes.get(node.parentId) : undefined;
@@ -1070,15 +1081,18 @@ function FocusPanel({
   // then Forward, scrolls on its first render, before those are set), so a
   // resized panel is fine. Refreshes leave the reader's place alone, failed
   // ones included: only another node or another search opens it again.
-  const visit = search ? `${node.id}|${search.query}|${search.body}|${search.comments}` : "";
+  const visit = search ? `${node.id}|${search.query}|${search.body}|${search.comments}|${search.in ?? ""}` : "";
   // The tab the source says holds the first match outside the title shows
   // from its first render (console#108; before, its section unfolded).
   // Once drawn, the match is looked for in the rendered text, which is what
   // is marked: if the tab holds it, the tab is kept as the reader's own,
   // into the address (not on a phone, where the panel isn't shown); if not
   // (a word only in a link's address, say), the reader's tab returns.
+  // Where the reader asked, if the text matches there; otherwise the first
+  // match's field, which opens nothing when it is the title.
   const [first] = match?.fields ?? [];
-  const revealIn: PanelTab | undefined = first?.field === "body" ? "body" : first?.field === "comment" ? "comments" : undefined;
+  const asked = search?.in && match?.fields.some((f) => f.field === (search.in === "body" ? "body" : "comment")) ? search.in : undefined;
+  const revealIn: PanelTab | undefined = asked ?? (first?.field === "body" ? "body" : first?.field === "comment" ? "comments" : undefined);
   const [settled, setSettled] = useState<string | undefined>();
   // The tab an opening settled on, until the address says so too.
   const [kept, setKept] = useState<{ visit: string; tab: PanelTab }>();
@@ -1141,7 +1155,10 @@ function FocusPanel({
     const scroller = root?.closest<HTMLElement>("[data-graph-panel]");
     if (!root || !scroller || !marked) return;
     scrolledFor.current = scrollKey;
-    const hit = firstMatch(root, markedIn, marked.query);
+    // Opening a tab, the match looked for is that tab's first: a title hit
+    // above it doesn't count, the reader asked for the body or a comment.
+    const where = opening === "body" ? '[data-testid="node-body"]' : opening === "comments" ? '[data-testid="comment-body"]' : markedIn;
+    const hit = firstMatch(root, where, marked.query);
     const at = hit?.startContainer.parentElement;
     // Keep the tab the opening chose, if the match is in it.
     if (opening) {
@@ -1149,7 +1166,7 @@ function FocusPanel({
       const shownOnScreen = scroller.offsetParent !== null;
       if (holds && shownOnScreen) {
         setKept({ visit, tab: opening });
-        onTab(opening, true);
+        onTab(opening);
       }
       setSettled(visit);
     }
