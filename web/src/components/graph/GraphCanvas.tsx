@@ -21,11 +21,11 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { Node } from "@/gen/skift/v1/skift_pb";
-import { isGate, kindClass, nodeState, openBlockers, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
+import { childCount, isGate, kindClass, nodeState, openBlockers, type ChildCount, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layout, type Point } from "./layout";
 import { StateIcon, stateStyle } from "./state";
-import { NodeSummary, type ChildCount, type PopoverSearch } from "./NodeSummary";
+import { NodeSummary, type PopoverSearch } from "./NodeSummary";
 import { AssigneeIcon, KindIcon, PriorityTag } from "./attributes";
 import { highlightsNode, useSearchHighlights } from "./highlight";
 import { NodeRef } from "./NodeRef";
@@ -816,16 +816,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       // card, or a box, says what it is part of.
       const parentNode = !parentId && node.parentId ? graph.nodes.get(node.parentId) : undefined;
       const parent = parentNode ? { reference: parentNode.reference, title: parentNode.title } : undefined;
-      const kids = graph.children.get(id) ?? [];
-      let children: ChildCount | undefined;
-      if (kids.length > 0) {
-        const byState: ChildCount["byState"] = {};
-        for (const k of kids) {
-          const kid = graph.nodes.get(k);
-          if (kid) byState[nodeState(kid)] = (byState[nodeState(kid)] ?? 0) + 1;
-        }
-        children = { total: kids.length, byState };
-      }
+      const children = childCount(graph, id);
       const search = highlight && highlightsNode(hits, id) ? { query: highlight, body: !!highlightBody } : undefined;
       if (boxes?.has(id)) {
         const width = pos.width ?? CARD_WIDTH;

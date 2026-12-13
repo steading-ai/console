@@ -5,6 +5,7 @@ import {
   assigneeKindOf,
   buildGraph,
   chainEdges,
+  childCount,
   downstream,
   groupByParent,
   isGate,
@@ -356,5 +357,33 @@ describe("visibleIds: an epic and its children are never unconnected", () => {
     expect(focused).not.toContain("donekid");
     expect(shown({ focus: "spent" })).toEqual(["spent"]);
     expect(shown({ focus: "spent", showClosed: true }).sort()).toEqual(["old1", "old2", "spent"]);
+  });
+});
+
+describe("childCount", () => {
+  // e is an epic: two ready children, one blocked, one held, one done, one
+  // dropped, and a grandchild under its first child, which isn't counted.
+  const kids = [
+    node("e"),
+    node("k1", { parentId: "e", ready: true }),
+    node("k2", { parentId: "e", ready: true }),
+    node("k3", { parentId: "e", blocked: true }),
+    node("k4", { parentId: "e", held: true, ready: true }),
+    node("k5", { parentId: "e", status: Status.DONE }),
+    node("k6", { parentId: "e", status: Status.DROPPED }),
+    node("g1", { parentId: "k1", blocked: true }),
+  ];
+  const g = buildGraph(kids, []);
+
+  it("counts a node's direct children by state", () => {
+    expect(childCount(g, "e")).toEqual({ total: 6, byState: { ready: 2, blocked: 1, held: 1, done: 1, dropped: 1 } });
+  });
+
+  it("counts only direct children, not theirs", () => {
+    expect(childCount(g, "k1")).toEqual({ total: 1, byState: { blocked: 1 } });
+  });
+
+  it("is nothing for a node with no children", () => {
+    expect(childCount(g, "k2")).toBeUndefined();
   });
 });

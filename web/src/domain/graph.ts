@@ -36,6 +36,25 @@ export function nodeState(n: Node): NodeState {
   return "open";
 }
 
+// How many children a node has, and how many are in each state.
+export interface ChildCount {
+  total: number;
+  byState: Partial<Record<NodeState, number>>;
+}
+
+// A node's direct children counted by state, or nothing for a node with
+// none (console#59, console#104).
+export function childCount(g: ProjectGraph, id: string): ChildCount | undefined {
+  const kids = g.children.get(id) ?? [];
+  if (kids.length === 0) return undefined;
+  const byState: ChildCount["byState"] = {};
+  for (const k of kids) {
+    const kid = g.nodes.get(k);
+    if (kid) byState[nodeState(kid)] = (byState[nodeState(kid)] ?? 0) + 1;
+  }
+  return { total: kids.length, byState };
+}
+
 export function isClosed(n: Node | undefined): boolean {
   return n?.status === Status.DONE || n?.status === Status.DROPPED;
 }
