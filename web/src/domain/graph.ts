@@ -196,6 +196,58 @@ export function openBlockers(g: ProjectGraph, id: string): string[] {
   return (g.blockers.get(id) ?? []).filter((b) => !isClosed(g.nodes.get(b)));
 }
 
+// An open node on one side of another, and how many hops away it is.
+export interface Held {
+  id: string;
+  hops: number;
+}
+
+// The open nodes reachable from `from` along `next`, walking only through
+// open nodes: a closed node in between no longer holds anything up, so
+// nothing is reached through it (console#109). `from` itself is not
+// included, whatever its state. Each node appears once, at its shortest
+// distance; nearest first, then by node number.
+function openReach(g: ProjectGraph, next: Map<string, string[]>, from: string): Held[] {
+  const found: Held[] = [];
+  walkOpen(g, next, from, (ring, hops) => {
+    const byNumber = ring.map((id) => ({ id, number: g.nodes.get(id)?.number ?? 0n }));
+    byNumber.sort((a, b) => (a.number < b.number ? -1 : a.number > b.number ? 1 : 0));
+    for (const { id } of byNumber) found.push({ id, hops });
+  });
+  return found;
+}
+
+// The walk behind openReach, a ring of open nodes at a time, so a caller
+// that needs only how many (mostBlocking) skips the sorting and the list.
+function walkOpen(g: ProjectGraph, next: Map<string, string[]>, from: string, visit: (ring: string[], hops: number) => void): void {
+  const seen = new Set([from]);
+  let frontier = [from];
+  for (let hops = 1; frontier.length > 0; hops++) {
+    const ring: string[] = [];
+    for (const id of frontier) {
+      for (const n of next.get(id) ?? []) {
+        if (seen.has(n)) continue;
+        seen.add(n);
+        if (!isClosed(g.nodes.get(n))) ring.push(n);
+      }
+    }
+    if (ring.length > 0) visit(ring, hops);
+    frontier = ring;
+  }
+}
+
+// Every open node `id` is held up by, directly or through other open
+// nodes: the panel's "Waits on".
+export function waitsOn(g: ProjectGraph, id: string): Held[] {
+  return openReach(g, g.blockers, id);
+}
+
+// Every open node held up by `id`, directly or through other open nodes:
+// the panel's "Waited on by", its header's count, and "Holding up the most".
+export function waitedOnBy(g: ProjectGraph, id: string): Held[] {
+  return openReach(g, g.dependents, id);
+}
+
 // The nodes that would have no open blocker left once `id` closes: what
 // finishing `id` unblocks. Whether they then become ready is still skift's
 // call (a hold, or a parent's, can park them), so this says "unblocks",
@@ -233,14 +285,16 @@ export function longestOpenChain(g: ProjectGraph, id: string): string[] {
   return walk(id);
 }
 
-// Open nodes ranked by how much open work waits on them, transitively: the
-// nodes whose delay delays the most. Ties keep the lower node number first.
+// Open nodes ranked by how much open work waits on them, transitively
+// (through open nodes only, console#109): the nodes whose delay delays the
+// most. Ties keep the lower node number first.
 export function mostBlocking(g: ProjectGraph, limit = 10): { id: string; waiting: number }[] {
   const ranked: { id: string; waiting: number; number: bigint }[] = [];
   for (const [id, n] of g.nodes) {
     if (isClosed(n)) continue;
+    // waitedOnBy(g, id).length, without building and sorting the list.
     let waiting = 0;
-    for (const d of downstream(g, id).keys()) if (!isClosed(g.nodes.get(d))) waiting++;
+    walkOpen(g, g.dependents, id, (ring) => (waiting += ring.length));
     if (waiting > 0) ranked.push({ id, waiting, number: n.number });
   }
   ranked.sort((a, b) => b.waiting - a.waiting || (a.number < b.number ? -1 : a.number > b.number ? 1 : 0));
