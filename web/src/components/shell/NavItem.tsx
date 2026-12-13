@@ -50,7 +50,8 @@ const links = (el: HTMLElement | null): HTMLElement[] => [...(el?.querySelectorA
 export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEntry; collapsed: boolean; sheet: boolean; onNavigate?: () => void }) {
   const { to, label, icon: Icon, count } = entry;
   const { pathname } = useLocation();
-  const More = pathname === to ? undefined : entry.more;
+  // "/projects/" is the same page as "/projects".
+  const More = (pathname.replace(/\/+$/, "") || "/") === to ? undefined : entry.more;
   const id = useId();
   const wrap = useRef<HTMLDivElement>(null);
   const item = useRef<HTMLAnchorElement>(null);
@@ -124,16 +125,7 @@ export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEnt
     return () => watch.disconnect();
   }, [open]);
 
-  // A press anywhere outside the item and its flyout closes the flyout.
   const flyout = !!More && !sheet;
-  useEffect(() => {
-    if (!open || !flyout) return;
-    const outside = (e: globalThis.PointerEvent) => {
-      if (!wrap.current?.contains(e.target as Node)) hide(true);
-    };
-    document.addEventListener("pointerdown", outside, true);
-    return () => document.removeEventListener("pointerdown", outside, true);
-  }, [open, flyout]);
 
   const onItemKey = (e: KeyboardEvent) => {
     if (!flyout || e.key !== "ArrowRight") return;
@@ -142,9 +134,7 @@ export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEnt
     show(true);
   };
   const onItemClick = (e: MouseEvent) => {
-    if (!plainClick(e)) return;
-    hide(true);
-    onNavigate?.();
+    if (plainClick(e)) onNavigate?.();
   };
   const onPanelKey = (e: KeyboardEvent) => {
     if (e.key === "Escape" || e.key === "ArrowLeft") {
@@ -169,7 +159,10 @@ export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEnt
     }
   };
   // Focus moving out of the item and its flyout together (Tab past the
-  // last link, Shift+Tab past the item, a click elsewhere) closes it.
+  // last link, Shift+Tab past the item, a click elsewhere) closes it. A
+  // press inside the flyout keeps focus in it: the panel takes focus
+  // itself (tabIndex -1) when what was pressed does not, as a dimmed row
+  // does, and as a link does in Safari.
   const onBlur = (e: FocusEvent) => {
     if (open && !wrap.current?.contains(e.relatedTarget as Node | null)) hide(true);
   };
@@ -229,7 +222,8 @@ export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEnt
           aria-label={label}
           onKeyDown={onPanelKey}
           data-testid="nav-flyout"
-          className="fixed z-50 flex w-72 flex-col rounded-md border border-border-strong bg-surface p-1 text-xs shadow-xl"
+          tabIndex={-1}
+          className="fixed z-50 outline-none flex w-72 flex-col rounded-md border border-border-strong bg-surface p-1 text-xs shadow-xl"
           style={{ left: pos.left, top: pos.top, maxHeight: `calc(100vh - ${pos.top}px - 8px)` }}
         >
           <div className="px-2 pt-1 pb-1.5 text-[11px] font-medium text-faint">{label}</div>

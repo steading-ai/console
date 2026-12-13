@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation } from "@tanstack/react-router";
 import { Menu, MessageSquare } from "lucide-react";
 import { Sidebar } from "./Sidebar";
@@ -19,6 +19,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // thread twice; the rail and the phone button step aside there.
   const { pathname, searchStr } = useLocation();
   const inlineThread = pathname === "/inbox" && /(^|[?&])item=/.test(searchStr);
+  // A sheet is opened for the moment: a new page (by a link, Back or
+  // Forward) closes it. A link to the page already open is closed by the
+  // sidebar's onNavigate below.
+  useEffect(() => setSheet(null), [pathname]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden md:flex-row">

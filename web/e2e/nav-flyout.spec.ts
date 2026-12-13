@@ -188,10 +188,30 @@ test("focus that moved on while the list loads stays where it went", async ({ pa
   await expect(flyout(page)).toHaveCount(0);
   await page.waitForTimeout(2500);
   await expect(runs).toBeFocused();
+  // The list has arrived and is at hand; a hover opens the flyout on it,
+  // and the focus asked for by the earlier keyboard open is not taken now.
+  await projectsItem(page).hover();
+  await expect(flyout(page).getByRole("link").first()).toBeVisible();
+  await page.waitForTimeout(200);
+  await expect(runs).toBeFocused();
 });
 
-test("on /projects, which lists every project, Projects offers no flyout", async ({ page }) => {
-  await page.goto(`${state.baseURL}/projects`);
+test("a press inside a keyboard-opened flyout keeps it open, wherever it lands", async ({ page }) => {
+  await visit(page, alpha);
+  await projectsItem(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(flyout(page).getByRole("link").first()).toBeFocused();
+  // The dimmed row and the header take no focus of their own.
+  await entry(flyout(page), alpha).locator("[aria-current=page]").click();
+  await expect(flyout(page)).toBeVisible();
+  await flyout(page).getByText("Projects", { exact: true }).click();
+  await expect(flyout(page)).toBeVisible();
+  await entry(flyout(page), beta).getByRole("link").click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${beta}$`));
+});
+
+for (const path of ["/projects", "/projects/"]) test(`on ${path}, which lists every project, Projects offers no flyout`, async ({ page }) => {
+  await page.goto(`${state.baseURL}${path}`);
   await expect(page.getByRole("heading", { level: 1, name: "Projects" })).toBeVisible();
   await expect(projectsItem(page)).not.toHaveAttribute("aria-expanded");
   await projectsItem(page).hover();
@@ -259,6 +279,19 @@ test.describe("on a phone", () => {
     await entry(list, beta).getByRole("link").tap();
     await expect(page).toHaveURL(new RegExp(`/projects/${beta}$`));
     await expect(card(page, ids[beta])).toBeVisible();
+    await expect(sidebar(page)).toBeHidden();
+  });
+
+  test("Back with the sheet open closes it", async ({ page }) => {
+    await visit(page, alpha);
+    await page.getByTestId("open-nav").tap();
+    await sidebar(page).getByRole("button", { name: "Show projects" }).tap();
+    await entry(sidebar(page).getByRole("group", { name: "Projects" }), beta).getByRole("link").tap();
+    await expect(card(page, ids[beta])).toBeVisible();
+    await page.getByTestId("open-nav").tap();
+    await expect(sidebar(page)).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/projects/${alpha}$`));
     await expect(sidebar(page)).toBeHidden();
   });
 
