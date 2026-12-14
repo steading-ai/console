@@ -29,3 +29,17 @@ export function timeAgo(ms: number, now: number): string {
 export function exactTime(ms: number): string {
   return new Date(ms).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 }
+
+// When a ULID was minted, from its first ten characters: 48 bits of
+// milliseconds in Crockford base32. skift assigns a ULID to every comment
+// and serves no creation time for it otherwise (console#113), so this is
+// when the comment was written. 0 when the id isn't a ULID: not 26
+// characters of the alphabet, or a first one past 7 (more than 48 bits).
+const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export function ulidMs(id: string): number {
+  const up = id.toUpperCase();
+  if (up.length !== 26 || [...up].some((ch) => !crockford.includes(ch)) || up[0] > "7") return 0;
+  let ms = 0;
+  for (const ch of up.slice(0, 10)) ms = ms * 32 + crockford.indexOf(ch);
+  return ms;
+}
