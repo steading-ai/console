@@ -6239,6 +6239,10 @@ test.describe("satisfied nodes hold nothing up", () => {
     await expect(rows(page, "waited-on-by")).toHaveCount(0);
     await expect(body(page, "waited-on-by")).toHaveText("Nothing open waits on it.");
     await expect(page.getByTestId("node-behind")).toHaveText("0 open nodes wait on this, transitively");
+    // The gate itself: nothing open waits on it, so nothing stays blocked.
+    await focusOn(page, n.endGate);
+    await expect(body(page, "unblocks")).toHaveText("A dropped gate can't be finished.");
+    await expect(body(page, "waited-on-by")).toHaveText("Nothing open waits on it.");
     await page.goto(`${state.baseURL}/projects/${project}?closed=1`);
     await expect(page.locator('#panel-section-holding-up [data-testid="node-link"]').filter({ hasText: "sat x4" })).toHaveCount(0);
   });
@@ -6251,6 +6255,10 @@ test.describe("satisfied nodes hold nothing up", () => {
     await expect(card(page, n.ran)).toBeVisible();
     await expect(card(page, n.ran)).not.toContainText("hidden");
     await expect(body(page, "waits-on")).toHaveText("Done: it waits on nothing.");
+    // And the denied gate: the run it would have blocked got done, so
+    // nothing stays blocked behind it.
+    await focusOn(page, n.asked);
+    await expect(body(page, "unblocks")).toHaveText("A dropped gate can't be finished.");
   });
 });
 

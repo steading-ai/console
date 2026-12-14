@@ -1115,8 +1115,8 @@ function FocusPanel({
   // nothing, and its Dependency tab says so (console#111). A dropped gate
   // still blocks, and keeps its lists.
   const settledNode = satisfied(node) ? (state === "done" ? "Done" : "Dropped") : undefined;
-  // A dropped gate can never be finished: what waits on it stays blocked
-  // unless someone reopens it.
+  // A dropped gate can never be finished: what waits on it, if anything
+  // open does, stays blocked unless someone reopens it.
   const deadGate = state === "dropped" && !settledNode;
   const children = graph.children.get(node.id) ?? [];
   // Its children by state, as its popover shows them: a focused node has
@@ -1416,7 +1416,7 @@ function FocusPanel({
               <HeldList graph={graph} held={blockers} onFocus={onFocus} name="Waits on" empty={settledNode ? `${settledNode}: it waits on nothing.` : "Nothing open: no blocker stands in its way."} />
             </Section>
             <Section id="unblocks" title="Finishing it unblocks" count={frees.length} hint="dependents left with no other open blocker">
-              <List graph={graph} ids={frees} onFocus={onFocus} empty={settledNode ? `${settledNode}: it holds nothing up.` : deadGate ? "A dropped gate can't be finished: what waits on it stays blocked unless it's reopened." : "Nothing on its own."} />
+              <List graph={graph} ids={frees} onFocus={onFocus} empty={settledNode ? `${settledNode}: it holds nothing up.` : deadGate ? (waiting.length > 0 ? "A dropped gate can't be finished: what waits on it stays blocked unless it's reopened." : "A dropped gate can't be finished.") : "Nothing on its own."} />
             </Section>
             <Section id="waited-on-by" title="Waited on by" count={waiting.length} hint="open nodes held up by it, directly or through others">
               <HeldList graph={graph} held={waiting} onFocus={onFocus} name="Waited on by" empty={settledNode ? `${settledNode}: it holds nothing up.` : "Nothing open waits on it."} />
