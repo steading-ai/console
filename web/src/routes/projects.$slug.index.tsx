@@ -17,6 +17,7 @@ import {
   mostBlocking,
   nodeState,
   nodeStates,
+  satisfied,
   unblocks,
   visibleIds,
   type NodeState,
@@ -1049,6 +1050,10 @@ function FocusPanel({
   const waiting = waitedOnBy(graph, node.id);
   const frees = unblocks(graph, node.id);
   const behind = waiting.length;
+  // Done, or dropped and not a gate: it holds nothing up and waits on
+  // nothing, and its Dependency tab says so (console#111). A dropped gate
+  // still blocks, and keeps its lists.
+  const settledNode = satisfied(node) ? (state === "done" ? "Done" : "Dropped") : undefined;
   const children = graph.children.get(node.id) ?? [];
   // Its children by state, as its popover shows them: a focused node has
   // no popover (console#75), so the panel keeps them (console#104).
@@ -1257,7 +1262,7 @@ function FocusPanel({
         <NodeTags node={full} />
         <div className="mt-1.5 flex flex-wrap gap-x-2 text-[11px] text-faint">
           {created > 0 && <span title={exactTime(created)}>created {timeAgo(created, Date.now())}</span>}
-          <span>{behind} open node{behind === 1 ? "" : "s"} wait on this, transitively</span>
+          {!settledNode && <span data-testid="node-behind">{behind} open node{behind === 1 ? "" : "s"} wait on this, transitively</span>}
           {detail.isPending && <span>loading details…</span>}
         </div>
         {parent && (
@@ -1344,18 +1349,24 @@ function FocusPanel({
         {shown === "dependency" && (
           <>
             <Section id="waits-on" title="Waits on" count={blockers.length} hint="open nodes it is held up by, directly or through others">
-              <HeldList graph={graph} held={blockers} onFocus={onFocus} empty="Nothing open: no blocker stands in its way." />
+              <HeldList graph={graph} held={blockers} onFocus={onFocus} empty={settledNode ? `${settledNode}: it waits on nothing.` : "Nothing open: no blocker stands in its way."} />
             </Section>
             <Section id="unblocks" title="Finishing it unblocks" count={frees.length} hint="dependents left with no other open blocker">
-              <List graph={graph} ids={frees} onFocus={onFocus} empty="Nothing on its own." />
+              <List graph={graph} ids={frees} onFocus={onFocus} empty={settledNode ? `${settledNode}: it holds nothing up.` : "Nothing on its own."} />
             </Section>
             <Section id="waited-on-by" title="Waited on by" count={waiting.length} hint="open nodes held up by it, directly or through others">
-              <HeldList graph={graph} held={waiting} onFocus={onFocus} empty="Nothing open waits on it." />
+              <HeldList graph={graph} held={waiting} onFocus={onFocus} empty={settledNode ? `${settledNode}: it holds nothing up.` : "Nothing open waits on it."} />
             </Section>
-            {chain.length > 1 && (
+            {chain.length > 1 ? (
               <Section id="chain" title={`Longest open chain · ${chain.length - 1} step${chain.length === 2 ? "" : "s"} before it`} hint="the most nodes that still have to finish one after another">
                 <List graph={graph} ids={chain.slice(0, -1)} onFocus={onFocus} empty="" />
               </Section>
+            ) : (
+              settledNode && (
+                <Section id="chain" title="Longest open chain" hint="the most nodes that still have to finish one after another">
+                  <List graph={graph} ids={[]} onFocus={onFocus} empty={`${settledNode}: nothing has to finish before it.`} />
+                </Section>
+              )
             )}
           </>
         )}

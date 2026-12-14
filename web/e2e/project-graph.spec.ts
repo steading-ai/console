@@ -6123,3 +6123,98 @@ test.describe("panel tabs", () => {
     await expect(tabPanel(page)).toBeFocused();
   });
 });
+
+// console#111: a satisfied node (done, or dropped and not a gate) holds
+// nothing up and waits on nothing; a dropped gate still blocks, keeps its
+// lists, and is walked through.
+test.describe("satisfied nodes hold nothing up", () => {
+  const project = `${slug}-satisfied`;
+  const n = {} as Record<"x" | "done" | "b" | "x2" | "drop" | "b2" | "x3" | "gate" | "c3", Filed>;
+  const heading = (page: Page, id: string) => page.locator(`[data-section="${id}"]`).getByTestId("section-toggle");
+  const body = (page: Page, id: string) => page.locator(`#panel-section-${id}`);
+  const rows = (page: Page, id: string) => page.locator(`#panel-section-${id} [data-testid="node-link"]`);
+  const focusOn = async (page: Page, f: Filed) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${f.number}&nodeTab=dependency&closed=1`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+  };
+
+  test.beforeAll(() => {
+    skift(["project", "create", project, "--slug", project]);
+    // x → done → b: done was completed while b still waits.
+    n.x = create("sat x", undefined, project);
+    n.done = create("sat done", undefined, project);
+    n.b = create("sat b", undefined, project);
+    // x2 → drop → b2: a plain dropped node.
+    n.x2 = create("sat x2", undefined, project);
+    n.drop = create("sat dropped", undefined, project);
+    n.b2 = create("sat b2", undefined, project);
+    // x3 → gate → c3: a dropped gate, which still blocks.
+    n.x3 = create("sat x3", undefined, project);
+    n.gate = create("sat gate", undefined, project);
+    n.c3 = create("sat c3", undefined, project);
+    for (const [a, b] of [[n.x, n.done], [n.done, n.b], [n.x2, n.drop], [n.drop, n.b2], [n.x3, n.gate], [n.gate, n.c3]] as const)
+      skift(["link", a.reference, b.reference, "-p", project]);
+    skift(["complete", n.done.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
+    skift(["drop", n.drop.reference, "--reason", "no_longer_relevant", "-p", project]);
+    skift(["update", n.gate.reference, "--assignee-kind", "user", "-p", project]);
+    skift(["drop", n.gate.reference, "--reason", "no_longer_relevant", "-p", project]);
+  });
+
+  test("a done node holds nothing up and waits on nothing: every list is empty and says so, and the header counts nothing", async ({ page }) => {
+    await focusOn(page, n.done);
+    await expect(heading(page, "unblocks")).toHaveText("Finishing it unblocks · 0");
+    await expect(body(page, "unblocks")).toHaveText("Done: it holds nothing up.");
+    await expect(heading(page, "waited-on-by")).toHaveText("Waited on by · 0");
+    await expect(body(page, "waited-on-by")).toHaveText("Done: it holds nothing up.");
+    await expect(heading(page, "waits-on")).toHaveText("Waits on · 0");
+    await expect(body(page, "waits-on")).toHaveText("Done: it waits on nothing.");
+    await expect(body(page, "chain")).toHaveText("Done: nothing has to finish before it.");
+    await expect(page.getByTestId("node-behind")).toHaveCount(0);
+    await expect(page.getByTestId("node-detail-more")).not.toContainText("wait on this");
+  });
+
+  test("the done node's open dependent works as before", async ({ page }) => {
+    await focusOn(page, n.b);
+    // Its done blocker no longer blocks it.
+    await expect(body(page, "waits-on")).toHaveText("Nothing open: no blocker stands in its way.");
+    await expect(page.getByTestId("node-behind")).toHaveText("0 open nodes wait on this, transitively");
+    // And the done node's own blocker, x: the done node in between holds
+    // nothing up, so nothing open waits on x.
+    await focusOn(page, n.x);
+    await expect(body(page, "waited-on-by")).toHaveText("Nothing open waits on it.");
+  });
+
+  test("a dropped node is treated as a done one, saying Dropped", async ({ page }) => {
+    await focusOn(page, n.drop);
+    await expect(body(page, "unblocks")).toHaveText("Dropped: it holds nothing up.");
+    await expect(body(page, "waited-on-by")).toHaveText("Dropped: it holds nothing up.");
+    await expect(body(page, "waits-on")).toHaveText("Dropped: it waits on nothing.");
+    await expect(body(page, "chain")).toHaveText("Dropped: nothing has to finish before it.");
+    await expect(page.getByTestId("node-behind")).toHaveCount(0);
+  });
+
+  test("a dropped gate still blocks: it keeps its lists and its header count", async ({ page }) => {
+    await focusOn(page, n.gate);
+    await expect(rows(page, "unblocks")).toHaveCount(1);
+    await expect(rows(page, "unblocks").first()).toContainText("sat c3");
+    await expect(rows(page, "waited-on-by")).toHaveCount(1);
+    await expect(rows(page, "waits-on").first()).toContainText("sat x3");
+    await expect(page.getByTestId("node-behind")).toHaveText("1 open node wait on this, transitively");
+  });
+
+  test("the walk goes through a dropped gate in between, and Holding up the most counts through it", async ({ page }) => {
+    await focusOn(page, n.x3);
+    const waited = rows(page, "waited-on-by");
+    await expect(waited).toHaveCount(2);
+    await expect(waited.nth(0)).toContainText("sat gate");
+    await expect(waited.nth(1)).toContainText("sat c3");
+    await expect(waited.nth(1).getByTestId("hops")).toHaveText("2 hops");
+    await expect(page.getByTestId("node-behind")).toHaveText("2 open nodes wait on this, transitively");
+    await page.goto(`${state.baseURL}/projects/${project}?closed=1`);
+    const holding = page.locator('#panel-section-holding-up [data-testid="node-link"]');
+    await expect(holding.filter({ hasText: "sat x3" })).toContainText("2 behind");
+    await expect(holding.filter({ hasText: "sat gate" })).toContainText("1 behind");
+    // A plain dropped node in between cuts the chain: x2 holds nothing up.
+    await expect(holding.filter({ hasText: "sat x2" })).toHaveCount(0);
+  });
+});

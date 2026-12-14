@@ -191,9 +191,24 @@ export function visibleIds(g: ProjectGraph, o: ViewOptions): Set<string> {
   return ids;
 }
 
-// The open nodes `id` waits on directly. A closed blocker no longer blocks.
+// Whether a node is out of the way: done, or dropped and not a gate. skift
+// counts such a predecessor as satisfied; a dropped gate is not, and still
+// blocks what depends on it (docs/domain-model.md §Gates). A satisfied node
+// holds nothing up and waits on nothing (console#111). An unknown id is not
+// satisfied: nothing is known about it.
+export function satisfied(n: Node | undefined): boolean {
+  if (!n) return false;
+  return n.status === Status.DONE || (n.status === Status.DROPPED && !isGate(n));
+}
+
+// Whether a node still stands in the way of what depends on it: open, or a
+// dropped gate.
+const inTheWay = (n: Node | undefined) => !!n && !satisfied(n);
+
+// The nodes `id` waits on directly that still block it: open ones, and
+// dropped gates. A satisfied blocker no longer blocks.
 export function openBlockers(g: ProjectGraph, id: string): string[] {
-  return (g.blockers.get(id) ?? []).filter((b) => !isClosed(g.nodes.get(b)));
+  return (g.blockers.get(id) ?? []).filter((b) => inTheWay(g.nodes.get(b)));
 }
 
 // An open node on one side of another, and how many hops away it is.
@@ -202,11 +217,12 @@ export interface Held {
   hops: number;
 }
 
-// The open nodes reachable from `from` along `next`, walking only through
-// open nodes: a closed node in between no longer holds anything up, so
-// nothing is reached through it (console#109). `from` itself is not
-// included, whatever its state. Each node appears once, at its shortest
-// distance; nearest first, then by node number.
+// The nodes reachable from `from` along `next` that still stand in the way,
+// walking only through them: a satisfied node in between no longer holds
+// anything up, so nothing is reached through it (console#109), while a
+// dropped gate still does, and is walked through and listed (console#111).
+// `from` itself is not included, whatever its state. Each node appears
+// once, at its shortest distance; nearest first, then by node number.
 function openReach(g: ProjectGraph, next: Map<string, string[]>, from: string): Held[] {
   const found: Held[] = [];
   walkOpen(g, next, from, (ring, hops) => {
@@ -228,7 +244,7 @@ function walkOpen(g: ProjectGraph, next: Map<string, string[]>, from: string, vi
       for (const n of next.get(id) ?? []) {
         if (seen.has(n)) continue;
         seen.add(n);
-        if (!isClosed(g.nodes.get(n))) ring.push(n);
+        if (inTheWay(g.nodes.get(n))) ring.push(n);
       }
     }
     if (ring.length > 0) visit(ring, hops);
@@ -236,23 +252,29 @@ function walkOpen(g: ProjectGraph, next: Map<string, string[]>, from: string, vi
   }
 }
 
-// Every open node `id` is held up by, directly or through other open
-// nodes: the panel's "Waits on".
+// Every node still in the way that `id` is held up by, directly or through
+// others: the panel's "Waits on". Nothing for a satisfied node: it waits
+// on nothing (console#111).
 export function waitsOn(g: ProjectGraph, id: string): Held[] {
+  if (satisfied(g.nodes.get(id))) return [];
   return openReach(g, g.blockers, id);
 }
 
-// Every open node held up by `id`, directly or through other open nodes:
-// the panel's "Waited on by", its header's count, and "Holding up the most".
+// Every node held up by `id`, directly or through others still in the way:
+// the panel's "Waited on by", its header's count, and "Holding up the
+// most". Nothing for a satisfied node: it holds nothing up (console#111).
 export function waitedOnBy(g: ProjectGraph, id: string): Held[] {
+  if (satisfied(g.nodes.get(id))) return [];
   return openReach(g, g.dependents, id);
 }
 
 // The nodes that would have no open blocker left once `id` closes: what
 // finishing `id` unblocks. Whether they then become ready is still skift's
 // call (a hold, or a parent's, can park them), so this says "unblocks",
-// not "makes ready".
+// not "makes ready". Nothing for a satisfied node: finishing it is behind
+// it, and it holds nothing up (console#111).
 export function unblocks(g: ProjectGraph, id: string): string[] {
+  if (satisfied(g.nodes.get(id))) return [];
   return (g.dependents.get(id) ?? []).filter((d) => {
     if (isClosed(g.nodes.get(d))) return false;
     const rest = openBlockers(g, d).filter((b) => b !== id);
@@ -263,8 +285,10 @@ export function unblocks(g: ProjectGraph, id: string): string[] {
 // The longest chain of open blockers ending at `id`, first blocker first and
 // `id` last: the most steps that still have to happen, one after another,
 // before `id` can start. Skift refuses cycles, so the recursion ends; the
-// guard is for a graph read mid-change.
+// guard is for a graph read mid-change. A satisfied node is the chain
+// alone: nothing has to finish before it (console#111).
 export function longestOpenChain(g: ProjectGraph, id: string): string[] {
+  if (satisfied(g.nodes.get(id))) return [id];
   const memo = new Map<string, string[]>();
   const visiting = new Set<string>();
   const walk = (n: string): string[] => {
@@ -285,13 +309,14 @@ export function longestOpenChain(g: ProjectGraph, id: string): string[] {
   return walk(id);
 }
 
-// Open nodes ranked by how much open work waits on them, transitively
-// (through open nodes only, console#109): the nodes whose delay delays the
-// most. Ties keep the lower node number first.
+// Nodes still in the way ranked by how much waits on them, transitively
+// (through nodes still in the way only, console#109): the nodes whose
+// delay delays the most. A dropped gate ranks too: it still blocks
+// (console#111). Ties keep the lower node number first.
 export function mostBlocking(g: ProjectGraph, limit = 10): { id: string; waiting: number }[] {
   const ranked: { id: string; waiting: number; number: bigint }[] = [];
   for (const [id, n] of g.nodes) {
-    if (isClosed(n)) continue;
+    if (!inTheWay(n)) continue;
     // waitedOnBy(g, id).length, without building and sorting the list.
     let waiting = 0;
     walkOpen(g, g.dependents, id, (ring) => (waiting += ring.length));
