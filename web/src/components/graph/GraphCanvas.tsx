@@ -21,7 +21,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { Node } from "@/gen/skift/v1/skift_pb";
-import { childCount, isGate, kindClass, nodeState, openBlockers, type ChildCount, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
+import { childCount, isGate, kindClass, nodeState, openBlockers, satisfied, type ChildCount, type Grouping, type NodeState, type ProjectGraph } from "@/domain/graph";
 import { cn } from "@/components/ui/cn";
 import { BOX_HEADER, CARD_HEIGHT, CARD_WIDTH, layoutGraph, routedPath, type Layout, type Point } from "./layout";
 import { StateIcon, stateStyle } from "./state";
@@ -886,7 +886,9 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           parent,
           focused: id === focus,
           onChain: [...chain].some((k) => k.startsWith(`${id}>`) || k.endsWith(`>${id}`)),
-          waiting: openBlockers(graph, id).filter((b) => !drawn.has(b)).length,
+          // A satisfied card (done, or dropped and not a gate) waits on
+          // nothing, as its panel says (console#111): no hidden blockers.
+          waiting: satisfied(node) ? 0 : openBlockers(graph, id).filter((b) => !drawn.has(b)).length,
           onOpen: () => onSelect(id),
           moved,
           moving: animating || cameraMoving,

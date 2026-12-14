@@ -509,27 +509,27 @@ describe("satisfied nodes and dropped gates", () => {
     expect(longestOpenChain(g, "a")).toEqual(["a"]);
   });
 
-  it("a dropped node is satisfied as a done one is; a dropped gate keeps its lists", () => {
+  it("a dropped node is satisfied as a done one is; a dropped gate keeps its lists, but finishing it unblocks nothing", () => {
     const plain = buildGraph([node("x"), node("a", dropped), node("b")], [blocks("x", "a"), blocks("a", "b")]);
     expect([unblocks(plain, "a"), waitedOnBy(plain, "a"), waitsOn(plain, "a")]).toEqual([[], [], []]);
     expect(longestOpenChain(plain, "a")).toEqual(["a"]);
     const g = buildGraph([node("x"), node("a", { ...dropped, ...gate }), node("b")], [blocks("x", "a"), blocks("a", "b")]);
-    expect(unblocks(g, "a")).toEqual(["b"]);
+    // It can never be finished.
+    expect(unblocks(g, "a")).toEqual([]);
     expect(waitedOnBy(g, "a")).toEqual([{ id: "b", hops: 1 }]);
     expect(waitsOn(g, "a")).toEqual([{ id: "x", hops: 1 }]);
     expect(longestOpenChain(g, "a")).toEqual(["x", "a"]);
   });
 
-  it("the walk goes through a dropped gate in between, and lists it; not through a plain dropped node", () => {
+  it("the walk goes through a dropped gate in between: listed upstream, not as a waiter downstream; not through a plain dropped node", () => {
     // a → g(dropped gate) → c, and a → d(dropped) → e
     const g = buildGraph(
       [node("a", { number: 1n }), node("g", { number: 2n, ...dropped, ...gate }), node("c", { number: 3n }), node("d", { number: 4n, ...dropped }), node("e", { number: 5n })],
       [blocks("a", "g"), blocks("g", "c"), blocks("a", "d"), blocks("d", "e")],
     );
-    expect(waitedOnBy(g, "a")).toEqual([
-      { id: "g", hops: 1 },
-      { id: "c", hops: 2 },
-    ]);
+    // Downstream the gate waits on nothing itself; what is beyond it does.
+    expect(waitedOnBy(g, "a")).toEqual([{ id: "c", hops: 2 }]);
+    // Upstream it is what holds c up.
     expect(waitsOn(g, "c")).toEqual([
       { id: "g", hops: 1 },
       { id: "a", hops: 2 },
@@ -541,15 +541,23 @@ describe("satisfied nodes and dropped gates", () => {
     expect(longestOpenChain(g, "c")).toEqual(["a", "g", "c"]);
   });
 
-  it("Holding up the most counts through a dropped gate, and ranks the gate itself", () => {
+  it("Holding up the most counts through a dropped gate, not the gate itself, and ranks the gate", () => {
     const g = buildGraph(
       [node("a", { number: 1n }), node("g", { number: 2n, ...dropped, ...gate }), node("c", { number: 3n })],
       [blocks("a", "g"), blocks("g", "c")],
     );
     expect(mostBlocking(g)).toEqual([
-      { id: "a", waiting: 2 },
+      { id: "a", waiting: 1 },
       { id: "g", waiting: 1 },
     ]);
+  });
+
+  it("a dropped gate at the end of a chain waits on nothing: nothing open waits on its blocker", () => {
+    const g = buildGraph([node("a"), node("g", { ...dropped, ...gate })], [blocks("a", "g")]);
+    expect(waitedOnBy(g, "a")).toEqual([]);
+    expect(mostBlocking(g)).toEqual([]);
+    // Upstream, the gate still has its blocker.
+    expect(waitsOn(g, "g")).toEqual([{ id: "a", hops: 1 }]);
   });
 });
 

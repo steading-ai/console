@@ -205,6 +205,10 @@ export function satisfied(n: Node | undefined): boolean {
 // dropped gate.
 const inTheWay = (n: Node | undefined) => !!n && !satisfied(n);
 
+// A dropped gate: it still blocks what depends on it, but nobody will work
+// it, so it waits on nothing itself.
+const droppedGate = (n: Node | undefined) => !!n && n.status === Status.DROPPED && isGate(n);
+
 // The nodes `id` waits on directly that still block it: open ones, and
 // dropped gates. A satisfied blocker no longer blocks.
 export function openBlockers(g: ProjectGraph, id: string): string[] {
@@ -220,12 +224,14 @@ export interface Held {
 // The nodes reachable from `from` along `next` that still stand in the way,
 // walking only through them: a satisfied node in between no longer holds
 // anything up, so nothing is reached through it (console#109), while a
-// dropped gate still does, and is walked through and listed (console#111).
-// `from` itself is not included, whatever its state. Each node appears
-// once, at its shortest distance; nearest first, then by node number.
-function openReach(g: ProjectGraph, next: Map<string, string[]>, from: string): Held[] {
+// dropped gate still does, and is walked through (console#111). Upstream
+// it is listed: it is what holds the node up. Downstream (`waiters`) it
+// isn't: dropped, it waits on nothing itself, though what is beyond it
+// does. `from` itself is not included, whatever its state. Each node
+// appears once, at its shortest distance; nearest first, then by number.
+function openReach(g: ProjectGraph, next: Map<string, string[]>, from: string, waiters = false): Held[] {
   const found: Held[] = [];
-  walkOpen(g, next, from, (ring, hops) => {
+  walkOpen(g, next, from, waiters, (ring, hops) => {
     const byNumber = ring.map((id) => ({ id, number: g.nodes.get(id)?.number ?? 0n }));
     byNumber.sort((a, b) => (a.number < b.number ? -1 : a.number > b.number ? 1 : 0));
     for (const { id } of byNumber) found.push({ id, hops });
@@ -233,9 +239,10 @@ function openReach(g: ProjectGraph, next: Map<string, string[]>, from: string): 
   return found;
 }
 
-// The walk behind openReach, a ring of open nodes at a time, so a caller
-// that needs only how many (mostBlocking) skips the sorting and the list.
-function walkOpen(g: ProjectGraph, next: Map<string, string[]>, from: string, visit: (ring: string[], hops: number) => void): void {
+// The walk behind openReach, a ring at a time, so a caller that needs only
+// how many (mostBlocking) skips the sorting and the list. With `waiters`,
+// a dropped gate is walked through but not handed to `visit`.
+function walkOpen(g: ProjectGraph, next: Map<string, string[]>, from: string, waiters: boolean, visit: (ring: string[], hops: number) => void): void {
   const seen = new Set([from]);
   let frontier = [from];
   for (let hops = 1; frontier.length > 0; hops++) {
@@ -247,7 +254,8 @@ function walkOpen(g: ProjectGraph, next: Map<string, string[]>, from: string, vi
         if (inTheWay(g.nodes.get(n))) ring.push(n);
       }
     }
-    if (ring.length > 0) visit(ring, hops);
+    const listed = waiters ? ring.filter((n) => !droppedGate(g.nodes.get(n))) : ring;
+    if (listed.length > 0) visit(listed, hops);
     frontier = ring;
   }
 }
@@ -265,7 +273,7 @@ export function waitsOn(g: ProjectGraph, id: string): Held[] {
 // most". Nothing for a satisfied node: it holds nothing up (console#111).
 export function waitedOnBy(g: ProjectGraph, id: string): Held[] {
   if (satisfied(g.nodes.get(id))) return [];
-  return openReach(g, g.dependents, id);
+  return openReach(g, g.dependents, id, true);
 }
 
 // How many rows a "Waits on" or "Waited on by" list shows before folding
@@ -288,8 +296,10 @@ export function foldHeld(held: Held[], limit = HELD_SHOWN): { shown: Held[]; fol
 // call (a hold, or a parent's, can park them), so this says "unblocks",
 // not "makes ready". Nothing for a satisfied node: finishing it is behind
 // it, and it holds nothing up (console#111).
+// A dropped gate neither: it can never be finished (console#111).
 export function unblocks(g: ProjectGraph, id: string): string[] {
-  if (satisfied(g.nodes.get(id))) return [];
+  const n = g.nodes.get(id);
+  if (satisfied(n) || droppedGate(n)) return [];
   return (g.dependents.get(id) ?? []).filter((d) => {
     if (isClosed(g.nodes.get(d))) return false;
     const rest = openBlockers(g, d).filter((b) => b !== id);
@@ -334,7 +344,7 @@ export function mostBlocking(g: ProjectGraph, limit = 10): { id: string; waiting
     if (!inTheWay(n)) continue;
     // waitedOnBy(g, id).length, without building and sorting the list.
     let waiting = 0;
-    walkOpen(g, g.dependents, id, (ring) => (waiting += ring.length));
+    walkOpen(g, g.dependents, id, true, (ring) => (waiting += ring.length));
     if (waiting > 0) ranked.push({ id, waiting, number: n.number });
   }
   ranked.sort((a, b) => b.waiting - a.waiting || (a.number < b.number ? -1 : a.number > b.number ? 1 : 0));
