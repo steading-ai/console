@@ -6218,3 +6218,194 @@ test.describe("satisfied nodes hold nothing up", () => {
     await expect(holding.filter({ hasText: "sat x2" })).toHaveCount(0);
   });
 });
+
+// console#112: a long "Waits on" or "Waited on by" list shows its direct
+// neighbors and farther rows up to ten in all, and folds the rest behind
+// "show N more". Unfolding lasts for the current focus only.
+test.describe("long dependency lists fold their far end", () => {
+  const project = `${slug}-held-fold`;
+  const n = {} as Record<"root" | "wide" | "up", Filed>;
+  const direct: Filed[] = [];
+  const rows = (page: Page, id: string) => page.locator(`#panel-section-${id} button:not([data-testid="held-more"])`);
+  const more = (page: Page, id: string) => page.locator(`#panel-section-${id}`).getByTestId("held-more");
+
+  test.beforeAll(() => {
+    skift(["project", "create", project, "--slug", project]);
+    const link = (a: Filed, b: Filed) => skift(["link", a.reference, b.reference, "-p", project]);
+    // root → d1, d2, d3 (direct); d1 → f1 … f27 (two hops): 30 wait on root.
+    n.root = create("the root of a long tail", undefined, project);
+    for (let i = 1; i <= 3; i++) {
+      const d = create(`direct ${i}`, undefined, project);
+      direct.push(d);
+      link(n.root, d);
+    }
+    for (let i = 1; i <= 27; i++) link(direct[0], create(`far ${String(i).padStart(2, "0")}`, undefined, project));
+    // wide → w1 … w12 (direct); w1 → x1, x2, x3 (two hops).
+    n.wide = create("a node with many direct dependents", undefined, project);
+    const ws: Filed[] = [];
+    for (let i = 1; i <= 12; i++) {
+      const w = create(`wide direct ${String(i).padStart(2, "0")}`, undefined, project);
+      ws.push(w);
+      link(n.wide, w);
+    }
+    for (let i = 1; i <= 3; i++) link(ws[0], create(`wide far ${i}`, undefined, project));
+    // up → root: 31 wait on up, only the root directly.
+    n.up = create("upstream of the root", undefined, project);
+    link(n.up, n.root);
+  });
+
+  test("A long tail is folded: the direct dependents and rows up to ten show, a button offers the rest, and pressing it lists all 30", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.root.number}&nodeTab=dependency`);
+    await expect(page.locator('[data-section="waited-on-by"]').getByTestId("section-toggle"), "the count is every row").toHaveText("Waited on by · 30");
+    const waited = rows(page, "waited-on-by");
+    await expect(waited).toHaveCount(10);
+    for (let i = 0; i < 3; i++) {
+      await expect(waited.nth(i), "the direct dependents first").toContainText(`direct ${i + 1}`);
+      await expect(waited.nth(i).getByTestId("hops")).toHaveCount(0);
+    }
+    await expect(waited.nth(3).getByTestId("hops")).toHaveText("2 hops");
+    const button = more(page, "waited-on-by");
+    await expect(button).toHaveText("show 20 more");
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(button, "its name says which list").toHaveAccessibleName("Waited on by: show 20 more");
+
+    await button.click();
+    await expect(waited).toHaveCount(30);
+    await expect(waited.nth(29)).toContainText("far 27");
+    await expect(button).toHaveText("show fewer");
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator('[data-section="waited-on-by"]').getByTestId("section-toggle")).toHaveText("Waited on by · 30");
+
+    await expect(button).toHaveAccessibleName("Waited on by: show fewer");
+
+    // "show fewer" from the bottom of the unfolded list leaves the button
+    // in view, not the reader far below the list. Chromium's scroll
+    // anchoring would hold it there anyway; Safari has none, so it is
+    // switched off here to test what the panel does itself. The tab panel
+    // is padded so the panel can scroll past the list, as it would with a
+    // taller one.
+    await page.locator("[data-graph-panel]").evaluate((el) => (el.style.overflowAnchor = "none"));
+    await page.getByTestId("panel-tabpanel").evaluate((el) => (el.style.paddingBottom = "200vh"));
+    await button.scrollIntoViewIfNeeded();
+    await button.click();
+    await expect(waited).toHaveCount(10);
+    await expect(button).toHaveText("show 20 more");
+    const inView = await button.evaluate((el) => {
+      const b = el.getBoundingClientRect();
+      const p = el.closest("[data-graph-panel]")!.getBoundingClientRect();
+      // In the panel, and not under its sticky header, tabs or heading.
+      return b.top >= p.top && b.bottom <= p.bottom && document.elementFromPoint(b.left + 5, b.top + 2) === el;
+    });
+    expect(inView, "the button is still in view after folding").toBe(true);
+  });
+
+  test("a node with more direct dependents than ten shows them all and folds only rows past one hop", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.wide.number}&nodeTab=dependency`);
+    await expect(page.locator('[data-section="waited-on-by"]').getByTestId("section-toggle")).toHaveText("Waited on by · 15");
+    const waited = rows(page, "waited-on-by");
+    await expect(waited).toHaveCount(12);
+    for (let i = 0; i < 12; i++) await expect(waited.nth(i).getByTestId("hops")).toHaveCount(0);
+    await expect(more(page, "waited-on-by")).toHaveText("show 3 more");
+  });
+
+  test("focusing another node starts folded again", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.root.number}&nodeTab=dependency`);
+    await more(page, "waited-on-by").click();
+    await expect(rows(page, "waited-on-by")).toHaveCount(30);
+    // To the node upstream, from the root's "Waits on": its own long tail
+    // starts folded.
+    await rows(page, "waits-on").first().click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${n.up.number}(&|$)`));
+    await expect(page.locator('[data-section="waited-on-by"]').getByTestId("section-toggle")).toHaveText("Waited on by · 31");
+    await expect(rows(page, "waited-on-by"), "folded").toHaveCount(10);
+    await expect(more(page, "waited-on-by")).toHaveText("show 21 more");
+    // And back to the root from that list: folded again, though it was
+    // unfolded before.
+    await rows(page, "waited-on-by").first().click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${n.root.number}(&|$)`));
+    await expect(rows(page, "waited-on-by"), "folded again").toHaveCount(10);
+    await expect(more(page, "waited-on-by")).toHaveText("show 20 more");
+  });
+
+  test("the button is reachable and operable by keyboard", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.root.number}&nodeTab=dependency`);
+    const button = more(page, "waited-on-by");
+    await expect(button).toBeVisible();
+    // Tab from the last row shown lands on the button.
+    await rows(page, "waited-on-by").nth(9).focus();
+    await page.keyboard.press("Tab");
+    await expect(button).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(rows(page, "waited-on-by")).toHaveCount(30);
+    await expect(button).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(rows(page, "waited-on-by")).toHaveCount(10);
+  });
+});
+
+// console#112, from its audit: unfolding belongs to one focused node of one
+// project (numbers repeat across projects), and a live update that takes
+// the fold away folds it.
+test.describe("a folded dependency list's state", () => {
+  const projects = [`${slug}-fold-a`, `${slug}-fold-b`, `${slug}-fold-live`];
+  const far: Record<string, Filed[]> = {};
+  const mid: Record<string, Filed> = {};
+  const rows = (page: Page) => page.locator('#panel-section-waited-on-by button:not([data-testid="held-more"])');
+  const more = (page: Page) => page.locator("#panel-section-waited-on-by").getByTestId("held-more");
+
+  test.beforeAll(() => {
+    // In each: root (#1) → mid → 11 far nodes. 12 wait on the root, so 10
+    // show and 2 fold.
+    for (const p of projects) {
+      skift(["project", "create", p, "--slug", p]);
+      const root = create("the root", undefined, p);
+      mid[p] = create("the middle", undefined, p);
+      skift(["link", root.reference, mid[p].reference, "-p", p]);
+      far[p] = [];
+      for (let i = 1; i <= 11; i++) {
+        const f = create(`far ${String(i).padStart(2, "0")}`, undefined, p);
+        far[p].push(f);
+        skift(["link", mid[p].reference, f.reference, "-p", p]);
+      }
+    }
+  });
+
+  test("unfolding #1 in one project leaves #1 of another folded", async ({ page }) => {
+    const [a, b] = projects;
+    // B first, so its graph is cached when the reader comes back to it.
+    await page.goto(`${state.baseURL}/projects/${b}?focus=1&nodeTab=dependency`);
+    await expect(rows(page)).toHaveCount(10);
+    // To A's #1 in the app, not a reload.
+    await page.evaluate((to) => {
+      history.pushState(history.state, "", to);
+      dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+    }, `/projects/${a}?focus=1&nodeTab=dependency`);
+    await expect(page).toHaveURL(new RegExp(`/projects/${a}\\?focus=1`));
+    await expect(more(page)).toHaveText("show 2 more");
+    await more(page).click();
+    await expect(rows(page)).toHaveCount(12);
+    // Back to B's #1: the same number, another node.
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/projects/${b}\\?focus=1`));
+    await expect(rows(page), "folded").toHaveCount(10);
+    await expect(more(page)).toHaveText("show 2 more");
+  });
+
+  test("a live update that leaves nothing to fold folds the list, so growing again shows it folded", async ({ page }) => {
+    const p = projects[2];
+    await page.goto(`${state.baseURL}/projects/${p}?focus=1&nodeTab=dependency`);
+    await more(page).click();
+    await expect(rows(page)).toHaveCount(12);
+    // Two far nodes dropped: 10 left, nothing to fold, no button.
+    for (const f of far[p].slice(9)) skift(["drop", f.reference, "--reason", "no_longer_relevant", "-p", p]);
+    await expect(rows(page)).toHaveCount(10);
+    await expect(more(page)).toHaveCount(0);
+    // Two more: 12 again, and folded.
+    for (const t of ["new far a", "new far b"]) {
+      const f = create(t, undefined, p);
+      skift(["link", mid[p].reference, f.reference, "-p", p]);
+    }
+    await expect(more(page)).toHaveText("show 2 more");
+    await expect(rows(page)).toHaveCount(10);
+  });
+});

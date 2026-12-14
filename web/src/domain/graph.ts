@@ -268,6 +268,21 @@ export function waitedOnBy(g: ProjectGraph, id: string): Held[] {
   return openReach(g, g.dependents, id);
 }
 
+// How many rows a "Waits on" or "Waited on by" list shows before folding
+// the rest behind "show N more" (console#112).
+export const HELD_SHOWN = 10;
+
+// Splits a held list (nearest first) into the rows shown and the rows
+// folded: every direct neighbor (one hop) is shown however many there are,
+// then farther rows up to `limit` rows in all. A fold of a single row is
+// not worth its button, so that row is shown instead.
+export function foldHeld(held: Held[], limit = HELD_SHOWN): { shown: Held[]; folded: Held[] } {
+  const direct = held.filter((h) => h.hops === 1).length;
+  let keep = Math.max(direct, limit);
+  if (held.length - keep <= 1) keep = held.length;
+  return { shown: held.slice(0, keep), folded: held.slice(keep) };
+}
+
 // The nodes that would have no open blocker left once `id` closes: what
 // finishing `id` unblocks. Whether they then become ready is still skift's
 // call (a hold, or a parent's, can park them), so this says "unblocks",
