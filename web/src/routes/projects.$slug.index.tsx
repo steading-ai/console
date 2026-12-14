@@ -11,6 +11,7 @@ import {
   buildGraph,
   chainEdges,
   childCount,
+  foldHeld,
   groupByParent,
   isClosed,
   longestOpenChain,
@@ -934,13 +935,73 @@ function List({ graph, ids, onFocus, empty }: { graph: ProjectGraph; ids: string
 
 // A "Waits on" or "Waited on by" list (console#109): nearest first, and a
 // node further than one hop says how far, so direct neighbors stand out.
-function HeldList({ graph, held, onFocus, empty }: { graph: ProjectGraph; held: Held[]; onFocus: (id: string) => void; empty: string }) {
+function HeldList({
+  graph,
+  held,
+  onFocus,
+  empty,
+  name,
+}: {
+  graph: ProjectGraph;
+  held: Held[];
+  onFocus: (id: string) => void;
+  empty: string;
+  // The section's name, so its button says which list it unfolds.
+  name: string;
+}) {
+  // A long tail past the direct neighbors is folded behind "show N more"
+  // (console#112). Unfolding is view state for the current focus only: the
+  // panel stays mounted as the focus moves (and across projects, whose
+  // node numbers repeat), so any change of the focused project and number
+  // folds it again, coming back to a node included.
+  const { slug } = Route.useParams();
+  const { focus } = Route.useSearch();
+  const at = `${slug}#${focus ?? ""}`;
+  const [open, setOpen] = useState(false);
+  const [openAt, setOpenAt] = useState(at);
+  if (openAt !== at) {
+    setOpenAt(at);
+    setOpen(false);
+  }
+  const { shown, folded } = foldHeld(held);
+  // A live update can shrink the list until nothing is folded, which takes
+  // the button away: it folds too, so growing again shows it folded.
+  if (open && folded.length === 0) setOpen(false);
+  // "show fewer" takes the rows above it away: keep it in view, rather than
+  // leave the reader far below the list.
+  const button = useRef<HTMLButtonElement>(null);
+  const folding = useRef(false);
+  useLayoutEffect(() => {
+    if (open || !folding.current) return;
+    folding.current = false;
+    button.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
   if (held.length === 0) return <p className="px-1.5 text-xs text-faint">{empty}</p>;
+  const row = ({ id, hops }: Held) => (
+    <NodeLink key={id} graph={graph} id={id} onFocus={onFocus} extra={hops > 1 ? <span data-testid="hops">{hops} hops</span> : undefined} />
+  );
+  const label = open ? "show fewer" : `show ${folded.length} more`;
   return (
     <>
-      {held.map(({ id, hops }) => (
-        <NodeLink key={id} graph={graph} id={id} onFocus={onFocus} extra={hops > 1 ? <span data-testid="hops">{hops} hops</span> : undefined} />
-      ))}
+      {shown.map(row)}
+      {open && folded.map(row)}
+      {folded.length > 0 && (
+        <button
+          ref={button}
+          type="button"
+          data-testid="held-more"
+          aria-expanded={open}
+          // Both lists can have one: the name says which.
+          aria-label={`${name}: ${label}`}
+          onClick={() => {
+            if (open) folding.current = true;
+            setOpen(!open);
+          }}
+          className="w-full rounded px-1.5 py-1 text-left text-[11px] text-muted hover:bg-surface-2 hover:text-text"
+        >
+          {label}
+        </button>
+      )}
     </>
   );
 }
@@ -1344,13 +1405,13 @@ function FocusPanel({
         {shown === "dependency" && (
           <>
             <Section id="waits-on" title="Waits on" count={blockers.length} hint="open nodes it is held up by, directly or through others">
-              <HeldList graph={graph} held={blockers} onFocus={onFocus} empty="Nothing open: no blocker stands in its way." />
+              <HeldList graph={graph} held={blockers} onFocus={onFocus} name="Waits on" empty="Nothing open: no blocker stands in its way." />
             </Section>
             <Section id="unblocks" title="Finishing it unblocks" count={frees.length} hint="dependents left with no other open blocker">
               <List graph={graph} ids={frees} onFocus={onFocus} empty="Nothing on its own." />
             </Section>
             <Section id="waited-on-by" title="Waited on by" count={waiting.length} hint="open nodes held up by it, directly or through others">
-              <HeldList graph={graph} held={waiting} onFocus={onFocus} empty="Nothing open waits on it." />
+              <HeldList graph={graph} held={waiting} onFocus={onFocus} name="Waited on by" empty="Nothing open waits on it." />
             </Section>
             {chain.length > 1 && (
               <Section id="chain" title={`Longest open chain · ${chain.length - 1} step${chain.length === 2 ? "" : "s"} before it`} hint="the most nodes that still have to finish one after another">

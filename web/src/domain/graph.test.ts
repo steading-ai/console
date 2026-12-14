@@ -7,6 +7,7 @@ import {
   chainEdges,
   childCount,
   downstream,
+  foldHeld,
   groupByParent,
   isGate,
   kindClass,
@@ -474,5 +475,34 @@ describe("childCount", () => {
 
   it("is nothing for a node with no children", () => {
     expect(childCount(g, "k2")).toBeUndefined();
+  });
+});
+
+describe("foldHeld", () => {
+  const held = (hops: number[]) => hops.map((h, i) => ({ id: `n${i}`, hops: h }));
+
+  it("shows the direct neighbors, then farther rows up to the limit, and folds the rest", () => {
+    // 3 direct, 27 farther: 10 shown in all, 20 folded.
+    const list = held([1, 1, 1, ...Array(27).fill(2)]);
+    const { shown, folded } = foldHeld(list, 10);
+    expect(shown).toEqual(list.slice(0, 10));
+    expect(folded).toEqual(list.slice(10));
+  });
+
+  it("shows every direct neighbor however many, folding only rows past one hop", () => {
+    const list = held([...Array(14).fill(1), 2, 2, 3]);
+    const { shown, folded } = foldHeld(list, 10);
+    expect(shown.map((h) => h.hops)).toEqual(Array(14).fill(1));
+    expect(folded.map((h) => h.hops)).toEqual([2, 2, 3]);
+  });
+
+  it("folds nothing at or within the limit", () => {
+    const list = held([1, 2, 2, 3]);
+    expect(foldHeld(list, 10)).toEqual({ shown: list, folded: [] });
+  });
+
+  it("never folds a single row: it is shown instead of a button for it", () => {
+    const list = held([1, ...Array(10).fill(2)]);
+    expect(foldHeld(list, 10)).toEqual({ shown: list, folded: [] });
   });
 });
