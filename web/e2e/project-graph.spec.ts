@@ -6452,3 +6452,120 @@ test.describe("a folded dependency list's state", () => {
     await expect(rows(page)).toHaveCount(10);
   });
 });
+
+// console#113: each comment shows who wrote it, when, and when it was last
+// edited, and folds on its own.
+test.describe("comment dates and folds", () => {
+  const project = `${slug}-comments`;
+  const n = {} as Record<"talky" | "found", Filed>;
+  const words = Array.from({ length: 50 }, (_, i) => `word${i}`).join(" ");
+  const commentsOf = (f: Filed): { id: string; body: string; author: string }[] => {
+    const shown = skift(["node", "show", f.reference, "-p", project]) as { comments?: { id: string; body: string; author: string }[] };
+    return shown.comments ?? [];
+  };
+  const items = (page: Page) => page.getByTestId("comment");
+  const open = async (page: Page, f: Filed) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${f.number}&nodeTab=comments&isolated=1`);
+    await expect(page.getByTestId("node-comments")).toBeVisible();
+  };
+
+  test.beforeAll(() => {
+    skift(["project", "create", project, "--slug", project]);
+    // Two long comments; the first edited once.
+    n.talky = create("talky", undefined, project);
+    skift(["comment", n.talky.reference, `First line of the first comment.\n\n${words}\n\n${words}`, "-p", project]);
+    skift(["comment", n.talky.reference, `First line of the second comment.\n\n${words}\n\n${words}`, "-p", project]);
+    const [firstComment] = commentsOf(n.talky);
+    execFileSync("skift", ["patch", "apply", "-", "--socket", state.skiftSocket, "-o", "json"], {
+      input: JSON.stringify({ project, ops: [{ edit_comment: { comment_id: firstComment.id, body: `First line of the first comment, edited.\n\n${words}\n\n${words}` } }] }),
+    });
+    // A comment holding a word to search for, past its first line.
+    n.found = create("found", undefined, project);
+    skift(["comment", n.found.reference, `An opening line.\n\n${words} a kestrel ${words}`, "-p", project]);
+  });
+
+  // skift serves no time for a comment: its creation time is read from its
+  // id, a ULID, and an edit is marked without a time (console#113; the
+  // last-edit time and editor are asked of skift separately).
+  test("When a comment was written and changed: who wrote it, when, and that it was edited", async ({ page }) => {
+    const [c1] = commentsOf(n.talky);
+    await open(page, n.talky);
+    const [first, second] = [items(page).nth(0), items(page).nth(1)];
+    await expect(items(page)).toHaveCount(2);
+    // The author, by id (shown short, whole in its tooltip).
+    await expect(first.locator(`[title="${c1.author}"]`)).toBeVisible();
+    // The creation time, with the exact time on hover.
+    await expect(first.getByTestId("comment-created")).toHaveText("just now");
+    await expect(first.getByTestId("comment-created")).toHaveAttribute("title", /\d{4}/);
+    // Edited once: marked.
+    await expect(first.getByTestId("comment-edited")).toHaveText("· edited");
+    await expect(first.getByTestId("comment-body")).toContainText("First line of the first comment, edited.");
+    // Never edited: no mark.
+    await expect(second.getByTestId("comment-created")).toHaveText("just now");
+    await expect(second.getByTestId("comment-edited")).toHaveCount(0);
+  });
+
+  test("Fold a long comment: only its first line shows, the other is unchanged, and the fold survives a reload", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    await page.evaluate(() => localStorage.removeItem("steading.graph.foldedComments"));
+    await open(page, n.talky);
+    const [first, second] = [items(page).nth(0), items(page).nth(1)];
+    await first.getByTestId("comment-fold").click();
+    await expect(first).toHaveAttribute("data-folded", "true");
+    await expect(first.getByTestId("comment-fold")).toHaveAttribute("aria-expanded", "false");
+    await expect(first.getByTestId("comment-preview")).toHaveText("First line of the first comment, edited.");
+    await expect(first.getByTestId("comment-body")).toBeHidden();
+    // Its header stays.
+    await expect(first.getByTestId("comment-created")).toBeVisible();
+    // One line: the preview is no taller than a line of its text.
+    const lineHeight = await first.getByTestId("comment-preview").evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+    expect((await first.getByTestId("comment-preview").boundingBox())!.height).toBeLessThanOrEqual(lineHeight + 1);
+    // The second is unchanged.
+    await expect(second).toHaveAttribute("data-folded", "false");
+    await expect(second.getByTestId("comment-body")).toBeVisible();
+    await expect(second.getByTestId("comment-preview")).toHaveCount(0);
+    await page.reload();
+    await expect(items(page).nth(0)).toHaveAttribute("data-folded", "true");
+    await expect(items(page).nth(1)).toHaveAttribute("data-folded", "false");
+    // And unfolds again.
+    await items(page).nth(0).getByTestId("comment-fold").click();
+    await expect(items(page).nth(0).getByTestId("comment-body")).toBeVisible();
+    await expect(items(page).nth(0).getByTestId("comment-preview")).toHaveCount(0);
+  });
+
+  test("a search hit whose match is in a folded comment opens the Comments tab with it unfolded and the match in view", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    const [c] = commentsOf(n.found);
+    await page.evaluate((id) => localStorage.setItem("steading.graph.foldedComments", JSON.stringify([id])), c.id);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.found.number}&hl=kestrel&hlComments=true&isolated=1`);
+    await expect(page.locator('[role="tab"][data-tab="comments"]')).toHaveAttribute("aria-selected", "true");
+    await expect(items(page).first()).toHaveAttribute("data-folded", "false");
+    await expect(items(page).first().getByTestId("comment-body")).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const r = [...(CSS.highlights.get("panel-search") ?? [])][0] as Range | undefined;
+          if (!r) return "no highlight";
+          const box = r.getBoundingClientRect();
+          const p = document.querySelector("[data-graph-panel]")!.getBoundingClientRect();
+          return box.height > 0 && box.top >= p.top && box.bottom <= p.bottom ? "in view" : "out of view";
+        }),
+      )
+      .toBe("in view");
+    // Unfolded for good, as the browser's find-in-page leaves a section.
+    expect(await page.evaluate(() => localStorage.getItem("steading.graph.foldedComments"))).toBe("[]");
+  });
+
+  test("a folded comment stays findable: the browser's find-in-page match unfolds it", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    const [c] = commentsOf(n.found);
+    await page.evaluate((id) => localStorage.setItem("steading.graph.foldedComments", JSON.stringify([id])), c.id);
+    await open(page, n.found);
+    const body = items(page).first().getByTestId("comment-body");
+    await expect(body).toHaveAttribute("hidden", "until-found");
+    // What the browser fires on a find-in-page match inside it.
+    await body.evaluate((el) => el.dispatchEvent(new Event("beforematch")));
+    await expect(items(page).first()).toHaveAttribute("data-folded", "false");
+    await expect(body).toBeVisible();
+  });
+});
