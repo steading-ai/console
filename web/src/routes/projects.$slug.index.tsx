@@ -47,6 +47,7 @@ import {
 } from "@/domain/filter";
 import { FilterPanel } from "@/components/graph/FilterPanel";
 import { FilterResults, type MatchedIn } from "@/components/graph/FilterResults";
+import { CommentList } from "@/components/graph/CommentList";
 import { PanelFrame, usePanelWidth } from "@/components/graph/PanelFrame";
 import { PanelTabs, parsePanelTab, tabId, tabPanelId, type PanelTab } from "@/components/graph/PanelTabs";
 import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
@@ -1285,8 +1286,14 @@ function FocusPanel({
       margin += at.closest("section")?.querySelector("header")?.getBoundingClientRect().height ?? 0;
       scroller.scrollTop += hit.getBoundingClientRect().top - scroller.getBoundingClientRect().top - margin - 8;
     };
-    // Body and Comments, the tabs a match opens, don't fold.
-    go();
+    // A match in a folded comment (console#113) unfolds it, as the
+    // browser's find-in-page does: beforematch at its hidden body.
+    const folded = at.closest<HTMLElement>("[hidden]");
+    if (!folded) return go();
+    folded.dispatchEvent(new Event("beforematch"));
+    let frames = 0;
+    const wait = () => (!folded.hasAttribute("hidden") || ++frames > 10 ? go() : requestAnimationFrame(wait));
+    requestAnimationFrame(wait);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollKey]);
   // Details arrived and the node is no hit after all (a stale or hand-made
@@ -1442,20 +1449,7 @@ function FocusPanel({
         {shown === "comments" && (
           <div className="px-4 pt-2.5 pb-3">
             {comments.length > 0 ? (
-              <ol data-testid="node-comments" className="flex flex-col gap-2">
-                {comments.map((c) => (
-                  <li key={c.id} className={cn("rounded-md border border-border px-2.5 py-1.5", c.resolvedAt && "opacity-70")}>
-                    <div className="flex items-center gap-2 text-[11px] text-faint">
-                      <Principal id={c.author} />
-                      {c.revisions.length > 1 && <span>edited</span>}
-                      {c.resolvedAt && <span className="ml-auto text-state-done">resolved</span>}
-                    </div>
-                    <div data-testid="comment-body" className="mt-0.5 text-xs leading-relaxed text-text">
-                      <Markdown text={c.body} />
-                    </div>
-                  </li>
-                ))}
-              </ol>
+              <CommentList comments={comments} />
             ) : (
               <p data-testid="node-comments-empty" className="text-xs text-faint">
                 {loaded ? "No comments yet." : detail.isError ? "Couldn't read the details." : "Loading…"}
