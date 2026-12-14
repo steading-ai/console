@@ -48,6 +48,7 @@ import {
 import { FilterPanel } from "@/components/graph/FilterPanel";
 import { FilterResults, type MatchedIn } from "@/components/graph/FilterResults";
 import { CommentList } from "@/components/graph/CommentList";
+import { PanelFrame, usePanelWidth } from "@/components/graph/PanelFrame";
 import { PanelTabs, parsePanelTab, tabId, tabPanelId, type PanelTab } from "@/components/graph/PanelTabs";
 import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
@@ -324,6 +325,8 @@ function ProjectPage() {
   // the whole project included, and so on Back and Forward too. A refresh
   // of the same node keeps the reader's place.
   const panelRef = useRef<HTMLElement>(null);
+  // Its width, dragged and snapped (console#36): a per-device preference.
+  const panelWidth = usePanelWidth();
   useLayoutEffect(() => {
     panelRef.current?.scrollTo({ top: 0 });
   }, [focus]);
@@ -554,7 +557,7 @@ function ProjectPage() {
               focus={focus}
               chain={chainKeys}
               onSelect={(id) => focusOn(id === focus ? undefined : id)}
-              overlays={[legendRef]}
+              overlays={[legendRef, panelWidth.tabRef]}
               view={view}
               project={slug}
               dimmed={lit?.dimmed}
@@ -571,7 +574,8 @@ function ProjectPage() {
           <Legend ref={legendRef} />
         </div>
         {graph && (
-          <aside ref={panelRef} data-testid="graph-panel" data-graph-panel className="@container hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
+          <PanelFrame panel={panelWidth}>
+          <aside ref={panelRef} id="graph-panel" data-testid="graph-panel" data-graph-panel className="@container h-full w-full overflow-y-auto border-l border-border bg-surface">
             <CollapsedSections>
             <RowPreview.Provider value={rowPreview}>
             {open ? (
@@ -628,6 +632,7 @@ function ProjectPage() {
               read {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "—"}, <StreamState />
             </div>
           </aside>
+          </PanelFrame>
         )}
       </div>
     </div>

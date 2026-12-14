@@ -6453,6 +6453,194 @@ test.describe("a folded dependency list's state", () => {
   });
 });
 
+// console#36: the side panel is resized by dragging its left border (or
+// with the arrow keys), and a tab at its top-left edge snaps between the
+// default width and the dragged one. Both, and the width, are kept per
+// device.
+test.describe("panel width", () => {
+  const project = `${slug}-panel-width`;
+  let node: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", project, "--slug", project]);
+    node = create("a node whose panel is resized", undefined, project);
+    // A body long enough that the panel scrolls.
+    const long = Array.from({ length: 80 }, (_, i) => `Paragraph ${i + 1} of a long body.`).join("\n\n");
+    skift(["update", node.reference, "--body", long, "-p", project]);
+  });
+
+  const frame = (page: Page) => page.getByTestId("graph-panel-frame");
+  const handle = (page: Page) => page.getByTestId("panel-resize");
+  const snap = (page: Page) => page.getByTestId("panel-snap");
+  const width = async (page: Page) => Math.round((await frame(page).boundingBox())!.width);
+  const viewportTransform = (page: Page) => page.locator(".react-flow__viewport").getAttribute("style");
+  // Drags the handle by dx pixels (negative is left, which widens).
+  async function drag(page: Page, dx: number) {
+    const b = (await handle(page).boundingBox())!;
+    const x = b.x + b.width / 2;
+    const y = b.y + b.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y, { steps: 8 });
+    await page.mouse.up();
+  }
+  const open = (page: Page) => page.goto(`${state.baseURL}/projects/${project}?focus=${node.number}`);
+
+  test("Resize the panel: dragging its border 120px left makes it 120px wider, a reload keeps it, and the clamp holds at both ends", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("node-title")).toBeVisible();
+    expect(await width(page), "the default width").toBe(320);
+    await drag(page, -120);
+    await expect.poll(() => width(page)).toBe(440);
+    await page.reload();
+    await expect(page.getByTestId("node-title")).toBeVisible();
+    expect(await width(page), "kept across a reload").toBe(440);
+
+    const half = Math.floor(page.viewportSize()!.width / 2);
+    await drag(page, -2000);
+    await expect.poll(() => width(page), "no wider than half the viewport").toBe(half);
+    await drag(page, 2000);
+    await expect.poll(() => width(page), "no narrower than 280px").toBe(280);
+  });
+
+  test("Snap to the default width and back: the tab appears after a drag, snaps to the default and back, and a reload keeps either", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("node-title")).toBeVisible();
+    await expect(snap(page), "nothing to snap between before a drag").toHaveCount(0);
+    await drag(page, -120);
+    await expect(snap(page)).toBeVisible();
+    await expect(snap(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(snap(page)).toHaveAccessibleName("Your panel width");
+
+    await snap(page).click();
+    await expect.poll(() => width(page), "the default width").toBe(320);
+    await expect(snap(page)).toHaveAttribute("aria-pressed", "false");
+    await page.reload();
+    await expect(page.getByTestId("node-title")).toBeVisible();
+    expect(await width(page), "still snapped after a reload").toBe(320);
+    await expect(snap(page)).toHaveAttribute("aria-pressed", "false");
+
+    await snap(page).click();
+    await expect.poll(() => width(page), "back to the dragged width").toBe(440);
+    await page.reload();
+    await expect(page.getByTestId("node-title")).toBeVisible();
+    expect(await width(page)).toBe(440);
+    await expect(snap(page)).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("double-clicking the border snaps the same way as the tab", async ({ page }) => {
+    await open(page);
+    await drag(page, -120);
+    await expect.poll(() => width(page)).toBe(440);
+    await handle(page).dblclick();
+    await expect.poll(() => width(page)).toBe(320);
+    await expect(snap(page)).toHaveAttribute("aria-pressed", "false");
+    await handle(page).dblclick();
+    await expect.poll(() => width(page)).toBe(440);
+    await expect(snap(page)).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("the border is a focusable separator: arrow keys resize, aria-valuenow follows, and the width persists", async ({ page }) => {
+    await open(page);
+    const sep = page.getByRole("separator", { name: "Panel width" });
+    await expect(sep).toHaveAttribute("aria-orientation", "vertical");
+    await expect(sep).toHaveAttribute("aria-valuenow", "320");
+    await expect(sep).toHaveAttribute("aria-valuemin", "280");
+    await sep.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(sep).toHaveAttribute("aria-valuenow", "336");
+    await page.keyboard.press("Shift+ArrowLeft");
+    await expect(sep).toHaveAttribute("aria-valuenow", "400");
+    await page.keyboard.press("ArrowRight");
+    await expect(sep).toHaveAttribute("aria-valuenow", "384");
+    expect(await width(page)).toBe(384);
+    await page.reload();
+    await expect(page.getByRole("separator", { name: "Panel width" })).toHaveAttribute("aria-valuenow", "384");
+    expect(await width(page)).toBe(384);
+  });
+
+  test("the snap tab stays at the panel's top-left edge while the panel scrolls", async ({ page }) => {
+    await open(page);
+    await drag(page, -120);
+    await expect(snap(page)).toBeVisible();
+    const at = async () => {
+      const [t, p] = await Promise.all([snap(page).boundingBox(), page.getByTestId("graph-panel").boundingBox()]);
+      return { right: Math.round(t!.x + t!.width), top: Math.round(t!.y - p!.y), left: Math.round(p!.x) };
+    };
+    const before = await at();
+    expect(before.right, "flush with the panel's left edge, outside it").toBe(before.left);
+    expect(before.top, "near the top").toBeLessThan(40);
+    const panel = page.getByTestId("graph-panel");
+    await panel.evaluate((el) => (el.scrollTop = 600));
+    expect(await panel.evaluate((el) => el.scrollTop), "the panel did scroll").toBeGreaterThan(0);
+    expect(await at(), "the tab didn't move").toEqual(before);
+    await expect(snap(page), "and isn't clipped").toBeVisible();
+  });
+
+  // From the user's preview: a press on the border sometimes also started
+  // Chrome's own drag and drop (a globe icon followed the pointer, and the
+  // panel didn't resize). The press is the resize's alone: no native drag,
+  // and no text selected as the pointer sweeps over the panel.
+  test("dragging the border starts no native drag and selects no text", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("node-body")).toBeVisible();
+    // A native drag that starts on the handle anyway is refused.
+    const refused = await handle(page).evaluate((el) => {
+      const e = new DragEvent("dragstart", { bubbles: true, cancelable: true });
+      el.dispatchEvent(e);
+      return e.defaultPrevented;
+    });
+    expect(refused, "a native drag from the handle is cancelled").toBe(true);
+    // The press's default is cancelled, so the browser gets no mouse press
+    // to start a selection or a drag and drop from.
+    await page.evaluate(() => {
+      (window as unknown as { presses: number }).presses = 0;
+      document.addEventListener("mousedown", () => (window as unknown as { presses: number }).presses++, { capture: true });
+    });
+    // Sweep from the handle right, across the panel's text, and back a bit.
+    const b = (await handle(page).boundingBox())!;
+    const body = (await page.getByTestId("node-body").boundingBox())!;
+    const y = body.y + 10;
+    await page.mouse.move(b.x + b.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 30, y + 40, { steps: 6 });
+    expect(await page.evaluate(() => document.documentElement.classList.contains("panel-resizing")), "the page is marked resizing").toBe(true);
+    await page.mouse.move(b.x + 20, y + 80, { steps: 6 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => (window as unknown as { presses: number }).presses), "no mouse press reached the page").toBe(0);
+    expect(await page.evaluate(() => getSelection()?.toString() ?? ""), "no text was selected").toBe("");
+    expect(await page.evaluate(() => document.documentElement.classList.contains("panel-resizing")), "and no longer once released").toBe(false);
+    // It ended 20px right of the handle's left edge, having started at its
+    // middle: that much narrower.
+    await expect.poll(() => width(page), "the panel resized").toBe(Math.round(320 - (20 - b.width / 2)));
+    await expect(handle(page), "the handle has focus, as a press would give it").toBeFocused();
+  });
+
+  test("resizing or snapping the panel doesn't refit or move the canvas's view", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("node-title")).toBeVisible();
+    await expect(page.locator(".react-flow__node").first()).toBeVisible();
+    // Let the first fit settle: the view holds still across a pause.
+    let before = await viewportTransform(page);
+    await expect
+      .poll(async () => {
+        await page.waitForTimeout(300);
+        const now = await viewportTransform(page);
+        const still = now === before;
+        before = now;
+        return still;
+      })
+      .toBe(true);
+    await drag(page, -120);
+    await expect.poll(() => width(page)).toBe(440);
+    await page.waitForTimeout(600);
+    expect(await viewportTransform(page), "after a drag").toBe(before);
+    await snap(page).click();
+    await expect.poll(() => width(page)).toBe(320);
+    await page.waitForTimeout(600);
+    expect(await viewportTransform(page), "after a snap").toBe(before);
+  });
+});
+
 // console#113: each comment shows who wrote it, when, and when it was last
 // edited, and folds on its own.
 test.describe("comment dates and folds", () => {

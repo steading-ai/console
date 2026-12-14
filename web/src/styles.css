@@ -209,3 +209,12 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
     animation: none;
   }
 }
+
+/* While the side panel's border is being dragged (console#36): no text is
+   selected anywhere the pointer sweeps, and the resize cursor holds even
+   off the handle. */
+.panel-resizing,
+.panel-resizing * {
+  user-select: none !important;
+  cursor: col-resize !important;
+}
