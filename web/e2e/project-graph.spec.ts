@@ -6801,3 +6801,72 @@ test.describe("comment dates and folds", () => {
     await expect(item.getByTestId("comment-created")).toBeVisible();
   });
 });
+
+// console#118: the panel's "read …, live" footer is always at the panel's
+// bottom: the content scrolls under it, and a short panel doesn't lift it.
+test.describe("panel footer", () => {
+  const project = `${slug}-footer`;
+  let long: Filed;
+  let bare: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", project, "--slug", project]);
+    long = create("a node with a long body", undefined, project);
+    skift(["update", long.reference, "--body", Array.from({ length: 80 }, (_, i) => `Paragraph ${i + 1} of a long body.`).join("\n\n"), "-p", project]);
+    bare = create("a node with almost nothing to show", undefined, project);
+    skift(["update", bare.reference, "--body", "", "-p", project]);
+  });
+
+  const panelEl = (page: Page) => page.getByTestId("graph-panel");
+  const footerEl = (page: Page) => page.getByTestId("graph-footer");
+  // Where the footer is: its bottom against the panel's, and whether it is
+  // what shows at its own middle (nothing drawn over it).
+  const placed = (page: Page) =>
+    footerEl(page).evaluate((f) => {
+      const r = f.getBoundingClientRect();
+      const p = f.closest("[data-graph-panel]")!.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { gap: Math.round(p.bottom - r.bottom), shown: !!hit && (hit === f || f.contains(hit)) };
+    });
+
+  test("The footer stays in view: with a body longer than the panel, it is at the panel's bottom before and after scrolling to the end", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${long.number}`);
+    await expect(page.getByTestId("node-body")).toContainText("Paragraph 80");
+    await expect(footerEl(page)).toContainText(/^read .+, live$/);
+    expect(await panelEl(page).evaluate((el) => el.scrollHeight > el.clientHeight), "the panel scrolls").toBe(true);
+    expect(await placed(page), "before scrolling").toEqual({ gap: 0, shown: true });
+    await panelEl(page).evaluate((el) => (el.scrollTop = el.scrollHeight));
+    expect(await panelEl(page).evaluate((el) => el.scrollTop), "scrolled").toBeGreaterThan(0);
+    expect(await placed(page), "at the end").toEqual({ gap: 0, shown: true });
+    await expect(page.getByText("Paragraph 80")).toBeInViewport();
+    // On another tab too: the footer doesn't belong to any one of them.
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${long.number}&nodeTab=comments`);
+    await expect(page.getByTestId("panel-tabpanel")).toHaveAttribute("data-tab", "comments");
+    expect(await placed(page), "on the Comments tab").toEqual({ gap: 0, shown: true });
+    // One line, whatever it says, with the whole as its tooltip.
+    const line = await footerEl(page).evaluate((f) => ({
+      oneLine: f.getBoundingClientRect().height <= parseFloat(getComputedStyle(f).lineHeight) + parseFloat(getComputedStyle(f).paddingTop) + parseFloat(getComputedStyle(f).paddingBottom) + 2,
+      wraps: getComputedStyle(f).whiteSpace !== "nowrap",
+      tooltip: f.getAttribute("title"),
+    }));
+    expect(line.oneLine, "the footer is one line").toBe(true);
+    expect(line.wraps, "and never wraps").toBe(false);
+    expect(line.tooltip).toMatch(/^read .+, live$/);
+  });
+
+  test("The footer sits at the bottom: with almost nothing to show, it is at the panel's bottom, not under the content", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${bare.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    expect(await panelEl(page).evaluate((el) => el.scrollHeight <= el.clientHeight), "nothing to scroll").toBe(true);
+    expect(await placed(page)).toEqual({ gap: 0, shown: true });
+  });
+
+  test("the same in the whole-project summary and in filter mode", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    await expect(page.getByTestId("project-summary")).toBeVisible();
+    // Soft, so filter mode is checked whether or not the summary holds.
+    expect.soft(await placed(page), "summary").toEqual({ gap: 0, shown: true });
+    await page.getByTestId("filter-toggle").click();
+    await expect(page.getByTestId("filter-toggle")).toHaveAttribute("aria-pressed", "true");
+    expect(await placed(page), "filter mode").toEqual({ gap: 0, shown: true });
+  });
+});
