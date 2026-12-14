@@ -6124,6 +6124,144 @@ test.describe("panel tabs", () => {
   });
 });
 
+// console#111: a satisfied node (done, or dropped and not a gate) holds
+// nothing up and waits on nothing; a dropped gate still blocks, keeps its
+// lists, and is walked through.
+test.describe("satisfied nodes hold nothing up", () => {
+  const project = `${slug}-satisfied`;
+  const n = {} as Record<"x" | "done" | "b" | "x2" | "drop" | "b2" | "x3" | "gate" | "c3" | "x4" | "endGate" | "asked" | "ran", Filed>;
+  const heading = (page: Page, id: string) => page.locator(`[data-section="${id}"]`).getByTestId("section-toggle");
+  const body = (page: Page, id: string) => page.locator(`#panel-section-${id}`);
+  const rows = (page: Page, id: string) => page.locator(`#panel-section-${id} [data-testid="node-link"]`);
+  const focusOn = async (page: Page, f: Filed) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${f.number}&nodeTab=dependency&closed=1`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+  };
+
+  test.beforeAll(() => {
+    skift(["project", "create", project, "--slug", project]);
+    // x → done → b: done was completed while b still waits.
+    n.x = create("sat x", undefined, project);
+    n.done = create("sat done", undefined, project);
+    n.b = create("sat b", undefined, project);
+    // x2 → drop → b2: a plain dropped node.
+    n.x2 = create("sat x2", undefined, project);
+    n.drop = create("sat dropped", undefined, project);
+    n.b2 = create("sat b2", undefined, project);
+    // x3 → gate → c3: a dropped gate, which still blocks.
+    n.x3 = create("sat x3", undefined, project);
+    n.gate = create("sat gate", undefined, project);
+    n.c3 = create("sat c3", undefined, project);
+    for (const [a, b] of [[n.x, n.done], [n.done, n.b], [n.x2, n.drop], [n.drop, n.b2], [n.x3, n.gate], [n.gate, n.c3]] as const)
+      skift(["link", a.reference, b.reference, "-p", project]);
+    skift(["complete", n.done.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
+    skift(["drop", n.drop.reference, "--reason", "no_longer_relevant", "-p", project]);
+    skift(["update", n.gate.reference, "--assignee-kind", "user", "-p", project]);
+    skift(["drop", n.gate.reference, "--reason", "no_longer_relevant", "-p", project]);
+    // x4 → endGate: a dropped gate at the end of a chain.
+    n.x4 = create("sat x4", undefined, project);
+    n.endGate = create("sat end gate", undefined, project);
+    skift(["link", n.x4.reference, n.endGate.reference, "-p", project]);
+    skift(["update", n.endGate.reference, "--assignee-kind", "user", "-p", project]);
+    skift(["drop", n.endGate.reference, "--reason", "no_longer_relevant", "-p", project]);
+    // asked → ran: mill's denial. A gate blocks the run's node; the denial
+    // drops the gate, and the run completes the node anyway.
+    n.asked = create("sat asked", undefined, project);
+    n.ran = create("sat ran", undefined, project);
+    skift(["link", n.asked.reference, n.ran.reference, "-p", project]);
+    skift(["update", n.asked.reference, "--assignee-kind", "user", "-p", project]);
+    skift(["drop", n.asked.reference, "--reason", "no_longer_relevant", "-p", project]);
+    skift(["complete", n.ran.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
+  });
+
+  test("a done node holds nothing up and waits on nothing: every list is empty and says so, and the header counts nothing", async ({ page }) => {
+    await focusOn(page, n.done);
+    await expect(heading(page, "unblocks")).toHaveText("Finishing it unblocks · 0");
+    await expect(body(page, "unblocks")).toHaveText("Done: it holds nothing up.");
+    await expect(heading(page, "waited-on-by")).toHaveText("Waited on by · 0");
+    await expect(body(page, "waited-on-by")).toHaveText("Done: it holds nothing up.");
+    await expect(heading(page, "waits-on")).toHaveText("Waits on · 0");
+    await expect(body(page, "waits-on")).toHaveText("Done: it waits on nothing.");
+    await expect(body(page, "chain")).toHaveText("Done: nothing has to finish before it.");
+    await expect(page.getByTestId("node-behind")).toHaveCount(0);
+    await expect(page.getByTestId("node-detail-more")).not.toContainText("wait on this");
+  });
+
+  test("the done node's open dependent works as before", async ({ page }) => {
+    await focusOn(page, n.b);
+    // Its done blocker no longer blocks it.
+    await expect(body(page, "waits-on")).toHaveText("Nothing open: no blocker stands in its way.");
+    await expect(page.getByTestId("node-behind")).toHaveText("0 open nodes wait on this, transitively");
+    // And the done node's own blocker, x: the done node in between holds
+    // nothing up, so nothing open waits on x.
+    await focusOn(page, n.x);
+    await expect(body(page, "waited-on-by")).toHaveText("Nothing open waits on it.");
+  });
+
+  test("a dropped node is treated as a done one, saying Dropped", async ({ page }) => {
+    await focusOn(page, n.drop);
+    await expect(body(page, "unblocks")).toHaveText("Dropped: it holds nothing up.");
+    await expect(body(page, "waited-on-by")).toHaveText("Dropped: it holds nothing up.");
+    await expect(body(page, "waits-on")).toHaveText("Dropped: it waits on nothing.");
+    await expect(body(page, "chain")).toHaveText("Dropped: nothing has to finish before it.");
+    await expect(page.getByTestId("node-behind")).toHaveCount(0);
+  });
+
+  test("a dropped gate still blocks: it keeps its lists and its header count, but finishing it unblocks nothing", async ({ page }) => {
+    await focusOn(page, n.gate);
+    await expect(rows(page, "unblocks")).toHaveCount(0);
+    await expect(body(page, "unblocks")).toHaveText("A dropped gate can't be finished: what waits on it stays blocked unless it's reopened.");
+    await expect(rows(page, "waited-on-by")).toHaveCount(1);
+    await expect(rows(page, "waited-on-by").first()).toContainText("sat c3");
+    await expect(rows(page, "waits-on").first()).toContainText("sat x3");
+    await expect(page.getByTestId("node-behind")).toHaveText("1 open node waits on this, transitively");
+  });
+
+  test("the walk goes through a dropped gate in between, counting what is beyond it but not the gate, and Holding up the most counts through it", async ({ page }) => {
+    await focusOn(page, n.x3);
+    const waited = rows(page, "waited-on-by");
+    // Not the gate: dropped, it waits on nothing itself.
+    await expect(waited).toHaveCount(1);
+    await expect(waited.nth(0)).toContainText("sat c3");
+    await expect(waited.nth(0).getByTestId("hops")).toHaveText("2 hops");
+    await expect(page.getByTestId("node-behind")).toHaveText("1 open node waits on this, transitively");
+    await page.goto(`${state.baseURL}/projects/${project}?closed=1`);
+    const holding = page.locator('#panel-section-holding-up [data-testid="node-link"]');
+    await expect(holding.filter({ hasText: "sat x3" })).toContainText("1 behind");
+    // The gate ranks: it does block c3.
+    await expect(holding.filter({ hasText: "sat gate" })).toContainText("1 behind");
+    // A plain dropped node in between cuts the chain: x2 holds nothing up.
+    await expect(holding.filter({ hasText: "sat x2" })).toHaveCount(0);
+  });
+
+  test("a dropped gate at the end of a chain waits on nothing: its blocker counts nothing waiting on it", async ({ page }) => {
+    await focusOn(page, n.x4);
+    await expect(rows(page, "waited-on-by")).toHaveCount(0);
+    await expect(body(page, "waited-on-by")).toHaveText("Nothing open waits on it.");
+    await expect(page.getByTestId("node-behind")).toHaveText("0 open nodes wait on this, transitively");
+    // The gate itself: nothing open waits on it, so nothing stays blocked.
+    await focusOn(page, n.endGate);
+    await expect(body(page, "unblocks")).toHaveText("A dropped gate can't be finished.");
+    await expect(body(page, "waited-on-by")).toHaveText("Nothing open waits on it.");
+    await page.goto(`${state.baseURL}/projects/${project}?closed=1`);
+    await expect(page.locator('#panel-section-holding-up [data-testid="node-link"]').filter({ hasText: "sat x4" })).toHaveCount(0);
+  });
+
+  test("a node completed past a dropped gate shows no hidden blocker on its card, as its panel says it waits on nothing", async ({ page }) => {
+    // The default view: done and dropped nodes not drawn, but the focus is.
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.ran.number}&nodeTab=dependency`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect(card(page, n.asked)).toHaveCount(0);
+    await expect(card(page, n.ran)).toBeVisible();
+    await expect(card(page, n.ran)).not.toContainText("hidden");
+    await expect(body(page, "waits-on")).toHaveText("Done: it waits on nothing.");
+    // And the denied gate: the run it would have blocked got done, so
+    // nothing stays blocked behind it.
+    await focusOn(page, n.asked);
+    await expect(body(page, "unblocks")).toHaveText("A dropped gate can't be finished.");
+  });
+});
+
 // console#112: a long "Waits on" or "Waited on by" list shows its direct
 // neighbors and farther rows up to ten in all, and folds the rest behind
 // "show N more". Unfolding lasts for the current focus only.
