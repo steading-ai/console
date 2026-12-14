@@ -62,6 +62,29 @@ describe("firstLine", () => {
     expect(firstLine("**bold _and italic_**")).toBe("bold and italic");
   });
 
+  it("strips one-character emphasis spans each on their own", () => {
+    expect(firstLine("Step **1** of **3**")).toBe("Step 1 of 3");
+    expect(firstLine("*a* and *b*")).toBe("a and b");
+    expect(firstLine("_a_ and _b_")).toBe("a and b");
+    expect(firstLine("__a__ and __b__")).toBe("a and b");
+    expect(firstLine("~~a~~ and ~~b~~")).toBe("a and b");
+  });
+
+  it("restores only its own escapes, and escapes all ASCII punctuation", () => {
+    expect(firstLine("text with \uE0000\uE000 placeholder")).toBe("text with \uE0000\uE000 placeholder");
+    expect(firstLine("a \\& b")).toBe("a & b");
+    expect(firstLine("\\<https://a.b>")).toBe("<https://a.b>");
+  });
+
+  it("passes over a lone list or heading mark, and reads only a line's first 500 characters", () => {
+    expect(firstLine("*\n+\n#\n##\nafter")).toBe("after");
+    expect(firstLine("x".repeat(600))).toBe("x".repeat(500));
+    const start = performance.now();
+    firstLine("[".repeat(30000));
+    firstLine(`# a${" ".repeat(30000)}#x`);
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+
   it("is empty for a body with no text", () => {
     expect(firstLine("   \t\n\n  ")).toBe("");
   });

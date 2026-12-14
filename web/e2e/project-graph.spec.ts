@@ -6463,8 +6463,10 @@ test.describe("comment dates and folds", () => {
   // A wire time in milliseconds as the panel reads it (toMs: microseconds
   // rounded to the millisecond), not as Date.parse does (truncated).
   const wireMs = (t: string) => {
-    const [whole, frac = "0"] = t.replace(/Z$/, "").split(".");
-    return Date.parse(`${whole}Z`) + Math.round(Number(`0.${frac}`) * 1000);
+    const [whole, frac = ""] = t.replace(/Z$/, "").split(".");
+    // Integer arithmetic on the nanoseconds, as timestampMs does: a float
+    // product misrounds at exactly half a millisecond.
+    return Date.parse(`${whole}Z`) + Math.round(Number(frac.padEnd(9, "0")) / 1e6);
   };
   const commentsOf = (f: Filed): Shown[] => {
     const shown = skift(["node", "show", f.reference, "-p", project]) as { comments?: Shown[] };
