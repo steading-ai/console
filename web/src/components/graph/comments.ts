@@ -11,9 +11,27 @@ export function foldComment(ids: string[], id: string): string[] {
   return [...rest, id].slice(-MAX_FOLDED_COMMENTS);
 }
 
-// A comment's first line of text, for its folded preview: Markdown's
-// leading heading, list and quote marks dropped.
+// A comment's first line of text, for its folded preview: read as a person
+// would see it rendered, not as Markdown. Blank lines, code fences and a
+// table's separator row are passed over; the leading heading, list and
+// quote marks (nested ones too) dropped; images and links show their text;
+// emphasis, strike and code marks go; a table row's cells are spaced. ""
+// for a body with no text.
+const leading = /^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/;
 export function firstLine(body: string): string {
-  const line = body.split("\n").find((l) => l.trim() !== "") ?? "";
-  return line.replace(/^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+\.\s+)/, "").trim();
+  for (const raw of body.split("\n")) {
+    if (raw.trim() === "" || /^\s*(`{3,}|~{3,})/.test(raw) || /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(raw)) continue;
+    let line = raw;
+    while (leading.test(line)) line = line.replace(leading, "");
+    if (/^\s*\|/.test(line)) line = line.split("|").map((c) => c.trim()).filter(Boolean).join(" ");
+    line = line
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/(\*\*|__|~~|`)/g, "")
+      .replace(/(^|[^\w*])[*_](?=\S)/g, "$1")
+      .replace(/(\S)[*_](?=[^\w*]|$)/g, "$1")
+      .trim();
+    if (line !== "") return line;
+  }
+  return "";
 }

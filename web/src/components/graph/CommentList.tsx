@@ -4,7 +4,7 @@ import type { Comment } from "@/gen/skift/v1/skift_pb";
 import { Markdown } from "@/components/ui/Markdown";
 import { readPref, usePref } from "@/components/ui/prefs";
 import { cn } from "@/components/ui/cn";
-import { exactTime, timeAgo, ulidMs } from "@/domain/time";
+import { exactTime, timeAgo, toMs, ulidMs } from "@/domain/time";
 import { Principal } from "./attributes";
 import { useFoldedBody } from "./collapse";
 import { firstLine, foldComment } from "./comments";
@@ -44,26 +44,30 @@ function useFoldedComments() {
   return { isFolded: (id: string) => ids.has(id), setFolded };
 }
 
-// A node's comments, each with who wrote it, when, whether it was edited,
-// and a fold of its own.
+// A node's comments, each with who wrote it, when, when it was last
+// edited, and a fold of its own.
 export function CommentList({ comments }: { comments: readonly Comment[] }) {
   const { isFolded, setFolded } = useFoldedComments();
   return (
     <ol data-testid="node-comments" className="flex flex-col gap-2">
-      {comments.map((c) => (
-        <CommentItem key={c.id} comment={c} folded={isFolded(c.id)} onFold={(fold) => setFolded(c.id, fold)} />
+      {comments.map((c, i) => (
+        <CommentItem key={c.id} comment={c} at={`${i + 1} of ${comments.length}`} folded={isFolded(c.id)} onFold={(fold) => setFolded(c.id, fold)} />
       ))}
     </ol>
   );
 }
 
-function CommentItem({ comment: c, folded, onFold }: { comment: Comment; folded: boolean; onFold: (fold: boolean) => void }) {
-  // skift serves no time for a comment: when it was written is in its id,
-  // a ULID the server assigns. Its revisions are only the bodies it had
-  // before an edit, so an edited one is marked, but when and by whom the
-  // current body replaced them isn't served (filed against skift).
+function CommentItem({ comment: c, at, folded, onFold }: { comment: Comment; at: string; folded: boolean; onFold: (fold: boolean) => void }) {
+  // skift serves no creation time for a comment: when it was written is in
+  // its id, a ULID the server assigns. Its revisions are the bodies it had
+  // before each edit, each stamped with when that body was replaced (skift's
+  // comment_revisions), so the newest one's time is the last edit's. Who
+  // made the edit isn't served (a revision's author is the comment's own):
+  // asked of skift as console#115.
   const created = ulidMs(c.id);
-  const edited = c.revisions.length > 0;
+  const lastEdit = c.revisions.at(-1);
+  const edited = toMs(lastEdit?.createdAt);
+  const preview = firstLine(c.body);
   const bodyId = `comment-body-${c.id}`;
   const body = useRef<HTMLDivElement>(null);
   // Folded, the body stays findable (hidden "until-found"): the browser's
@@ -77,7 +81,7 @@ function CommentItem({ comment: c, folded, onFold }: { comment: Comment; folded:
           data-testid="comment-fold"
           aria-expanded={!folded}
           aria-controls={bodyId}
-          aria-label={folded ? "Unfold comment" : "Fold comment"}
+          aria-label={`${folded ? "Unfold" : "Fold"} comment ${at}`}
           onClick={() => onFold(!folded)}
           className="-ml-1 rounded p-0.5 hover:text-text"
         >
@@ -85,16 +89,28 @@ function CommentItem({ comment: c, folded, onFold }: { comment: Comment; folded:
         </button>
         <Principal id={c.author} />
         {created > 0 && (
-          <span data-testid="comment-created" title={exactTime(created)}>
+          <time data-testid="comment-created" dateTime={new Date(created).toISOString()} title={exactTime(created)}>
             {timeAgo(created, Date.now())}
+          </time>
+        )}
+        {lastEdit && (
+          <span data-testid="comment-edited">
+            · edited
+            {edited > 0 && (
+              <>
+                {" "}
+                <time data-testid="comment-edited-at" dateTime={new Date(edited).toISOString()} title={exactTime(edited)}>
+                  {timeAgo(edited, Date.now())}
+                </time>
+              </>
+            )}
           </span>
         )}
-        {edited && <span data-testid="comment-edited">· edited</span>}
         {c.resolvedAt && <span className="ml-auto text-state-done">resolved</span>}
       </div>
-      {folded && (
+      {folded && preview && (
         <p data-testid="comment-preview" className="mt-0.5 line-clamp-1 text-xs text-muted">
-          {firstLine(c.body)}
+          {preview}
         </p>
       )}
       <div ref={body} id={bodyId} data-testid="comment-body" className="mt-0.5 text-xs leading-relaxed text-text">

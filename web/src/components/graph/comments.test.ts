@@ -25,4 +25,20 @@ describe("firstLine", () => {
     expect(firstLine("3. third")).toBe("third");
     expect(firstLine("")).toBe("");
   });
+
+  it("reads past Markdown as a person would see it rendered", () => {
+    expect(firstLine("```ts\nconst x = 1;\n```")).toBe("const x = 1;");
+    expect(firstLine("**Bold** and [a link](http://example.com)")).toBe("Bold and a link");
+    expect(firstLine("![an image](http://example.com/y.png) caption")).toBe("an image caption");
+    expect(firstLine("| a | b |\n|---|---|\n| 1 | 2 |")).toBe("a b");
+    expect(firstLine("1) paren item")).toBe("paren item");
+    expect(firstLine("> - quoted list")).toBe("quoted list");
+    expect(firstLine("*emphasis* and _more_ and `code` and ~~gone~~")).toBe("emphasis and more and code and gone");
+    // Underscores and stars inside words stay.
+    expect(firstLine("snake_case_name and 2*3*4")).toBe("snake_case_name and 2*3*4");
+  });
+
+  it("is empty for a body with no text", () => {
+    expect(firstLine("   \t\n\n  ")).toBe("");
+  });
 });

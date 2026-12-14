@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { timeAgo } from "./time";
-import { ulidMs } from "./time";
+import { timeAgo, ulidMs } from "./time";
 
 const now = Date.UTC(2026, 11, 4, 12, 0, 0);
 const min = 60_000;
@@ -32,7 +31,13 @@ describe("ulidMs", () => {
   it("is 0 for anything that isn't a ULID", () => {
     expect(ulidMs("")).toBe(0);
     expect(ulidMs("not-a-ulid")).toBe(0);
-    expect(ulidMs("01ARZ3NDEKTSV4RRFFQ69G5FAU!")).toBe(0);
+    expect(ulidMs("01ARZ3NDEKTSV4RRFFQ69G5FAU")).toBe(0);
     expect(ulidMs("0IARZ3NDEKTSV4RRFFQ69G5FAV")).toBe(0);
+    // Every character is checked, past the time part too (U is not in the alphabet).
+    expect(ulidMs("01ARYZ6S41TSV4RRFFQ69G5FAT")).toBe(1469918176385);
+    expect(ulidMs("01ARYZ6S41TSV4RRFFQ69G5FA!")).toBe(0);
+    // A first character past 7 is more than 48 bits.
+    expect(ulidMs("81ARYZ6S41TSV4RRFFQ69G5FAV")).toBe(0);
+    expect(ulidMs("7ZZZZZZZZZZZZZZZZZZZZZZZZZ")).toBe(2 ** 48 - 1);
   });
 });

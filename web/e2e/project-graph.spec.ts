@@ -6459,8 +6459,9 @@ test.describe("comment dates and folds", () => {
   const project = `${slug}-comments`;
   const n = {} as Record<"talky" | "found", Filed>;
   const words = Array.from({ length: 50 }, (_, i) => `word${i}`).join(" ");
-  const commentsOf = (f: Filed): { id: string; body: string; author: string }[] => {
-    const shown = skift(["node", "show", f.reference, "-p", project]) as { comments?: { id: string; body: string; author: string }[] };
+  type Shown = { id: string; body: string; author: string; revisions?: { created_at: string }[] };
+  const commentsOf = (f: Filed): Shown[] => {
+    const shown = skift(["node", "show", f.reference, "-p", project]) as { comments?: Shown[] };
     return shown.comments ?? [];
   };
   const items = (page: Page) => page.getByTestId("comment");
@@ -6484,25 +6485,36 @@ test.describe("comment dates and folds", () => {
     skift(["comment", n.found.reference, `An opening line.\n\n${words} a kestrel ${words}`, "-p", project]);
   });
 
-  // skift serves no time for a comment: its creation time is read from its
-  // id, a ULID, and an edit is marked without a time (console#113; the
-  // last-edit time and editor are asked of skift separately).
-  test("When a comment was written and changed: who wrote it, when, and that it was edited", async ({ page }) => {
-    const [c1] = commentsOf(n.talky);
+  // skift serves no creation time for a comment: it is read from its id, a
+  // ULID. The last edit's time is its newest revision's: when that body was
+  // replaced (console#113; who edited is asked of skift as console#115).
+  // The exact times are worked out in the browser, as the panel does.
+  const exact = (page: Page, ms: number) => page.evaluate((t) => new Date(t).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }), ms);
+  const ulid = (id: string) => [...id.slice(0, 10)].reduce((ms, ch) => ms * 32 + "0123456789ABCDEFGHJKMNPQRSTVWXYZ".indexOf(ch), 0);
+
+  test("When a comment was written and changed: who wrote it, when, and when it was last edited", async ({ page }) => {
+    const [c1, c2] = commentsOf(n.talky);
     await open(page, n.talky);
     const [first, second] = [items(page).nth(0), items(page).nth(1)];
     await expect(items(page)).toHaveCount(2);
     // The author, by id (shown short, whole in its tooltip).
     await expect(first.locator(`[title="${c1.author}"]`)).toBeVisible();
-    // The creation time, with the exact time on hover.
+    // The creation time, from the comment's id, with the exact time on hover.
     await expect(first.getByTestId("comment-created")).toHaveText("just now");
-    await expect(first.getByTestId("comment-created")).toHaveAttribute("title", /\d{4}/);
-    // Edited once: marked.
-    await expect(first.getByTestId("comment-edited")).toHaveText("· edited");
+    await expect(first.getByTestId("comment-created")).toHaveAttribute("title", await exact(page, ulid(c1.id)));
+    // To the millisecond: the time is the id's, not when the panel drew it.
+    await expect(first.getByTestId("comment-created")).toHaveAttribute("datetime", new Date(ulid(c1.id)).toISOString());
+    // Edited once: when, from its revision.
+    await expect(first.getByTestId("comment-edited")).toHaveText("· edited just now");
+    await expect(first.getByTestId("comment-edited-at")).toHaveAttribute("title", await exact(page, Date.parse(c1.revisions![0].created_at)));
+    await expect(first.getByTestId("comment-edited-at")).toHaveAttribute("datetime", new Date(Date.parse(c1.revisions![0].created_at)).toISOString());
     await expect(first.getByTestId("comment-body")).toContainText("First line of the first comment, edited.");
-    // Never edited: no mark.
-    await expect(second.getByTestId("comment-created")).toHaveText("just now");
+    // Never edited: no edit time.
+    await expect(second.getByTestId("comment-created")).toHaveAttribute("datetime", new Date(ulid(c2.id)).toISOString());
     await expect(second.getByTestId("comment-edited")).toHaveCount(0);
+    // Each fold toggle says which comment it folds.
+    await expect(first.getByTestId("comment-fold")).toHaveAccessibleName("Fold comment 1 of 2");
+    await expect(second.getByTestId("comment-fold")).toHaveAccessibleName("Fold comment 2 of 2");
   });
 
   test("Fold a long comment: only its first line shows, the other is unchanged, and the fold survives a reload", async ({ page }) => {
