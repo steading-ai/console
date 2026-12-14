@@ -157,6 +157,13 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
 /* The graph's side panel (console#51): anything reached by Tab (a link, a
    button, a wide code block the browser makes focusable) scrolls into view
    below the sticky parts, not under them. */
+/* A tab of the focused node's panel (console#108): its own content keeps
+   clear of the header and the tab strip, which --panel-head here counts.
+   Before the section rule, which has the same specificity: inside one of
+   the Dependency tab's sections, its heading counts too. */
+.panel-tab * {
+  scroll-margin-top: var(--panel-head, 0px);
+}
 .panel-section-body * {
   scroll-margin-top: calc(var(--panel-head, 0px) + var(--section-head, 0px));
 }

@@ -44,7 +44,8 @@ import {
   type GraphFilter,
 } from "@/domain/filter";
 import { FilterPanel } from "@/components/graph/FilterPanel";
-import { FilterResults } from "@/components/graph/FilterResults";
+import { FilterResults, type MatchedIn } from "@/components/graph/FilterResults";
+import { PanelTabs, parsePanelTab, tabId, tabPanelId, type PanelTab } from "@/components/graph/PanelTabs";
 import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { useNodeDetail, useProjectComments, useProjectGraph, useProjects } from "@/services/skift/graph";
@@ -89,6 +90,17 @@ interface Search extends FilterSearch {
   hl?: string;
   hlBody?: true;
   hlComments?: true;
+  // Where the reader asked to open the carried search's match: the body or
+  // a comment line of a search result, double-clicked (console#108).
+  hlIn?: MatchedIn;
+  // The reader picked a tab on this search's visit: the address's tab wins,
+  // and Back or a reload doesn't open at the match again.
+  hlSeen?: true;
+  // The focused node's panel tab (console#108); Body when left out. Kept
+  // as the focus moves, so a reader walking the dependencies stays on them.
+  // Not "tab": the run step page's own tab param shares the router's
+  // search type, which links between run pages pass through whole.
+  nodeTab?: PanelTab;
 }
 
 const flag = (v: unknown): true | undefined => (v === true || v === "1" || v === 1 ? true : undefined);
@@ -108,6 +120,9 @@ export const Route = createFileRoute("/projects/$slug/")({
     hl: ["string", "number", "boolean"].includes(typeof s.hl) && String(s.hl).trim() !== "" ? String(s.hl) : undefined,
     hlBody: flag(s.hlBody),
     hlComments: flag(s.hlComments),
+    hlIn: s.hlIn === "body" || s.hlIn === "comments" ? s.hlIn : undefined,
+    hlSeen: flag(s.hlSeen),
+    nodeTab: parsePanelTab(s.nodeTab),
     ...parseFilterSearch(s),
   }),
   component: ProjectPage,
@@ -123,6 +138,8 @@ function withoutFilter(s: Search): Search {
   delete out.hl;
   delete out.hlBody;
   delete out.hlComments;
+  delete out.hlIn;
+  delete out.hlSeen;
   return out;
 }
 
@@ -325,20 +342,37 @@ function ProjectPage() {
   // the panel to highlight; any other focus drops it.
   // Only from a hit of the whole filter, as it stands when the focus is made
   // (pending text written first): a highlight marks a hit (console#84).
-  const focusNumber = (n: number | undefined) =>
+  const focusNumber = (n: number | undefined, at?: MatchedIn) =>
     void flushText().then(() =>
       navigate({
         search: (s) => {
           const target = n ? byNumber.get(n) : undefined;
           const hit = !!graph && !!target && matches(target, filterFromSearch(s), { graph, comments });
-          return { ...withoutFilter(s), focus: n, ...(hit ? carriedSearch(s) : {}) };
+          const carried = hit ? carriedSearch(s) : {};
+          const out: Search = { ...withoutFilter(s), focus: n, ...carried, ...(at && carried.hl ? { hlIn: at } : {}) };
+          // The whole project has no tabs, and filter mode searches it: so
+          // clearing the focus drops the tab, and a node focused from filter
+          // mode starts on Body unless a match opens another.
+          if (!n || s.filter) delete out.nodeTab;
+          return out;
         },
       }),
     );
-  const focusOn = (id: string | undefined) => {
+  const focusOn = (id: string | undefined, at?: MatchedIn) => {
     const n = id ? graph?.nodes.get(id) : undefined;
-    focusNumber(n ? Number(n.number) : undefined);
+    focusNumber(n ? Number(n.number) : undefined, at);
   };
+  // The tab is in the address (a reload or a shared link keeps it), but
+  // switching tabs replaces the history entry rather than adding one: Back
+  // goes to the node before, on the tab last left there, not through every
+  // tab looked at on this one.
+  // A pick on a search's visit is marked (hlSeen), so Back or a reload of
+  // this entry shows the reader's tab, not the match's again.
+  const setTab = (tab: PanelTab, picked = false) =>
+    void navigate({
+      search: (s) => ({ ...s, nodeTab: tab === "body" ? undefined : tab, hlSeen: s.hl && (picked || s.hlSeen) ? true : undefined }),
+      replace: true,
+    });
   // Asking for the cursor in the filter's text box: set by an explicit open
   // (the button, "/"), taken once by the text box. Coming back to filter
   // mode by Back doesn't move the cursor.
@@ -376,14 +410,25 @@ function ProjectPage() {
     void navigate({
       search: (s) => {
         const here = filterToSearch(filterFromSearch(s));
-        return { ...withoutFilter(s), focus: undefined, filter: true, ...(Object.keys(here).length ? here : lastFilter.get(slug)) };
+        // Filter mode sets the focus aside, and with it the focus's tab.
+        const out: Search = { ...withoutFilter(s), focus: undefined, filter: true, ...(Object.keys(here).length ? here : lastFilter.get(slug)) };
+        delete out.nodeTab;
+        return out;
       },
     });
   };
   // Closing returns to the whole project: a focus a hand-made link carried
   // alongside filter mode was set aside, not chosen.
   const closeFilter = () =>
-    void flushText().then(() => navigate({ search: (s) => ({ ...withoutFilter(s), focus: open ? undefined : s.focus }) }));
+    void flushText().then(() =>
+      navigate({
+        search: (s) => {
+          const out: Search = { ...withoutFilter(s), focus: open ? undefined : s.focus };
+          if (!out.focus) delete out.nodeTab;
+          return out;
+        },
+      }),
+    );
   // Reset drops text still waiting to reach the address, too.
   const [cancelText, setCancelText] = useState(0);
   const resetFilter = () => {
@@ -523,7 +568,7 @@ function ProjectPage() {
           <Legend ref={legendRef} />
         </div>
         {graph && (
-          <aside ref={panelRef} data-testid="graph-panel" data-graph-panel className="hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
+          <aside ref={panelRef} data-testid="graph-panel" data-graph-panel className="@container hidden w-80 shrink-0 overflow-y-auto border-l border-border bg-surface md:block">
             <CollapsedSections>
             <RowPreview.Provider value={rowPreview}>
             {open ? (
@@ -552,7 +597,7 @@ function ProjectPage() {
                       comments={comments}
                       current={drawnHit(located?.id)}
                       onLocate={locate}
-                      onOpen={focusOn}
+                      onOpen={(id, at) => focusOn(id, at)}
                       onHover={setHovered}
                       onFocusRow={setFocusedRow}
                       onShow={showHidden}
@@ -567,7 +612,9 @@ function ProjectPage() {
                 node={focusNode}
                 chain={chain}
                 onFocus={focusOn}
-                search={search.hl ? { query: search.hl, body: !!search.hlBody, comments: !!search.hlComments } : undefined}
+                search={search.hl ? { query: search.hl, body: !!search.hlBody, comments: !!search.hlComments, in: search.hlIn, seen: !!search.hlSeen } : undefined}
+                tab={search.nodeTab}
+                onTab={setTab}
               />
             ) : (
               <SummaryPanel graph={graph} shown={(grouping?.ids ?? ids).size} onFocus={focusOn} />
@@ -933,11 +980,13 @@ function useNodeHead(nodeId: string) {
     ro.observe(panel, { box: "border-box" });
     return () => ro.disconnect();
   }, [nodeId]);
+  // What sticks at the top: the name, and the rest unless compact.
+  const height = layout.compact ? sizes.name : sizes.name + sizes.rest;
   const style = {
     "--head-name": `${sizes.name}px`,
-    "--panel-head": `${layout.compact ? sizes.name : sizes.name + sizes.rest}px`,
+    "--panel-head": `${height}px`,
   } as CSSProperties;
-  return { name, rest, style, ...layout };
+  return { name, rest, style, height, ...layout };
 }
 
 // The search a focused node was reached from, for its panel to highlight
@@ -946,6 +995,11 @@ interface PanelSearch {
   query: string;
   body: boolean;
   comments: boolean;
+  // Where to open at, when the reader said (a result's body or comment
+  // line); otherwise the first match outside the title.
+  in?: MatchedIn;
+  // The reader already picked a tab on this visit: open at nothing.
+  seen?: boolean;
 }
 
 // What the footer says about skift's stream (console#42): live while it
@@ -976,12 +1030,16 @@ function FocusPanel({
   chain,
   onFocus,
   search,
+  tab,
+  onTab,
 }: {
   graph: ProjectGraph;
   node: Node;
   chain: string[];
   onFocus: (id: string | undefined) => void;
   search?: PanelSearch;
+  tab?: PanelTab;
+  onTab: (tab: PanelTab, picked?: boolean) => void;
 }) {
   const state = nodeState(node);
   const parent = node.parentId ? graph.nodes.get(node.parentId) : undefined;
@@ -1002,6 +1060,18 @@ function FocusPanel({
   const full = detail.data?.node ?? node;
   const created = toMs(full.createdAt);
   const result = state === "done" ? detail.data?.result?.body : undefined;
+  // The tabs this node has: Result once done (shown while its details load,
+  // so a link to it doesn't fall back to Body meanwhile; dropped if they
+  // never arrive, as there is nothing it could show, but kept through a
+  // failed refresh of a read that did), Children for an epic. Body,
+  // Dependency and Comments always.
+  const tabs: PanelTab[] = [
+    "body",
+    ...(state === "done" && !(detail.isError && !detail.data) && (!detail.data || result) ? (["result"] as const) : []),
+    ...(children.length > 0 ? (["children"] as const) : []),
+    "dependency",
+    "comments",
+  ];
   const comments = detail.data?.comments ?? [];
   const head = useNodeHead(node.id);
   const { tall, compact } = head;
@@ -1030,35 +1100,78 @@ function FocusPanel({
     marked && searchTerms(marked.query).some((t) => namesNode(node, t)) ? '[data-testid="node-reference"]' : undefined,
   );
   // And the panel opens at the first match, once per focus from a search,
-  // once the node's description and comments have arrived: a match only in a
-  // long description or a late comment is in view without scrolling for it.
-  // One in the title is in view already. It lands just under the sticky
-  // header and the section's heading, measured as they are drawn (not their
-  // CSS offsets, console#51: a node whose details are cached, Back then
-  // Forward, scrolls on its first render, before those are set), so a
+  // once the node's body and comments have arrived: a match only in a long
+  // body or a late comment is in view without looking for it. One in the
+  // title is in view already. It lands just under the sticky header, the
+  // tab strip and any section heading, measured as they are drawn (not
+  // their CSS offsets, console#51: a node whose details are cached, Back
+  // then Forward, scrolls on its first render, before those are set), so a
   // resized panel is fine. Refreshes leave the reader's place alone, failed
   // ones included: only another node or another search opens it again.
-  const visit = search ? `${node.id}|${search.query}|${search.body}|${search.comments}` : "";
-  // The section the source says holds the first match outside the title
-  // shows unfolded from its first render (Section's open). Once drawn, the
-  // match is looked for in the rendered text, which is what is marked: if
-  // the section holds it, the unfold is kept as the reader's own (not on a
-  // phone, where the panel isn't shown); if not (a word only in a link's
-  // address, say), the reader's fold returns and nothing is kept.
+  const visit = search ? `${node.id}|${search.query}|${search.body}|${search.comments}|${search.in ?? ""}` : "";
+  // The tab the source says holds the first match outside the title shows
+  // from its first render (console#108; before, its section unfolded).
+  // Once drawn, the match is looked for in the rendered text, which is what
+  // is marked: if the tab holds it, the tab is kept as the reader's own,
+  // into the address (not on a phone, where the panel isn't shown); if not
+  // (a word only in a link's address, say), the reader's tab returns.
+  // Where the reader asked, if the text matches there; otherwise the first
+  // match's field, which opens nothing when it is the title.
   const [first] = match?.fields ?? [];
-  const revealIn = first?.field === "body" ? "description" : first?.field === "comment" ? "comments" : undefined;
-  const [descriptionFolded, toggleDescription] = useCollapsed("description");
-  const [commentsFolded, toggleComments] = useCollapsed("comments");
+  const asked = search?.in && match?.fields.some((f) => f.field === (search.in === "body" ? "body" : "comment")) ? search.in : undefined;
+  const revealIn: PanelTab | undefined = asked ?? (first?.field === "body" ? "body" : first?.field === "comment" ? "comments" : undefined);
   const [settled, setSettled] = useState<string | undefined>();
+  // The tab an opening settled on, until the address says so too.
+  const [kept, setKept] = useState<{ visit: string; tab: PanelTab }>();
   const [seenVisit, setSeenVisit] = useState(visit);
   if (seenVisit !== visit) {
     setSeenVisit(visit);
     setSettled(undefined);
+    setKept(undefined);
   }
-  const opening = revealIn && settled !== visit ? revealIn : undefined;
+  const opening = revealIn && settled !== visit && !search?.seen ? revealIn : undefined;
+  const wanted = opening ?? (kept?.visit === visit ? kept.tab : undefined) ?? tab ?? "body";
+  // A tab this node lacks (Children on a leaf, Result on an open node)
+  // shows Body, the address left as it is for the next node.
+  const shown = tabs.includes(wanted) ? wanted : "body";
+  // A pick settles the visit, whether or not the opening knows its tab yet
+  // (a match only in a comment is known once the details arrive).
+  const pickTab = (t: PanelTab) => {
+    if (search) setSettled(visit);
+    setKept(undefined);
+    onTab(t, !!search);
+  };
   const loaded = detail.data !== undefined;
   const scrolledFor = useRef("");
   const scrollKey = marked && loaded ? visit : "";
+  // The tab strip sticks under the header, and the sections in a tab stick
+  // under both: measured, as the header is.
+  const strip = useRef<HTMLDivElement>(null);
+  const [stripHeight, setStripHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const measure = () => setStripHeight(el.getBoundingClientRect().height);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el, { box: "border-box" });
+    return () => ro.disconnect();
+  }, []);
+  // Another tab starts at its top: if the panel was scrolled past where the
+  // tabs begin, it comes back to just under the strip. The header stays
+  // where it was otherwise, so the strip doesn't jump.
+  const tabPanel = useRef<HTMLDivElement>(null);
+  const lastShown = useRef(shown);
+  useLayoutEffect(() => {
+    if (lastShown.current === shown) return;
+    lastShown.current = shown;
+    const el = tabPanel.current;
+    const scroller = el?.closest<HTMLElement>("[data-graph-panel]");
+    if (!el || !scroller) return;
+    const under = scroller.getBoundingClientRect().top + head.height + stripHeight;
+    const gap = el.getBoundingClientRect().top - under;
+    if (gap < 0) scroller.scrollTop += gap;
+  }, [shown, head.height, stripHeight]);
   // Another node, or another search, opens at its match again, a return to
   // an earlier one included. Before the scroll below, so a visit that
   // changes and can scroll in the same render does.
@@ -1071,42 +1184,44 @@ function FocusPanel({
     const scroller = root?.closest<HTMLElement>("[data-graph-panel]");
     if (!root || !scroller || !marked) return;
     scrolledFor.current = scrollKey;
-    const hit = firstMatch(root, markedIn, marked.query);
+    // Opening a tab, the match looked for is that tab's first: a title hit
+    // above it doesn't count, the reader asked for the body or a comment.
+    const where = opening === "body" ? '[data-testid="node-body"]' : opening === "comments" ? '[data-testid="comment-body"]' : markedIn;
+    const hit = firstMatch(root, where, marked.query);
     const at = hit?.startContainer.parentElement;
-    // Keep the unfold the opening made, if the match is in that section.
+    // The visit settles once its details are drawn, whatever opened: a
+    // later change (a live edit moving the first match out of the title)
+    // doesn't open anything then.
+    if (!opening) setSettled(visit);
+    // Keep the tab the opening chose, if the match is in it.
     if (opening) {
-      const holds = !!at?.closest(`#panel-section-${opening}`);
-      const shown = scroller.offsetParent !== null;
-      if (holds && shown) {
-        if (opening === "description" && descriptionFolded) toggleDescription();
-        if (opening === "comments" && commentsFolded) toggleComments();
+      const holds = !!at?.closest(`#${tabPanelId(opening)}`);
+      const shownOnScreen = scroller.offsetParent !== null;
+      if (holds && shownOnScreen) {
+        setKept({ visit, tab: opening });
+        onTab(opening);
       }
       setSettled(visit);
     }
     if (!hit || !at || at.closest('[data-testid="node-detail"]')) return;
     const go = () => {
       let margin = 0;
-      for (const el of root.querySelectorAll<HTMLElement>('[data-testid="node-detail"], [data-testid="node-detail-more"]'))
+      for (const el of root.querySelectorAll<HTMLElement>('[data-testid="node-detail"], [data-testid="node-detail-more"], [data-testid="panel-tab-strip"]'))
         if (getComputedStyle(el).position === "sticky") margin += el.getBoundingClientRect().height;
       margin += at.closest("section")?.querySelector("header")?.getBoundingClientRect().height ?? 0;
       scroller.scrollTop += hit.getBoundingClientRect().top - scroller.getBoundingClientRect().top - margin - 8;
     };
-    // A match in a section folded after all (not the one the source
-    // pointed to) unfolds as the browser's find-in-page does.
-    const folded = at.closest<HTMLElement>("[hidden]");
-    if (!folded) return go();
-    folded.dispatchEvent(new Event("beforematch"));
-    let frames = 0;
-    const wait = () => (!folded.hasAttribute("hidden") || ++frames > 10 ? go() : requestAnimationFrame(wait));
-    requestAnimationFrame(wait);
+    // Body and Comments, the tabs a match opens, don't fold.
+    go();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollKey]);
   // Details arrived and the node is no hit after all (a stale or hand-made
   // link), or they failed to arrive at all: nothing to open at, so the
-  // reader's fold returns.
+  // reader's tab returns.
   useEffect(() => {
     if (opening && ((loaded && !marked) || (!loaded && detail.isError))) setSettled(visit);
   }, [loaded, marked, opening, visit, detail.isError]);
+  const tabStyle = { "--panel-head": `${head.height + stripHeight}px` } as CSSProperties;
   return (
     <div ref={panel} style={head.style}>
       {/* The node's name: always stuck at the top. */}
@@ -1169,57 +1284,106 @@ function FocusPanel({
           </div>
         )}
       </div>
-      {full.body && (
-        <Section id="description" title="Description" open={opening === "description"} onSettle={() => setSettled(visit)}>
-          <div data-testid="node-body" className="px-1.5 text-xs leading-relaxed text-text">
-            <Markdown text={full.body} />
+      {/* The tabs: stuck beneath the header, whatever it pins. */}
+      <div
+        ref={strip}
+        data-testid="panel-tab-strip"
+        className="sticky z-20 bg-surface pt-1"
+        style={{ top: "var(--panel-head)" }}
+      >
+        <PanelTabs
+          tabs={tabs}
+          selected={shown}
+          counts={{ children: children.length, comments: loaded ? comments.length : undefined }}
+          onSelect={pickTab}
+        />
+      </div>
+      <div
+        ref={tabPanel}
+        id={tabPanelId(shown)}
+        role="tabpanel"
+        aria-labelledby={tabId(shown)}
+        data-testid="panel-tabpanel"
+        data-tab={shown}
+        // In the Tab order, as the tabs pattern asks: a body of plain text
+        // has nothing else to stop on.
+        tabIndex={0}
+        className="panel-tab"
+        style={tabStyle}
+      >
+        {shown === "body" && (
+          <div className="px-4 pt-2.5 pb-3">
+            {full.body ? (
+              <div data-testid="node-body" className="text-xs leading-relaxed text-text">
+                <Markdown text={full.body} />
+              </div>
+            ) : (
+              // The graph's own read carries the body: none there is none.
+              <p data-testid="node-body-empty" className="text-xs text-faint">
+                No body.
+              </p>
+            )}
           </div>
-        </Section>
-      )}
-      {result && (
-        <Section id="result" title="Result">
-          <div data-testid="node-result" className="px-1.5 text-xs leading-relaxed text-text">
-            <Markdown text={result} />
+        )}
+        {shown === "result" && (
+          <div className="px-4 pt-2.5 pb-3">
+            {result ? (
+              <div data-testid="node-result" className="text-xs leading-relaxed text-text">
+                <Markdown text={result} />
+              </div>
+            ) : (
+              <p className="text-xs text-faint">{loaded ? "No result." : "Loading…"}</p>
+            )}
           </div>
-        </Section>
-      )}
-      <Section id="waits-on" title="Waits on" count={blockers.length} hint="open nodes it is held up by, directly or through others">
-        <HeldList graph={graph} held={blockers} onFocus={onFocus} empty="Nothing open: no blocker stands in its way." />
-      </Section>
-      <Section id="unblocks" title="Finishing it unblocks" count={frees.length} hint="dependents left with no other open blocker">
-        <List graph={graph} ids={frees} onFocus={onFocus} empty="Nothing on its own." />
-      </Section>
-      <Section id="waited-on-by" title="Waited on by" count={waiting.length} hint="open nodes held up by it, directly or through others">
-        <HeldList graph={graph} held={waiting} onFocus={onFocus} empty="Nothing open waits on it." />
-      </Section>
-      {chain.length > 1 && (
-        <Section id="chain" title={`Longest open chain · ${chain.length - 1} step${chain.length === 2 ? "" : "s"} before it`} hint="the most nodes that still have to finish one after another">
-          <List graph={graph} ids={chain.slice(0, -1)} onFocus={onFocus} empty="" />
-        </Section>
-      )}
-      {children.length > 0 && (
-        <Section id="children" title="Children" count={children.length}>
-          <List graph={graph} ids={children} onFocus={onFocus} empty="" />
-        </Section>
-      )}
-      {comments.length > 0 && (
-        <Section id="comments" title="Comments" count={comments.length} open={opening === "comments"} onSettle={() => setSettled(visit)}>
-          <ol data-testid="node-comments" className="flex flex-col gap-2 px-1.5">
-            {comments.map((c) => (
-              <li key={c.id} className={cn("rounded-md border border-border px-2.5 py-1.5", c.resolvedAt && "opacity-70")}>
-                <div className="flex items-center gap-2 text-[11px] text-faint">
-                  <Principal id={c.author} />
-                  {c.revisions.length > 1 && <span>edited</span>}
-                  {c.resolvedAt && <span className="ml-auto text-state-done">resolved</span>}
-                </div>
-                <div data-testid="comment-body" className="mt-0.5 text-xs leading-relaxed text-text">
-                  <Markdown text={c.body} />
-                </div>
-              </li>
-            ))}
-          </ol>
-        </Section>
-      )}
+        )}
+        {shown === "children" && (
+          <div data-testid="node-children" className="px-3 pt-1.5 pb-3">
+            <List graph={graph} ids={children} onFocus={onFocus} empty="" />
+          </div>
+        )}
+        {shown === "dependency" && (
+          <>
+            <Section id="waits-on" title="Waits on" count={blockers.length} hint="open nodes it is held up by, directly or through others">
+              <HeldList graph={graph} held={blockers} onFocus={onFocus} empty="Nothing open: no blocker stands in its way." />
+            </Section>
+            <Section id="unblocks" title="Finishing it unblocks" count={frees.length} hint="dependents left with no other open blocker">
+              <List graph={graph} ids={frees} onFocus={onFocus} empty="Nothing on its own." />
+            </Section>
+            <Section id="waited-on-by" title="Waited on by" count={waiting.length} hint="open nodes held up by it, directly or through others">
+              <HeldList graph={graph} held={waiting} onFocus={onFocus} empty="Nothing open waits on it." />
+            </Section>
+            {chain.length > 1 && (
+              <Section id="chain" title={`Longest open chain · ${chain.length - 1} step${chain.length === 2 ? "" : "s"} before it`} hint="the most nodes that still have to finish one after another">
+                <List graph={graph} ids={chain.slice(0, -1)} onFocus={onFocus} empty="" />
+              </Section>
+            )}
+          </>
+        )}
+        {shown === "comments" && (
+          <div className="px-4 pt-2.5 pb-3">
+            {comments.length > 0 ? (
+              <ol data-testid="node-comments" className="flex flex-col gap-2">
+                {comments.map((c) => (
+                  <li key={c.id} className={cn("rounded-md border border-border px-2.5 py-1.5", c.resolvedAt && "opacity-70")}>
+                    <div className="flex items-center gap-2 text-[11px] text-faint">
+                      <Principal id={c.author} />
+                      {c.revisions.length > 1 && <span>edited</span>}
+                      {c.resolvedAt && <span className="ml-auto text-state-done">resolved</span>}
+                    </div>
+                    <div data-testid="comment-body" className="mt-0.5 text-xs leading-relaxed text-text">
+                      <Markdown text={c.body} />
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p data-testid="node-comments-empty" className="text-xs text-faint">
+                {loaded ? "No comments yet." : detail.isError ? "Couldn't read the details." : "Loading…"}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
