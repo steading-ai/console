@@ -12,24 +12,49 @@ export function foldComment(ids: string[], id: string): string[] {
 }
 
 // A comment's first line of text, for its folded preview: read as a person
-// would see it rendered, not as Markdown. Blank lines, code fences and a
-// table's separator row are passed over; the leading heading, list and
-// quote marks (nested ones too) dropped; images and links show their text;
-// emphasis, strike and code marks go; a table row's cells are spaced. ""
-// for a body with no text.
+// would see it rendered, not as Markdown. Passed over: blank lines, code
+// fences, thematic breaks (---, ***, ___) and a table's separator row.
+// Dropped: leading heading, list, task-box and quote marks (nested ones
+// too) and a heading's closing #s; emphasis, strike and code marks, in
+// matched pairs only, so a word's own _ or * stays. Images, links (inline,
+// with nested parentheses, and by reference) and autolinks show their
+// text; a table row's cells are spaced; backslash escapes show the
+// character. "" for a body with no text.
 const leading = /^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/;
+const skip = [
+  /^\s*$/,
+  /^\s*(`{3,}|~{3,})/,
+  /^\s*([-*_])(\s*\1){2,}\s*$/,
+  /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/,
+];
+// Escaped characters are set aside while marks are stripped, then put back.
+const ESC = "";
 export function firstLine(body: string): string {
   for (const raw of body.split("\n")) {
-    if (raw.trim() === "" || /^\s*(`{3,}|~{3,})/.test(raw) || /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(raw)) continue;
-    let line = raw;
-    while (leading.test(line)) line = line.replace(leading, "");
+    if (skip.some((r) => r.test(raw))) continue;
+    const escaped: string[] = [];
+    let line = raw.replace(/\\([\\`*_{}[\]()#+\-.!~|>])/g, (_, ch: string) => `${ESC}${escaped.push(ch) - 1}${ESC}`);
+    let heading = false;
+    while (leading.test(line)) {
+      heading ||= /^\s*#/.test(line);
+      line = line.replace(leading, "");
+    }
+    if (heading) line = line.replace(/\s+#+\s*$/, "");
+    line = line.replace(/^\[[ xX]\]\s+/, "");
     if (/^\s*\|/.test(line)) line = line.split("|").map((c) => c.trim()).filter(Boolean).join(" ");
+    const target = String.raw`\((?:[^()]|\([^()]*\))*\)`;
     line = line
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/(\*\*|__|~~|`)/g, "")
-      .replace(/(^|[^\w*])[*_](?=\S)/g, "$1")
-      .replace(/(\S)[*_](?=[^\w*]|$)/g, "$1")
+      .replace(new RegExp(String.raw`!\[([^\]]*)\]` + target, "g"), "$1")
+      .replace(new RegExp(String.raw`\[([^\]]*)\]` + target, "g"), "$1")
+      .replace(/\[([^\]]*)\]\[[^\]]*\]/g, "$1")
+      .replace(/<((?:https?|mailto):[^>\s]+)>/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/~~(\S(?:.*?\S)?)~~/g, "$1")
+      .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
+      .replace(/(^|[^\w])__(\S(?:.*?\S)?)__(?!\w)/g, "$1$2")
+      .replace(/(^|[^\w*])\*(\S(?:.*?\S)?)\*(?![\w*])/g, "$1$2")
+      .replace(/(^|[^\w])_(\S(?:.*?\S)?)_(?!\w)/g, "$1$2")
+      .replace(new RegExp(`${ESC}(\\d+)${ESC}`, "g"), (_, i: string) => escaped[Number(i)])
       .trim();
     if (line !== "") return line;
   }

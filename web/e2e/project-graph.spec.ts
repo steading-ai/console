@@ -6457,9 +6457,15 @@ test.describe("a folded dependency list's state", () => {
 // edited, and folds on its own.
 test.describe("comment dates and folds", () => {
   const project = `${slug}-comments`;
-  const n = {} as Record<"talky" | "found", Filed>;
+  const n = {} as Record<"talky" | "found" | "codeOnly", Filed>;
   const words = Array.from({ length: 50 }, (_, i) => `word${i}`).join(" ");
   type Shown = { id: string; body: string; author: string; revisions?: { created_at: string }[] };
+  // A wire time in milliseconds as the panel reads it (toMs: microseconds
+  // rounded to the millisecond), not as Date.parse does (truncated).
+  const wireMs = (t: string) => {
+    const [whole, frac = "0"] = t.replace(/Z$/, "").split(".");
+    return Date.parse(`${whole}Z`) + Math.round(Number(`0.${frac}`) * 1000);
+  };
   const commentsOf = (f: Filed): Shown[] => {
     const shown = skift(["node", "show", f.reference, "-p", project]) as { comments?: Shown[] };
     return shown.comments ?? [];
@@ -6476,13 +6482,22 @@ test.describe("comment dates and folds", () => {
     n.talky = create("talky", undefined, project);
     skift(["comment", n.talky.reference, `First line of the first comment.\n\n${words}\n\n${words}`, "-p", project]);
     skift(["comment", n.talky.reference, `First line of the second comment.\n\n${words}\n\n${words}`, "-p", project]);
+    // Edited twice, a moment apart: the last edit's time is the newest
+    // revision's, not the oldest's.
     const [firstComment] = commentsOf(n.talky);
-    execFileSync("skift", ["patch", "apply", "-", "--socket", state.skiftSocket, "-o", "json"], {
-      input: JSON.stringify({ project, ops: [{ edit_comment: { comment_id: firstComment.id, body: `First line of the first comment, edited.\n\n${words}\n\n${words}` } }] }),
-    });
+    const editTo = (body: string) =>
+      execFileSync("skift", ["patch", "apply", "-", "--socket", state.skiftSocket, "-o", "json"], {
+        input: JSON.stringify({ project, ops: [{ edit_comment: { comment_id: firstComment.id, body } }] }),
+      });
+    editTo(`First line of the first comment, edited once.\n\n${words}`);
+    execFileSync("sleep", ["0.3"]);
+    editTo(`First line of the first comment, edited.\n\n${words}\n\n${words}`);
     // A comment holding a word to search for, past its first line.
     n.found = create("found", undefined, project);
     skift(["comment", n.found.reference, `An opening line.\n\n${words} a kestrel ${words}`, "-p", project]);
+    // A comment with no text to preview: only an empty code block.
+    n.codeOnly = create("code only", undefined, project);
+    skift(["comment", n.codeOnly.reference, "```\n```", "-p", project]);
   });
 
   // skift serves no creation time for a comment: it is read from its id, a
@@ -6504,10 +6519,13 @@ test.describe("comment dates and folds", () => {
     await expect(first.getByTestId("comment-created")).toHaveAttribute("title", await exact(page, ulid(c1.id)));
     // To the millisecond: the time is the id's, not when the panel drew it.
     await expect(first.getByTestId("comment-created")).toHaveAttribute("datetime", new Date(ulid(c1.id)).toISOString());
-    // Edited once: when, from its revision.
+    // Edited twice: when, from its newest revision.
+    const newest = wireMs(c1.revisions!.at(-1)!.created_at);
+    expect(c1.revisions).toHaveLength(2);
+    expect(newest).not.toBe(wireMs(c1.revisions![0].created_at));
     await expect(first.getByTestId("comment-edited")).toHaveText("· edited just now");
-    await expect(first.getByTestId("comment-edited-at")).toHaveAttribute("title", await exact(page, Date.parse(c1.revisions![0].created_at)));
-    await expect(first.getByTestId("comment-edited-at")).toHaveAttribute("datetime", new Date(Date.parse(c1.revisions![0].created_at)).toISOString());
+    await expect(first.getByTestId("comment-edited-at")).toHaveAttribute("title", await exact(page, newest));
+    await expect(first.getByTestId("comment-edited-at")).toHaveAttribute("datetime", new Date(newest).toISOString());
     await expect(first.getByTestId("comment-body")).toContainText("First line of the first comment, edited.");
     // Never edited: no edit time.
     await expect(second.getByTestId("comment-created")).toHaveAttribute("datetime", new Date(ulid(c2.id)).toISOString());
@@ -6579,5 +6597,17 @@ test.describe("comment dates and folds", () => {
     await body.evaluate((el) => el.dispatchEvent(new Event("beforematch")));
     await expect(items(page).first()).toHaveAttribute("data-folded", "false");
     await expect(body).toBeVisible();
+  });
+
+  test("a comment with no text to preview folds to its header alone", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    await page.evaluate(() => localStorage.removeItem("steading.graph.foldedComments"));
+    await open(page, n.codeOnly);
+    const item = items(page).first();
+    await item.getByTestId("comment-fold").click();
+    await expect(item).toHaveAttribute("data-folded", "true");
+    await expect(item.getByTestId("comment-preview")).toHaveCount(0);
+    await expect(item.getByTestId("comment-body")).toBeHidden();
+    await expect(item.getByTestId("comment-created")).toBeVisible();
   });
 });

@@ -38,6 +38,30 @@ describe("firstLine", () => {
     expect(firstLine("snake_case_name and 2*3*4")).toBe("snake_case_name and 2*3*4");
   });
 
+  it("passes over thematic breaks", () => {
+    expect(firstLine("***\ntext after")).toBe("text after");
+    expect(firstLine("* * *\n___\n- - -\nafter the rules")).toBe("after the rules");
+    expect(firstLine("***")).toBe("");
+  });
+
+  it("reads escapes, closing heading marks, reference links, autolinks, nested parentheses and task boxes", () => {
+    expect(firstLine("\\*not emphasis\\*")).toBe("*not emphasis*");
+    expect(firstLine("a \\_b\\_ c")).toBe("a _b_ c");
+    expect(firstLine("## Heading ##")).toBe("Heading");
+    expect(firstLine("[ref text][r]")).toBe("ref text");
+    expect(firstLine("see <https://a.b/c>")).toBe("see https://a.b/c");
+    expect(firstLine("[link](http://a.com/(paren)) after")).toBe("link after");
+    expect(firstLine("- [ ] task item")).toBe("task item");
+    expect(firstLine("- [x] done item")).toBe("done item");
+  });
+
+  it("strips emphasis only in matched pairs, leaving a word's own marks", () => {
+    expect(firstLine("file_name_ here")).toBe("file_name_ here");
+    expect(firstLine("under_score_")).toBe("under_score_");
+    expect(firstLine("a lone * star and _ underscore")).toBe("a lone * star and _ underscore");
+    expect(firstLine("**bold _and italic_**")).toBe("bold and italic");
+  });
+
   it("is empty for a body with no text", () => {
     expect(firstLine("   \t\n\n  ")).toBe("");
   });

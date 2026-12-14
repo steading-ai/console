@@ -94,7 +94,7 @@ function CommentItem({ comment: c, at, folded, onFold }: { comment: Comment; at:
           </time>
         )}
         {lastEdit && (
-          <span data-testid="comment-edited">
+          <span data-testid="comment-edited" className="whitespace-nowrap">
             · edited
             {edited > 0 && (
               <>
