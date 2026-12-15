@@ -575,7 +575,20 @@ function ProjectPage() {
         </div>
         {graph && (
           <PanelFrame panel={panelWidth}>
-          <aside ref={panelRef} id="graph-panel" data-testid="graph-panel" data-graph-panel className="@container h-full w-full overflow-y-auto border-l border-border bg-surface">
+          {/* A column: the content, then the footer (console#118), which
+              sticks to the panel's bottom while the content scrolls under
+              it and sits at the bottom when there is little to show. The
+              panel stays the one scroll container everything measures; its
+              bottom scroll padding keeps a match scrolled into view from
+              landing under the footer. */}
+          <aside
+            ref={panelRef}
+            id="graph-panel"
+            data-testid="graph-panel"
+            data-graph-panel
+            className="@container flex h-full w-full flex-col overflow-y-auto scroll-pb-10 border-l border-border bg-surface"
+          >
+            <div className="shrink-0">
             <CollapsedSections>
             <RowPreview.Provider value={rowPreview}>
             {open ? (
@@ -628,9 +641,8 @@ function ProjectPage() {
             )}
             </RowPreview.Provider>
             </CollapsedSections>
-            <div className="border-t border-border px-4 py-2 text-[10px] text-faint" data-testid="graph-footer">
-              read {dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "—"}, <StreamState />
             </div>
+            <PanelFooter read={dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "—"} />
           </aside>
           </PanelFrame>
         )}
@@ -1070,12 +1082,30 @@ interface PanelSearch {
   seen?: boolean;
 }
 
+// The panel's footer (console#118): when the graph was read and how
+// skift's stream stands. It sticks to the panel's bottom, and stays one
+// line so its height is what the panel's bottom scroll padding allows for:
+// a long locale time or a large font cuts it, with the whole as its
+// tooltip, rather than wrapping it under content scrolled into view.
+function PanelFooter({ read }: { read: string }) {
+  const { label } = useStreamState();
+  return (
+    <div
+      data-testid="graph-footer"
+      title={`read ${read}, ${label}`}
+      className="sticky bottom-0 z-20 mt-auto shrink-0 truncate border-t border-border bg-surface px-4 py-2 text-[10px] text-faint"
+    >
+      read {read}, <StreamState />
+    </div>
+  );
+}
+
 // What the footer says about skift's stream (console#42): live while it
 // holds a position, reconnecting while it is down (changes made meanwhile
 // arrive once it is back), unreachable while it has never connected, and
 // resynced for a moment after its cursor was refused and everything was
 // read again.
-function StreamState() {
+function useStreamState() {
   const { ready, stale, resynced } = useSkiftWatchState();
   const state = stale ? (ready ? "reconnecting" : "unreachable") : resynced ? "resynced" : ready ? "live" : "connecting";
   const [label, tone] = {
@@ -1085,6 +1115,11 @@ function StreamState() {
     live: ["live", "text-ok"],
     connecting: ["connecting to skift", ""],
   }[state];
+  return { state, label, tone };
+}
+
+function StreamState() {
+  const { state, label, tone } = useStreamState();
   return (
     <span data-testid="stream-state" data-state={state} className={tone}>
       {label}
