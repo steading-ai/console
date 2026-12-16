@@ -348,12 +348,14 @@ const MIN_ZOOM = 0.1;
 // constant: a fresh array each render would make React Flow re-bind its
 // pan and zoom handlers on every render.
 const PAN_ON_DRAG = [1];
-// A move end that comes sooner than this after the user's last wheel
-// event is a stray, not the end of their gesture: React Flow ends a scroll
-// pan or a pinch 150ms after its last wheel, and with panOnScroll it
-// delays every other end (a fit's, a glide's, the other gesture kind's)
-// by 150ms too, so those can land mid-gesture (console#119).
-const WHEEL_GESTURE_QUIET_MS = 120;
+// React Flow ends a scroll pan or a pinch this long after its last wheel
+// event. With panOnScroll it delays every other move end by as much (a
+// fit's, a glide's, the other wheel gesture's), and they share timers, so
+// an end can land mid-gesture or replace the gesture's own (console#119).
+// So while the user's gesture runs, a move end only asks whether it is
+// over: it is once no wheel has reached the canvas for this long and no
+// button or finger is down on it.
+const GESTURE_QUIET_MS = 150;
 // Below this zoom a box's header (BOX_HEADER) is shorter than the margin
 // under the legend (FIT_MARGIN), so it barely reaches under the legend if
 // at all: a hits fit that would zoom out further than this to take a
@@ -502,8 +504,14 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   const [cameraMoving, setCameraMoving] = useState(false);
   // Between onMoveStart and onMoveEnd of the user's gesture (console#119).
   const gestureActive = useRef(false);
-  // When the user's last wheel event over the canvas came (performance.now()).
+  // When the user's last wheel event over the canvas itself came
+  // (performance.now()), and which pointers are down on it: what says the
+  // gesture is still going. Its panels (zoom buttons, minimap) don't count.
   const lastWheel = useRef(-Infinity);
+  const pointersDown = useRef(new Set<number>());
+  // The pending check of whether the gesture is over.
+  const settleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(settleTimer.current), []);
   const closePopovers = useCallback(() => {
     noteRest();
     setMoved((m) => m + 1);
@@ -513,18 +521,40 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
-    const noteWheel = () => (lastWheel.current = performance.now());
+    const onCanvas = (e: Event) => e.target instanceof Element && !e.target.closest(".react-flow__panel");
+    const noteWheel = (e: WheelEvent) => {
+      if (onCanvas(e)) lastWheel.current = performance.now();
+    };
+    const press = (e: PointerEvent) => {
+      if (onCanvas(e)) pointersDown.current.add(e.pointerId);
+    };
+    const release = (e: PointerEvent) => pointersDown.current.delete(e.pointerId);
+    const releaseAll = () => pointersDown.current.clear();
     // A pinch is a wheel with ctrlKey; over the canvas's own overlays (the
-    // zoom buttons, the minimap's edges, the legend) React Flow doesn't take
-    // it, and unprevented it would zoom the whole page.
+    // zoom buttons, the minimap's edges, the legend) and its cards'
+    // popovers, which float over it, React Flow doesn't take it, and
+    // unprevented it would zoom the whole page.
     const keepPinch = (e: WheelEvent) => {
       if (e.ctrlKey) e.preventDefault();
     };
+    const keepPinchOnPopover = (e: WheelEvent) => {
+      if (e.ctrlKey && e.target instanceof Element && e.target.closest('[role="tooltip"]')?.querySelector('[data-testid="node-popover"]')) e.preventDefault();
+    };
     el.addEventListener("wheel", noteWheel, { capture: true, passive: true });
+    el.addEventListener("pointerdown", press, { capture: true, passive: true });
+    window.addEventListener("pointerup", release, { capture: true, passive: true });
+    window.addEventListener("pointercancel", release, { capture: true, passive: true });
+    window.addEventListener("blur", releaseAll);
     el.addEventListener("wheel", keepPinch, { passive: false });
+    document.addEventListener("wheel", keepPinchOnPopover, { passive: false });
     return () => {
       el.removeEventListener("wheel", noteWheel, { capture: true });
+      el.removeEventListener("pointerdown", press, { capture: true });
+      window.removeEventListener("pointerup", release, { capture: true });
+      window.removeEventListener("pointercancel", release, { capture: true });
+      window.removeEventListener("blur", releaseAll);
       el.removeEventListener("wheel", keepPinch);
+      document.removeEventListener("wheel", keepPinchOnPopover);
     };
   }, []);
   useSearchHighlights(canvasRef, highlight, graph, hits);
@@ -1009,17 +1039,27 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         closePopovers();
         setCameraMoving(true);
       }}
-      onMoveEnd={(event) => {
-        // While the user's gesture runs, only its own end counts: one with
-        // no input event is a fit's, a glide's or a refresh's, and one soon
-        // after a wheel is a stray from the other wheel gesture kind; the
-        // gesture's real end still comes, 150ms after its last wheel.
-        if (gestureActive.current && (!event || performance.now() - lastWheel.current < WHEEL_GESTURE_QUIET_MS)) return;
+      onMoveEnd={() => {
         // The camera has come to rest: note where the pointer rests, as
         // when a glide ends.
-        gestureActive.current = false;
-        noteRest();
-        setCameraMoving(false);
+        const rest = () => {
+          gestureActive.current = false;
+          noteRest();
+          setCameraMoving(false);
+        };
+        if (!gestureActive.current) return rest();
+        // The user's gesture: over once the canvas has been quiet for
+        // GESTURE_QUIET_MS with nothing pressed; until then, check again.
+        // Its own end comes just then, so it rests at once; a stray end
+        // waits for the user to stop; and an end React Flow replaced can't
+        // leave it stuck.
+        const settle = () => {
+          clearTimeout(settleTimer.current);
+          const quiet = performance.now() - lastWheel.current;
+          if (pointersDown.current.size === 0 && quiet >= GESTURE_QUIET_MS) rest();
+          else settleTimer.current = setTimeout(settle, Math.max(GESTURE_QUIET_MS - quiet, 0) + 16);
+        };
+        settle();
       }}
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
