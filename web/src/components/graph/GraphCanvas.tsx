@@ -948,15 +948,18 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       nodesConnectable={false}
       elementsSelectable={false}
       // Design-tool controls (console#119): a two-finger drag on a
-      // trackpad, or a mouse wheel, pans; a pinch or Ctrl+wheel zooms
-      // (React Flow sends a pinch as a wheel with ctrlKey). A left-button
-      // drag on empty canvas does nothing; a middle-button drag pans.
+      // trackpad, or a mouse wheel, pans, at 0.8 of the wheel's delta (the
+      // user's pick: React Flow's default 0.5 felt heavy); a pinch or
+      // Ctrl+wheel zooms (React Flow sends a pinch as a wheel with
+      // ctrlKey). A left-button drag on empty canvas does nothing; a
+      // middle-button drag pans.
       // panOnDrag is [1] rather than false because false also refuses
       // every touchstart, which would take one-finger pan and pinch away
       // from touch screens; a touch has button 0 and passes the list's
       // filter. selectionOnDrag would draw nothing here: React Flow draws
       // its selection box only when elements are selectable.
       panOnScroll
+      panOnScrollSpeed={0.8}
       panOnDrag={[1]}
       onNodeClick={(_, n) => {
         closePopovers();

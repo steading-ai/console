@@ -366,10 +366,10 @@ async function camera(page: Page): Promise<{ x: number; y: number; zoom: number 
 
 // console#119: design-tool controls. A wheel without Ctrl is what a
 // two-finger drag on a trackpad sends, and pans: the canvas moves against
-// the wheel's delta, at React Flow's default panOnScrollSpeed (0.5, as in
-// the example the user tried), so moving it by (dx, dy) takes a wheel of
-// (-dx, -dy) / 0.5.
-const PAN_ON_SCROLL_SPEED = 0.5;
+// the wheel's delta, scaled by the canvas's panOnScrollSpeed (0.8, the
+// user's pick over React Flow's default 0.5, which felt heavy, and 1), so
+// moving it by (dx, dy) takes a wheel of (-dx, -dy) / 0.8.
+const PAN_ON_SCROLL_SPEED = 0.8;
 async function scrollPan(page: Page, at: { x: number; y: number }, dx: number, dy: number): Promise<void> {
   await page.mouse.move(at.x, at.y);
   await page.mouse.wheel(-dx / PAN_ON_SCROLL_SPEED, -dy / PAN_ON_SCROLL_SPEED);
