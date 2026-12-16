@@ -344,6 +344,16 @@ export interface FitOptions {
 
 // The farthest the canvas zooms out.
 const MIN_ZOOM = 0.1;
+// Only a middle-button drag pans (console#119); see panOnDrag below. A
+// constant: a fresh array each render would make React Flow re-bind its
+// pan and zoom handlers on every render.
+const PAN_ON_DRAG = [1];
+// A move end that comes sooner than this after the user's last wheel
+// event is a stray, not the end of their gesture: React Flow ends a scroll
+// pan or a pinch 150ms after its last wheel, and with panOnScroll it
+// delays every other end (a fit's, a glide's, the other gesture kind's)
+// by 150ms too, so those can land mid-gesture (console#119).
+const WHEEL_GESTURE_QUIET_MS = 120;
 // Below this zoom a box's header (BOX_HEADER) is shorter than the margin
 // under the legend (FIT_MARGIN), so it barely reaches under the legend if
 // at all: a hits fit that would zoom out further than this to take a
@@ -492,12 +502,31 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   const [cameraMoving, setCameraMoving] = useState(false);
   // Between onMoveStart and onMoveEnd of the user's gesture (console#119).
   const gestureActive = useRef(false);
+  // When the user's last wheel event over the canvas came (performance.now()).
+  const lastWheel = useRef(-Infinity);
   const closePopovers = useCallback(() => {
     noteRest();
     setMoved((m) => m + 1);
   }, []);
   // ReactFlow's own wrapper: the box the fit fills.
   const canvasRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const noteWheel = () => (lastWheel.current = performance.now());
+    // A pinch is a wheel with ctrlKey; over the canvas's own overlays (the
+    // zoom buttons, the minimap's edges, the legend) React Flow doesn't take
+    // it, and unprevented it would zoom the whole page.
+    const keepPinch = (e: WheelEvent) => {
+      if (e.ctrlKey) e.preventDefault();
+    };
+    el.addEventListener("wheel", noteWheel, { capture: true, passive: true });
+    el.addEventListener("wheel", keepPinch, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", noteWheel, { capture: true });
+      el.removeEventListener("wheel", keepPinch);
+    };
+  }, []);
   useSearchHighlights(canvasRef, highlight, graph, hits);
 
   const drawn = grouping?.ids ?? ids;
@@ -960,7 +989,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       // its selection box only when elements are selectable.
       panOnScroll
       panOnScrollSpeed={0.8}
-      panOnDrag={[1]}
+      panOnDrag={PAN_ON_DRAG}
       onNodeClick={(_, n) => {
         closePopovers();
         onSelect(n.id);
@@ -980,7 +1009,12 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         closePopovers();
         setCameraMoving(true);
       }}
-      onMoveEnd={() => {
+      onMoveEnd={(event) => {
+        // While the user's gesture runs, only its own end counts: one with
+        // no input event is a fit's, a glide's or a refresh's, and one soon
+        // after a wheel is a stray from the other wheel gesture kind; the
+        // gesture's real end still comes, 150ms after its last wheel.
+        if (gestureActive.current && (!event || performance.now() - lastWheel.current < WHEEL_GESTURE_QUIET_MS)) return;
         // The camera has come to rest: note where the pointer rests, as
         // when a glide ends.
         gestureActive.current = false;
@@ -992,6 +1026,8 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
     >
       <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--color-border)" />
       <Controls showInteractive={false} position="bottom-left" />
+      {/* A wheel over the minimap zooms, even with design-tool controls
+          on the canvas: the user's choice (console#119, audit L2). */}
       <MiniMap
         pannable
         zoomable
