@@ -72,6 +72,10 @@ export function noteRest(): void {
 // While `disabled` is true it never opens, on hover or keyboard focus, and
 // turning it on closes an open one at once: for an anchor whose content is
 // already shown in full elsewhere (the focused node's card, console#75).
+//
+// With `keepPinch`, a pinch (a wheel with ctrlKey) over the open popover
+// doesn't zoom the page: for a popover floating over a canvas that zooms on
+// a pinch itself (console#119).
 export function HoverCard({
   children,
   card,
@@ -80,6 +84,7 @@ export function HoverCard({
   closeKey,
   moving = false,
   disabled = false,
+  keepPinch = false,
   className,
 }: {
   children: ReactNode;
@@ -89,9 +94,11 @@ export function HoverCard({
   closeKey?: unknown;
   moving?: boolean;
   disabled?: boolean;
+  keepPinch?: boolean;
   className?: string;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; above: boolean }>({ left: 0, top: 0, above: false });
@@ -148,6 +155,16 @@ export function HoverCard({
     else setOpen(false);
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  // A native listener: React's onWheel is passive and can't prevent.
+  useEffect(() => {
+    const el = popover.current;
+    if (!open || !keepPinch || !el) return;
+    const keep = (e: WheelEvent) => {
+      if (e.ctrlKey) e.preventDefault();
+    };
+    el.addEventListener("wheel", keep, { passive: false });
+    return () => el.removeEventListener("wheel", keep);
+  }, [open, keepPinch]);
   const enter = (e: MouseEvent) => {
     if (nearRest(e)) return;
     show();
@@ -186,6 +203,7 @@ export function HoverCard({
       {open &&
         createPortal(
           <div
+            ref={popover}
             role="tooltip"
             className="fixed z-50 w-96 rounded-md border border-border-strong bg-surface p-3 text-xs shadow-xl"
             style={{ left: pos.left, top: pos.top, transform: pos.above ? "translateY(-100%)" : undefined }}

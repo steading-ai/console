@@ -13,6 +13,7 @@ import {
   getSmoothStepPath,
   getViewportForBounds,
   useReactFlow,
+  useViewportStore,
   type Edge as FlowEdge,
   type EdgeProps,
   type Node as FlowNode,
@@ -106,6 +107,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       closeDelay={150}
       closeKey={moved}
       moving={moving}
+      keepPinch
       // The focused node's panel already shows all the popover would
       // (console#75).
       disabled={focused}
@@ -249,6 +251,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
           closeDelay={150}
           closeKey={moved}
           moving={moving}
+          keepPinch
           disabled={focused}
           card={<NodeSummary node={node} state={state} onOpen={onOpen} search={search} children={children} />}
         >
@@ -344,6 +347,20 @@ export interface FitOptions {
 
 // The farthest the canvas zooms out.
 const MIN_ZOOM = 0.1;
+// Only a middle-button drag pans (console#119); see panOnDrag below. A
+// constant: a fresh array each render would make React Flow re-bind its
+// pan and zoom handlers on every render.
+const PAN_ON_DRAG = [1];
+// React Flow ends a scroll pan or a pinch this long after its last wheel
+// event. With panOnScroll it delays every other move end by as much (a
+// fit's, a glide's, the other wheel gesture's), and they share timers, so
+// an end can land mid-gesture or replace the gesture's own (console#119).
+// So while the user's gesture runs, a move end only asks whether it is
+// over: it is once no wheel has reached the canvas for this long and React
+// Flow isn't dragging the pane (a middle-button drag's end comes 150ms
+// after release, so an earlier gesture's end can land mid-drag). A long
+// main-thread stall can still look like quiet; that is accepted.
+const GESTURE_QUIET_MS = 150;
 // Below this zoom a box's header (BOX_HEADER) is shorter than the margin
 // under the legend (FIT_MARGIN), so it barely reaches under the legend if
 // at all: a hits fit that would zoom out further than this to take a
@@ -490,12 +507,45 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // The camera is mid-gesture (between React Flow's move start and end); with
   // a glide, what keeps popovers from opening mid-move (HoverCard `moving`).
   const [cameraMoving, setCameraMoving] = useState(false);
+  // Between onMoveStart and onMoveEnd of the user's gesture (console#119).
+  const gestureActive = useRef(false);
+  // When the user's last wheel event over the canvas itself came
+  // (performance.now()): what says a wheel gesture is still going. Its
+  // panels (zoom buttons, minimap) don't count.
+  const lastWheel = useRef(-Infinity);
+  // Whether React Flow is dragging the pane, as of now, for the check below.
+  const paneDragging = useRef(false);
+  paneDragging.current = useViewportStore((s) => s.paneDragging);
+  // The pending check of whether the gesture is over.
+  const settleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(settleTimer.current), []);
   const closePopovers = useCallback(() => {
     noteRest();
     setMoved((m) => m + 1);
   }, []);
   // ReactFlow's own wrapper: the box the fit fills.
   const canvasRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onCanvas = (e: Event) => e.target instanceof Element && !e.target.closest(".react-flow__panel");
+    const noteWheel = (e: WheelEvent) => {
+      if (onCanvas(e)) lastWheel.current = performance.now();
+    };
+    // A pinch is a wheel with ctrlKey; over the canvas's own panels (the
+    // zoom buttons, the minimap's edges) React Flow doesn't take it, and
+    // unprevented it would zoom the whole page. (Its cards' popovers float
+    // over it too: HoverCard's keepPinch.)
+    const keepPinch = (e: WheelEvent) => {
+      if (e.ctrlKey) e.preventDefault();
+    };
+    el.addEventListener("wheel", noteWheel, { capture: true, passive: true });
+    el.addEventListener("wheel", keepPinch, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", noteWheel, { capture: true });
+      el.removeEventListener("wheel", keepPinch);
+    };
+  }, []);
   useSearchHighlights(canvasRef, highlight, graph, hits);
 
   const drawn = grouping?.ids ?? ids;
@@ -945,11 +995,32 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       maxZoom={1.75}
       nodesConnectable={false}
       elementsSelectable={false}
+      // Design-tool controls (console#119): a two-finger drag on a
+      // trackpad, or a mouse wheel, pans, at 0.8 of the wheel's delta (the
+      // user's pick: React Flow's default 0.5 felt heavy); a pinch or
+      // Ctrl+wheel zooms (React Flow sends a pinch as a wheel with
+      // ctrlKey). A left-button drag on empty canvas does nothing; a
+      // middle-button drag pans.
+      // panOnDrag is [1] rather than false because false also refuses
+      // every touchstart, which would take one-finger pan and pinch away
+      // from touch screens; a touch has button 0 and passes the list's
+      // filter. selectionOnDrag would draw nothing here: React Flow draws
+      // its selection box only when elements are selectable.
+      panOnScroll
+      panOnScrollSpeed={0.8}
+      panOnDrag={PAN_ON_DRAG}
       onNodeClick={(_, n) => {
         closePopovers();
         onSelect(n.id);
       }}
       onMoveStart={() => {
+        // Once per gesture. With panOnScroll, React Flow calls this for
+        // every wheel event of a pinch but onMoveEnd once, 150ms after the
+        // last; closing popovers again mid-pinch would note the card the
+        // pointer has since come to rest on, and its popover would stay
+        // shut when the zoom ends.
+        if (gestureActive.current) return;
+        gestureActive.current = true;
         // A user's gesture takes the camera from any fit or locate on its way.
         hitsToken.current++;
         hitsInFlight.current = undefined;
@@ -960,14 +1031,32 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       onMoveEnd={() => {
         // The camera has come to rest: note where the pointer rests, as
         // when a glide ends.
-        noteRest();
-        setCameraMoving(false);
+        const rest = () => {
+          gestureActive.current = false;
+          noteRest();
+          setCameraMoving(false);
+        };
+        if (!gestureActive.current) return rest();
+        // The user's gesture: over once no wheel has reached the canvas for
+        // GESTURE_QUIET_MS and the pane isn't being dragged; until then,
+        // check again. Its own end comes just then, so it rests at once; a
+        // stray end waits for the user to stop; and an end React Flow
+        // replaced can't leave it stuck.
+        const settle = () => {
+          clearTimeout(settleTimer.current);
+          const quiet = performance.now() - lastWheel.current;
+          if (quiet >= GESTURE_QUIET_MS && !paneDragging.current) rest();
+          else settleTimer.current = setTimeout(settle, Math.max(GESTURE_QUIET_MS - quiet, 0) + 16);
+        };
+        settle();
       }}
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
     >
       <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--color-border)" />
       <Controls showInteractive={false} position="bottom-left" />
+      {/* A wheel over the minimap zooms, even with design-tool controls
+          on the canvas: the user's choice (console#119, audit L2). */}
       <MiniMap
         pannable
         zoomable
