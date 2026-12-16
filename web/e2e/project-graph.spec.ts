@@ -604,8 +604,9 @@ test.describe("design-tool canvas controls (console#119)", () => {
     await card(page, g.a).hover();
     await expect(page.getByTestId("node-popover")).toBeVisible();
   }
-  const zoomInSoon = (page: Page) =>
-    page.locator(".react-flow__controls-zoomin").evaluate((el) => new Promise<void>((r) => setTimeout(() => ((el as HTMLElement).click(), r()), 40)));
+  // The click 40ms after the gesture's last event, timed inside the page so
+  // a slow runner can't stretch the gap past the gesture's 150ms tail.
+  const ZOOM_IN = ".react-flow__controls-zoomin";
 
   test("a zoom-button click in a pinch's tail doesn't leave the canvas moving", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${slug}`);
@@ -614,11 +615,13 @@ test.describe("design-tool canvas controls (console#119)", () => {
     const scale = await PINCH_SCALE(page);
     const at = await emptyCanvas(page);
     await page.evaluate(
-      ({ at, scale }) =>
-        document.elementFromPoint(at.x, at.y)!.dispatchEvent(new WheelEvent("wheel", { deltaY: -5 * scale, ctrlKey: true, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true })),
-      { at, scale },
+      ({ at, scale, ZOOM_IN }) =>
+        new Promise<void>((done) => {
+          document.elementFromPoint(at.x, at.y)!.dispatchEvent(new WheelEvent("wheel", { deltaY: -5 * scale, ctrlKey: true, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
+          setTimeout(() => (document.querySelector<HTMLElement>(ZOOM_IN)!.click(), done()), 40);
+        }),
+      { at, scale, ZOOM_IN },
     );
-    await zoomInSoon(page);
     await popoverStillOpens(page);
   });
 
@@ -630,8 +633,27 @@ test.describe("design-tool canvas controls (console#119)", () => {
     await page.mouse.move(x, y);
     await page.mouse.down({ button: "middle" });
     await page.mouse.move(x + 60, y - 30, { steps: 5 });
+    await page.evaluate((ZOOM_IN) => {
+      (window as unknown as { __clicked: Promise<void> }).__clicked = new Promise<void>((done) =>
+        addEventListener("pointerup", () => setTimeout(() => (document.querySelector<HTMLElement>(ZOOM_IN)!.click(), done()), 40), { capture: true, once: true }),
+      );
+    }, ZOOM_IN);
     await page.mouse.up({ button: "middle" });
-    await zoomInSoon(page);
+    await page.evaluate(() => (window as unknown as { __clicked: Promise<void> }).__clicked);
+    await popoverStillOpens(page);
+  });
+
+  // Audit M3: a press whose release the page never hears (a context menu
+  // on macOS can swallow it) must not keep the next pan "moving".
+  test("a press with no release doesn't leave the next pan moving", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const at = await emptyCanvas(page);
+    await page.evaluate((at) => {
+      document.elementFromPoint(at.x, at.y)!.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", button: 2, buttons: 2, clientX: at.x, clientY: at.y, bubbles: true }));
+    }, at);
+    await scrollPan(page, at, 0, 40);
     await popoverStillOpens(page);
   });
 
@@ -2016,7 +2038,7 @@ const popoverLog = (page: Page) => page.evaluate(() => (window as unknown as Rec
 // A long wheel gesture from inside the page: a wheel event at the pointer
 // every 16ms until told to stop, taken from `phases` in order: each
 // phase's wheel `count` times, the last one until the end (pinches in Mac
-// terms, scaled as `pinch` does). React Flow ends a wheel
+// terms, scaled as `pinch` does), at the phase's `at` if it has one. React Flow ends a wheel
 // gesture on a 150ms timer that each event resets; the timer for our next
 // event is set after it and falls due long before, so however the runner
 // stalls, ours runs first and the gesture stays one. It starts beside the
@@ -2024,7 +2046,7 @@ const popoverLog = (page: Page) => page.evaluate(() => (window as unknown as Rec
 // real, and the gesture keeps going well past the popover's open delay.
 // Returns when the last wheel was sent.
 type Wheel = { deltaX?: number; deltaY: number; ctrlKey?: boolean };
-type WheelPhase = { wheel: Wheel; count?: number };
+type WheelPhase = { wheel: Wheel; count?: number; at?: { x: number; y: number } };
 async function longWheelOverCard(page: Page, n: Filed, phases: WheelPhase[], before?: () => Promise<void>): Promise<number> {
   await before?.();
   const box = (await card(page, n).boundingBox())!;
@@ -2035,12 +2057,12 @@ async function longWheelOverCard(page: Page, n: Filed, phases: WheelPhase[], bef
   await recordPopovers(page);
   await page.evaluate(
     ({ start, phases, scale }) => {
-      const kind = (i: number): Wheel => {
+      const phaseOf = (i: number): WheelPhase => {
         for (const p of phases) {
-          if (p.count === undefined || i < p.count) return p.wheel;
+          if (p.count === undefined || i < p.count) return p;
           i -= p.count;
         }
-        return phases[phases.length - 1].wheel;
+        return phases[phases.length - 1];
       };
       let at = start;
       addEventListener("pointermove", (e) => (at = { x: e.clientX, y: e.clientY }), { capture: true, passive: true });
@@ -2052,11 +2074,13 @@ async function longWheelOverCard(page: Page, n: Filed, phases: WheelPhase[], bef
         // Taken before the dispatch: React Flow arms its gesture-end timer
         // inside it, so the gesture ends no sooner than 150ms after this.
         const t = performance.now();
-        const w = kind(wheels++);
+        const phase = phaseOf(wheels++);
+        const w = phase.wheel;
+        const p = phase.at ?? at;
         const deltaY = w.ctrlKey ? w.deltaY * scale : w.deltaY;
         document
-          .elementFromPoint(at.x, at.y)!
-          .dispatchEvent(new WheelEvent("wheel", { deltaX: w.deltaX ?? 0, deltaY, ctrlKey: !!w.ctrlKey, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
+          .elementFromPoint(p.x, p.y)!
+          .dispatchEvent(new WheelEvent("wheel", { deltaX: w.deltaX ?? 0, deltaY, ctrlKey: !!w.ctrlKey, clientX: p.x, clientY: p.y, bubbles: true, cancelable: true }));
         if (t >= stopAt) done(t);
         else setTimeout(tick, 16);
       };
@@ -2128,6 +2152,23 @@ test("pointing at a card during a pan that turns into a pinch opens its popover 
     { wheel: { deltaY: -0.2, ctrlKey: true } },
   ]);
   await expectOpenedAfter(page, n[1], last, "gesture");
+});
+
+// Audit L8: only wheels on the canvas itself keep a gesture going; wheels
+// over its panels (here the zoom-in button, which does nothing with one)
+// don't, so a popover opens while they still come.
+test("wheels over the zoom buttons don't keep a pan going", async ({ page }) => {
+  const { project, n } = await cameraProject("pop-panel", ["pl a", "pl b", "pl c"], [[0, 1], [1, 2]]);
+  await openCamera(page, project, n[0]);
+  const button = (await page.locator(".react-flow__controls-zoomin").boundingBox())!;
+  const onButton = { x: button.x + button.width / 2, y: button.y + button.height / 2 };
+  const last = await longWheelOverCard(page, n[1], [
+    { wheel: { deltaY: 0.3 }, count: 3 },
+    { wheel: { deltaY: 0.3 }, at: onButton },
+  ]);
+  await expect(page.getByTestId("node-popover")).toBeVisible();
+  const { opened } = await popoverLog(page);
+  expect(opened[0].t, "the popover waited for the wheels over the button").toBeLessThan(last);
 });
 
 test("pointing at a card as a glide starts opens its popover only when the glide ends", async ({ page }) => {

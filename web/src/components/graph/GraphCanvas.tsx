@@ -106,6 +106,7 @@ function Card({ data }: NodeProps<FlowNode<CardData>>) {
       closeDelay={150}
       closeKey={moved}
       moving={moving}
+      keepPinch
       // The focused node's panel already shows all the popover would
       // (console#75).
       disabled={focused}
@@ -249,6 +250,7 @@ function Box({ data }: NodeProps<FlowNode<BoxData>>) {
           closeDelay={150}
           closeKey={moved}
           moving={moving}
+          keepPinch
           disabled={focused}
           card={<NodeSummary node={node} state={state} onOpen={onOpen} search={search} children={children} />}
         >
@@ -353,8 +355,10 @@ const PAN_ON_DRAG = [1];
 // fit's, a glide's, the other wheel gesture's), and they share timers, so
 // an end can land mid-gesture or replace the gesture's own (console#119).
 // So while the user's gesture runs, a move end only asks whether it is
-// over: it is once no wheel has reached the canvas for this long and no
-// button or finger is down on it.
+// over: it is once no wheel has reached the canvas for this long. A drag
+// (middle button, one finger) needs no such check: it moves the canvas
+// with the pointer, so no card comes under it mid-drag, and its own end
+// comes on release.
 const GESTURE_QUIET_MS = 150;
 // Below this zoom a box's header (BOX_HEADER) is shorter than the margin
 // under the legend (FIT_MARGIN), so it barely reaches under the legend if
@@ -505,13 +509,19 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // Between onMoveStart and onMoveEnd of the user's gesture (console#119).
   const gestureActive = useRef(false);
   // When the user's last wheel event over the canvas itself came
-  // (performance.now()), and which pointers are down on it: what says the
-  // gesture is still going. Its panels (zoom buttons, minimap) don't count.
+  // (performance.now()): what says a wheel gesture is still going. Its
+  // panels (zoom buttons, minimap) don't count.
   const lastWheel = useRef(-Infinity);
-  const pointersDown = useRef(new Set<number>());
   // The pending check of whether the gesture is over.
   const settleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(settleTimer.current), []);
+  const settleFrame = useRef(0);
+  useEffect(
+    () => () => {
+      clearTimeout(settleTimer.current);
+      cancelAnimationFrame(settleFrame.current);
+    },
+    [],
+  );
   const closePopovers = useCallback(() => {
     noteRest();
     setMoved((m) => m + 1);
@@ -525,36 +535,18 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
     const noteWheel = (e: WheelEvent) => {
       if (onCanvas(e)) lastWheel.current = performance.now();
     };
-    const press = (e: PointerEvent) => {
-      if (onCanvas(e)) pointersDown.current.add(e.pointerId);
-    };
-    const release = (e: PointerEvent) => pointersDown.current.delete(e.pointerId);
-    const releaseAll = () => pointersDown.current.clear();
-    // A pinch is a wheel with ctrlKey; over the canvas's own overlays (the
-    // zoom buttons, the minimap's edges, the legend) and its cards'
-    // popovers, which float over it, React Flow doesn't take it, and
-    // unprevented it would zoom the whole page.
+    // A pinch is a wheel with ctrlKey; over the canvas's own panels (the
+    // zoom buttons, the minimap's edges) React Flow doesn't take it, and
+    // unprevented it would zoom the whole page. (Its cards' popovers float
+    // over it too: HoverCard's keepPinch.)
     const keepPinch = (e: WheelEvent) => {
       if (e.ctrlKey) e.preventDefault();
     };
-    const keepPinchOnPopover = (e: WheelEvent) => {
-      if (e.ctrlKey && e.target instanceof Element && e.target.closest('[role="tooltip"]')?.querySelector('[data-testid="node-popover"]')) e.preventDefault();
-    };
     el.addEventListener("wheel", noteWheel, { capture: true, passive: true });
-    el.addEventListener("pointerdown", press, { capture: true, passive: true });
-    window.addEventListener("pointerup", release, { capture: true, passive: true });
-    window.addEventListener("pointercancel", release, { capture: true, passive: true });
-    window.addEventListener("blur", releaseAll);
     el.addEventListener("wheel", keepPinch, { passive: false });
-    document.addEventListener("wheel", keepPinchOnPopover, { passive: false });
     return () => {
       el.removeEventListener("wheel", noteWheel, { capture: true });
-      el.removeEventListener("pointerdown", press, { capture: true });
-      window.removeEventListener("pointerup", release, { capture: true });
-      window.removeEventListener("pointercancel", release, { capture: true });
-      window.removeEventListener("blur", releaseAll);
       el.removeEventListener("wheel", keepPinch);
-      document.removeEventListener("wheel", keepPinchOnPopover);
     };
   }, []);
   useSearchHighlights(canvasRef, highlight, graph, hits);
@@ -1048,18 +1040,21 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
           setCameraMoving(false);
         };
         if (!gestureActive.current) return rest();
-        // The user's gesture: over once the canvas has been quiet for
-        // GESTURE_QUIET_MS with nothing pressed; until then, check again.
-        // Its own end comes just then, so it rests at once; a stray end
-        // waits for the user to stop; and an end React Flow replaced can't
-        // leave it stuck.
-        const settle = () => {
+        // The user's gesture: over once no wheel has reached the canvas for
+        // GESTURE_QUIET_MS; until then, check again. Its own end comes just
+        // then, so it rests at once; a stray end waits for the user to stop;
+        // and an end React Flow replaced can't leave it stuck. Quiet is
+        // confirmed after the next frame, when input queued behind a stalled
+        // main thread has been dispatched: a stall isn't quiet.
+        const settle = (confirm: boolean) => {
           clearTimeout(settleTimer.current);
+          cancelAnimationFrame(settleFrame.current);
           const quiet = performance.now() - lastWheel.current;
-          if (pointersDown.current.size === 0 && quiet >= GESTURE_QUIET_MS) rest();
-          else settleTimer.current = setTimeout(settle, Math.max(GESTURE_QUIET_MS - quiet, 0) + 16);
+          if (quiet < GESTURE_QUIET_MS) settleTimer.current = setTimeout(() => settle(false), GESTURE_QUIET_MS - quiet + 16);
+          else if (confirm) rest();
+          else settleFrame.current = requestAnimationFrame(() => (settleTimer.current = setTimeout(() => settle(true), 0)));
         };
-        settle();
+        settle(false);
       }}
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}
