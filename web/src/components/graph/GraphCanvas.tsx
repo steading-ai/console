@@ -13,6 +13,7 @@ import {
   getSmoothStepPath,
   getViewportForBounds,
   useReactFlow,
+  useViewportStore,
   type Edge as FlowEdge,
   type EdgeProps,
   type Node as FlowNode,
@@ -355,10 +356,10 @@ const PAN_ON_DRAG = [1];
 // fit's, a glide's, the other wheel gesture's), and they share timers, so
 // an end can land mid-gesture or replace the gesture's own (console#119).
 // So while the user's gesture runs, a move end only asks whether it is
-// over: it is once no wheel has reached the canvas for this long. A drag
-// (middle button, one finger) needs no such check: it moves the canvas
-// with the pointer, so no card comes under it mid-drag, and its own end
-// comes on release.
+// over: it is once no wheel has reached the canvas for this long and React
+// Flow isn't dragging the pane (a middle-button drag's end comes 150ms
+// after release, so an earlier gesture's end can land mid-drag). A long
+// main-thread stall can still look like quiet; that is accepted.
 const GESTURE_QUIET_MS = 150;
 // Below this zoom a box's header (BOX_HEADER) is shorter than the margin
 // under the legend (FIT_MARGIN), so it barely reaches under the legend if
@@ -512,16 +513,12 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // (performance.now()): what says a wheel gesture is still going. Its
   // panels (zoom buttons, minimap) don't count.
   const lastWheel = useRef(-Infinity);
+  // Whether React Flow is dragging the pane, as of now, for the check below.
+  const paneDragging = useRef(false);
+  paneDragging.current = useViewportStore((s) => s.paneDragging);
   // The pending check of whether the gesture is over.
   const settleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const settleFrame = useRef(0);
-  useEffect(
-    () => () => {
-      clearTimeout(settleTimer.current);
-      cancelAnimationFrame(settleFrame.current);
-    },
-    [],
-  );
+  useEffect(() => () => clearTimeout(settleTimer.current), []);
   const closePopovers = useCallback(() => {
     noteRest();
     setMoved((m) => m + 1);
@@ -1041,20 +1038,17 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
         };
         if (!gestureActive.current) return rest();
         // The user's gesture: over once no wheel has reached the canvas for
-        // GESTURE_QUIET_MS; until then, check again. Its own end comes just
-        // then, so it rests at once; a stray end waits for the user to stop;
-        // and an end React Flow replaced can't leave it stuck. Quiet is
-        // confirmed after the next frame, when input queued behind a stalled
-        // main thread has been dispatched: a stall isn't quiet.
-        const settle = (confirm: boolean) => {
+        // GESTURE_QUIET_MS and the pane isn't being dragged; until then,
+        // check again. Its own end comes just then, so it rests at once; a
+        // stray end waits for the user to stop; and an end React Flow
+        // replaced can't leave it stuck.
+        const settle = () => {
           clearTimeout(settleTimer.current);
-          cancelAnimationFrame(settleFrame.current);
           const quiet = performance.now() - lastWheel.current;
-          if (quiet < GESTURE_QUIET_MS) settleTimer.current = setTimeout(() => settle(false), GESTURE_QUIET_MS - quiet + 16);
-          else if (confirm) rest();
-          else settleFrame.current = requestAnimationFrame(() => (settleTimer.current = setTimeout(() => settle(true), 0)));
+          if (quiet >= GESTURE_QUIET_MS && !paneDragging.current) rest();
+          else settleTimer.current = setTimeout(settle, Math.max(GESTURE_QUIET_MS - quiet, 0) + 16);
         };
-        settle(false);
+        settle();
       }}
       proOptions={{ hideAttribution: true }}
       style={{ background: "var(--color-bg)" }}

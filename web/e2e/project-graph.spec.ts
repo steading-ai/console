@@ -580,18 +580,24 @@ test.describe("design-tool canvas controls (console#119)", () => {
     expect(await camera(page)).toEqual(before);
   });
 
-  test("a pinch over a card's popover doesn't zoom the page", async ({ page }) => {
+  test("a pinch over a card's or an epic box's popover doesn't zoom the page", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${slug}`);
-    await card(page, g.b).hover();
     const popover = page.getByTestId("node-popover");
+    const pinchPrevented = () =>
+      popover.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const e = new WheelEvent("wheel", { deltaY: -10, ctrlKey: true, clientX: r.x + 10, clientY: r.y + 10, bubbles: true, cancelable: true });
+        el.dispatchEvent(e);
+        return e.defaultPrevented;
+      });
+    await card(page, g.b).hover();
     await expect(popover).toBeVisible();
-    const prevented = await popover.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      const e = new WheelEvent("wheel", { deltaY: -10, ctrlKey: true, clientX: r.x + 10, clientY: r.y + 10, bubbles: true, cancelable: true });
-      el.dispatchEvent(e);
-      return e.defaultPrevented;
-    });
-    expect(prevented).toBe(true);
+    expect(await pinchPrevented(), "over a card's popover").toBe(true);
+    await page.mouse.move(0, 0);
+    await expect(popover).toHaveCount(0);
+    await card(page, g.epic).getByTestId("box-title").hover();
+    await expect(popover).toBeVisible();
+    expect(await pinchPrevented(), "over an epic box's popover").toBe(true);
   });
 
   // Audit H3 and M2: React Flow delays every move end by 150ms and lets a
@@ -641,6 +647,36 @@ test.describe("design-tool canvas controls (console#119)", () => {
     await page.mouse.up({ button: "middle" });
     await page.evaluate(() => (window as unknown as { __clicked: Promise<void> }).__clicked);
     await popoverStillOpens(page);
+  });
+
+  // Audit M4: a middle-button drag's end comes 150ms after release, so in
+  // back-to-back drags it lands mid-drag; a popover the pointer asked for
+  // between them must wait for the drag to end, not open and be left
+  // behind as the card moves with the pointer.
+  test("back-to-back middle-button drags open no popover mid-drag", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const popover = page.getByTestId("node-popover");
+    const { x, y } = await emptyCanvas(page);
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button: "middle" });
+    await page.mouse.move(x + 20, y, { steps: 3 });
+    await page.mouse.up({ button: "middle" });
+    // Onto a card, and press again well within the first drag's 150ms tail.
+    const box = (await card(page, g.a).boundingBox())!;
+    const on = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(on.x, on.y);
+    await page.mouse.down({ button: "middle" });
+    for (let i = 1; i <= 12; i++) {
+      await page.mouse.move(on.x + i * 5, on.y);
+      await page.waitForTimeout(50);
+    }
+    await expect(popover, "a popover opened mid-drag").toHaveCount(0);
+    await page.mouse.up({ button: "middle" });
+    // After the drag, if it opens, it's at its card.
+    await page.waitForTimeout(600);
+    if (await popover.count()) await expectPlacedAt(page, g.a);
   });
 
   // Audit M3: a press whose release the page never hears (a context menu
