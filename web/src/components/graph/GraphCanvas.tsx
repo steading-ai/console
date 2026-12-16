@@ -490,6 +490,8 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // The camera is mid-gesture (between React Flow's move start and end); with
   // a glide, what keeps popovers from opening mid-move (HoverCard `moving`).
   const [cameraMoving, setCameraMoving] = useState(false);
+  // Between onMoveStart and onMoveEnd of the user's gesture (console#119).
+  const gestureActive = useRef(false);
   const closePopovers = useCallback(() => {
     noteRest();
     setMoved((m) => m + 1);
@@ -945,11 +947,29 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       maxZoom={1.75}
       nodesConnectable={false}
       elementsSelectable={false}
+      // Design-tool controls (console#119): a two-finger drag on a
+      // trackpad, or a mouse wheel, pans; a pinch or Ctrl+wheel zooms
+      // (React Flow sends a pinch as a wheel with ctrlKey). A left-button
+      // drag on empty canvas does nothing; a middle-button drag pans.
+      // panOnDrag is [1] rather than false because false also refuses
+      // every touchstart, which would take one-finger pan and pinch away
+      // from touch screens; a touch has button 0 and passes the list's
+      // filter. selectionOnDrag would draw nothing here: React Flow draws
+      // its selection box only when elements are selectable.
+      panOnScroll
+      panOnDrag={[1]}
       onNodeClick={(_, n) => {
         closePopovers();
         onSelect(n.id);
       }}
       onMoveStart={() => {
+        // Once per gesture. With panOnScroll, React Flow calls this for
+        // every wheel event of a pinch but onMoveEnd once, 150ms after the
+        // last; closing popovers again mid-pinch would note the card the
+        // pointer has since come to rest on, and its popover would stay
+        // shut when the zoom ends.
+        if (gestureActive.current) return;
+        gestureActive.current = true;
         // A user's gesture takes the camera from any fit or locate on its way.
         hitsToken.current++;
         hitsInFlight.current = undefined;
@@ -960,6 +980,7 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       onMoveEnd={() => {
         // The camera has come to rest: note where the pointer rests, as
         // when a glide ends.
+        gestureActive.current = false;
         noteRest();
         setCameraMoving(false);
       }}

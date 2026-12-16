@@ -356,25 +356,219 @@ test("the popover's Open focuses the node", async ({ page }) => {
   await expect(panel(page).getByTestId("node-detail")).toContainText("node b");
 });
 
-test("panning the canvas still works, and closes an open popover", async ({ page }) => {
-  await page.goto(`${state.baseURL}/projects/${slug}`);
-  await card(page, g.b).hover();
-  await expect(page.getByTestId("node-popover")).toBeVisible();
+// The canvas's camera, read from React Flow's viewport transform.
+async function camera(page: Page): Promise<{ x: number; y: number; zoom: number }> {
+  return page.locator(".react-flow__viewport").evaluate((el) => {
+    const m = new DOMMatrix(getComputedStyle(el).transform);
+    return { x: m.e, y: m.f, zoom: m.a };
+  });
+}
 
-  const viewport = page.locator(".react-flow__viewport");
-  const before = await viewport.getAttribute("style");
-  // Drag on empty canvas, below the drawn graph.
-  const pane = await page.locator(".react-flow__pane").boundingBox();
-  if (!pane) throw new Error("no canvas pane");
-  const x = pane.x + pane.width / 2;
-  const y = pane.y + pane.height - 40;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + 120, y - 60, { steps: 8 });
-  await page.mouse.up();
+// console#119: design-tool controls. A wheel without Ctrl is what a
+// two-finger drag on a trackpad sends, and pans: the canvas moves against
+// the wheel's delta, at React Flow's default panOnScrollSpeed (0.5, as in
+// the example the user tried), so moving it by (dx, dy) takes a wheel of
+// (-dx, -dy) / 0.5.
+const PAN_ON_SCROLL_SPEED = 0.5;
+async function scrollPan(page: Page, at: { x: number; y: number }, dx: number, dy: number): Promise<void> {
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.wheel(-dx / PAN_ON_SCROLL_SPEED, -dy / PAN_ON_SCROLL_SPEED);
+}
 
-  await expect(page.getByTestId("node-popover")).toHaveCount(0);
-  expect(await viewport.getAttribute("style")).not.toBe(before);
+// A pinch arrives as a wheel with ctrlKey set; so does Ctrl+wheel. React
+// Flow zooms by 2^(-deltaY × 0.02) for one, so -20 is about ×1.32.
+async function pinch(page: Page, at: { x: number; y: number }, deltaY: number): Promise<void> {
+  await page.mouse.move(at.x, at.y);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, deltaY);
+  await page.keyboard.up("Control");
+}
+
+// Empty canvas below the drawn graph, clear of the zoom controls (bottom
+// left) and the minimap (bottom right).
+async function emptyCanvas(page: Page): Promise<{ x: number; y: number }> {
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  return { x: pane.x + pane.width / 2, y: pane.y + pane.height - 40 };
+}
+
+// React Flow ends a scroll pan or a pinch 150ms after its last wheel.
+const gestureEnded = (page: Page) => page.waitForTimeout(400);
+
+test.describe("design-tool canvas controls (console#119)", () => {
+  test("a two-finger drag (a wheel without Ctrl) pans the canvas by its deltas and leaves the zoom alone", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const before = await camera(page);
+    await scrollPan(page, await emptyCanvas(page), 120, -60);
+    await expect.poll(async () => (await camera(page)).x).toBeCloseTo(before.x + 120, 0);
+    const after = await camera(page);
+    expect(after.y).toBeCloseTo(before.y - 60, 0);
+    expect(after.zoom).toBe(before.zoom);
+    // The page itself never scrolls under the canvas.
+    expect(await page.evaluate(() => [scrollX, scrollY])).toEqual([0, 0]);
+  });
+
+  test("a wheel over a card pans too", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const before = await camera(page);
+    const box = (await card(page, g.a).boundingBox())!;
+    await scrollPan(page, { x: box.x + box.width / 2, y: box.y + box.height / 2 }, 0, 80);
+    await expect.poll(async () => (await camera(page)).y).toBeCloseTo(before.y + 80, 0);
+    expect((await camera(page)).zoom).toBe(before.zoom);
+  });
+
+  test("a pinch (a wheel with Ctrl) zooms about the pointer", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const before = await camera(page);
+    const box = (await card(page, g.a).boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await pinch(page, at, -20);
+    await expect.poll(async () => (await camera(page)).zoom).toBeGreaterThan(before.zoom * 1.2);
+    // About the pointer: the card under it stays under it.
+    const after = (await card(page, g.a).boundingBox())!;
+    expect(after.x + after.width / 2).toBeCloseTo(at.x, 0);
+    expect(after.y + after.height / 2).toBeCloseTo(at.y, 0);
+    // And a pinch the other way zooms out.
+    const zoomed = (await camera(page)).zoom;
+    await pinch(page, at, 20);
+    await expect.poll(async () => (await camera(page)).zoom).toBeLessThan(zoomed);
+  });
+
+  test("dragging empty canvas with the left button doesn't move it, and the pane doesn't offer a grab", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const before = await camera(page);
+    const { x, y } = await emptyCanvas(page);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 120, y - 60, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    expect(await camera(page)).toEqual(before);
+    expect(await page.locator(".react-flow__pane").evaluate((el) => getComputedStyle(el).cursor)).not.toBe("grab");
+  });
+
+  test("dragging with the middle button pans", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const before = await camera(page);
+    const { x, y } = await emptyCanvas(page);
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button: "middle" });
+    await page.mouse.move(x + 120, y - 60, { steps: 8 });
+    await page.mouse.up({ button: "middle" });
+    await expect.poll(async () => (await camera(page)).x).toBeCloseTo(before.x + 120, 0);
+    expect((await camera(page)).y).toBeCloseTo(before.y - 60, 0);
+  });
+
+  test("a scroll pan closes an open popover", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await card(page, g.b).hover();
+    await expect(page.getByTestId("node-popover")).toBeVisible();
+    const before = await camera(page);
+    await scrollPan(page, await emptyCanvas(page), 120, -60);
+    await expect(page.getByTestId("node-popover")).toHaveCount(0);
+    expect(await camera(page)).not.toEqual(before);
+  });
+
+  test("clicking a card still focuses it", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await card(page, g.a).click();
+    await expect(page).toHaveURL(new RegExp(`focus=${g.a.number}`));
+  });
+
+  test("the zoom buttons zoom and the minimap pans", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const before = await camera(page);
+    await page.locator(".react-flow__controls-zoomin").click();
+    await expect.poll(async () => (await camera(page)).zoom).toBeGreaterThan(before.zoom);
+    await gestureEnded(page);
+    const zoomed = await camera(page);
+    const map = (await page.locator(".react-flow__minimap svg").boundingBox())!;
+    await page.mouse.move(map.x + map.width / 2, map.y + map.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(map.x + map.width / 2 + 20, map.y + map.height / 2 + 10, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(async () => (await camera(page)).x).not.toBe(zoomed.x);
+  });
+
+  test("a wheel over the side panel scrolls the panel and leaves the canvas alone", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.e.number}`);
+    const aside = panel(page);
+    await expect(aside).toContainText("Paragraph 12");
+    await settled(page);
+    const before = await camera(page);
+    const box = (await aside.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 200);
+    await expect.poll(() => aside.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await gestureEnded(page);
+    expect(await camera(page)).toEqual(before);
+  });
+
+  test("a wheel over a popover leaves the canvas alone", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await card(page, g.b).hover();
+    const popover = page.getByTestId("node-popover");
+    await expect(popover).toBeVisible();
+    await settled(page);
+    const before = await camera(page);
+    const box = (await popover.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 3 });
+    await page.mouse.wheel(0, 120);
+    await gestureEnded(page);
+    expect(await camera(page)).toEqual(before);
+  });
+});
+
+// Touch on glass keeps React Flow's own one-finger pan and two-finger
+// pinch: panOnDrag={false} would refuse every touchstart (console#119).
+test.describe("touch on the canvas (console#119)", () => {
+  test.use({ hasTouch: true });
+
+  type Point = { x: number; y: number };
+  async function touch(page: Page, frames: Point[][]): Promise<void> {
+    const cdp = await page.context().newCDPSession(page);
+    const points = (ps: Point[]) => ps.map((p, id) => ({ x: p.x, y: p.y, id }));
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(frames[0]) });
+    for (const f of frames.slice(1)) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(f) });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await cdp.detach();
+  }
+  const steps = (n: number, f: (t: number) => Point[]) => Array.from({ length: n + 1 }, (_, i) => f(i / n));
+
+  test("a one-finger drag pans", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const before = await camera(page);
+    const { x, y } = await emptyCanvas(page);
+    await touch(page, steps(8, (t) => [{ x: x + 120 * t, y: y - 60 * t }]));
+    await expect.poll(async () => (await camera(page)).x).toBeCloseTo(before.x + 120, 0);
+    expect((await camera(page)).zoom).toBe(before.zoom);
+  });
+
+  test("a two-finger pinch zooms", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}`);
+    await expect(card(page, g.b)).toBeVisible();
+    await settled(page);
+    const before = await camera(page);
+    const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+    const cx = pane.x + pane.width / 2;
+    const cy = pane.y + pane.height / 2;
+    await touch(page, steps(8, (t) => [{ x: cx - 40 - 60 * t, y: cy }, { x: cx + 40 + 60 * t, y: cy }]));
+    await expect.poll(async () => (await camera(page)).zoom).toBeGreaterThan(before.zoom * 1.2);
+  });
 });
 
 test("the popover marks a cut-off description, and only a cut-off one", async ({ page }) => {
@@ -818,25 +1012,19 @@ function unlink(project: string, from: Filed, to: Filed): void {
   });
 }
 
-// Pan by dragging empty canvas, then zoom with the wheel.
+// Pan with a two-finger drag (a scroll), then zoom with a pinch.
 async function panAndZoom(page: Page): Promise<void> {
   const viewport = page.locator(".react-flow__viewport");
   const before = await viewport.getAttribute("style");
-  const pane = await page.locator(".react-flow__pane").boundingBox();
-  if (!pane) throw new Error("no canvas pane");
-  const x = pane.x + pane.width / 2;
-  const y = pane.y + pane.height - 40;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + 140, y - 70, { steps: 8 });
-  await page.mouse.up();
-  await page.mouse.wheel(0, -300);
+  const at = await emptyCanvas(page);
+  await scrollPan(page, at, 140, -70);
+  await pinch(page, at, -30);
   await expect.poll(() => viewport.getAttribute("style")).not.toBe(before);
   await page.waitForTimeout(400);
 }
 
-// Drag empty canvas so `target`'s card sits in the middle of the canvas,
-// then zoom in around that point: the user settling on one card.
+// Scroll-pan the canvas so `target`'s card sits in the middle of it,
+// then pinch in around that point: the user settling on one card.
 async function bringToMiddle(page: Page, target: Filed, zoom = true): Promise<void> {
   const pane = (await page.locator(".react-flow__pane").boundingBox())!;
   const box = (await card(page, target).boundingBox())!;
@@ -844,14 +1032,12 @@ async function bringToMiddle(page: Page, target: Filed, zoom = true): Promise<vo
   const cy = pane.y + pane.height / 2;
   // Bottom center: below the graph (the fit leaves a margin there) and
   // clear of the zoom controls (bottom left) and minimap (bottom right).
-  const from = { x: cx, y: pane.y + pane.height - 12 };
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move(from.x + cx - (box.x + box.width / 2), from.y + cy - (box.y + box.height / 2), { steps: 10 });
-  await page.mouse.up();
+  await scrollPan(page, { x: cx, y: pane.y + pane.height - 12 }, cx - (box.x + box.width / 2), cy - (box.y + box.height / 2));
   if (zoom) {
-    await page.mouse.move(cx, cy);
-    await page.mouse.wheel(0, -200);
+    // The pan ends 150ms after its wheel; a pinch inside that would
+    // be part of it.
+    await page.waitForTimeout(300);
+    await pinch(page, { x: cx, y: cy }, -20);
   }
   await page.waitForTimeout(400);
 }
@@ -1706,8 +1892,9 @@ test("pointing at a card during a long zoom opens its popover only when the zoom
   const start = { x, y: box.y - 30 };
   await page.mouse.move(start.x, start.y, { steps: 3 });
   await recordPopovers(page);
-  // Zoom from inside the page: a wheel event at the pointer every 16ms
-  // until told to stop. React Flow ends a wheel gesture on a 150ms timer
+  // Zoom from inside the page: a pinch (a wheel event with ctrlKey; a
+  // plain wheel pans, console#119) at the pointer every 16ms until told
+  // to stop. React Flow ends a wheel gesture on a 150ms timer
   // that each event resets; the timer for our next event is set after it
   // and falls due long before, so however the runner stalls, ours runs
   // first and the zoom stays one gesture. Three full steps before the
@@ -1726,7 +1913,7 @@ test("pointing at a card during a long zoom opens its popover only when the zoom
       const t = performance.now();
       document
         .elementFromPoint(at.x, at.y)!
-        .dispatchEvent(new WheelEvent("wheel", { deltaY: wheels++ < 3 ? -15 : -2, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
+        .dispatchEvent(new WheelEvent("wheel", { deltaY: wheels++ < 3 ? -1.5 : -0.2, ctrlKey: true, clientX: at.x, clientY: at.y, bubbles: true, cancelable: true }));
       if (t >= stopAt) done(t);
       else setTimeout(tick, 16);
     };
@@ -2127,10 +2314,7 @@ test.describe("filter mode", () => {
     await settled(page);
     // Pan everything off screen, so only a refit brings it back.
     const pane = (await page.locator(".react-flow__pane").boundingBox())!;
-    await page.mouse.move(pane.x + 40, pane.y + pane.height - 40);
-    await page.mouse.down();
-    await page.mouse.move(pane.x + pane.width - 10, pane.y + 10, { steps: 10 });
-    await page.mouse.up();
+    await scrollPan(page, { x: pane.x + 40, y: pane.y + pane.height - 40 }, pane.width - 50, -(pane.height - 50));
     await settled(page);
     expect(await within(card(page, f.a), page.locator(".react-flow__pane"))).toBe(false);
     await page.getByTestId("filter-state-dropped").click();
@@ -2797,8 +2981,7 @@ test.describe("fit to hits", () => {
     await expect(card(page, nodes[0])).toBeVisible();
     await settled(page);
     const box = (await card(page, nodes[0]).boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -300);
+    for (let i = 0; i < 4; i++) await pinch(page, { x: box.x + box.width / 2, y: box.y + box.height / 2 }, -30);
     await page.waitForTimeout(400);
     await settled(page);
     expect(await within(card(page, nodes[5]), pane(page)), "zeta six starts out of view").toBe(false);
@@ -2811,8 +2994,7 @@ test.describe("fit to hits", () => {
     await page.getByTestId("filter-labels-right").click();
     await settled(page);
     await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
-    await page.mouse.move(400, 400);
-    await page.mouse.wheel(0, 200);
+    await pinch(page, { x: 400, y: 400 }, 20);
     await page.waitForTimeout(400);
     await settled(page);
     return zoomOf(page);
@@ -2873,8 +3055,7 @@ test.describe("fit to hits", () => {
     await page.getByTestId("filter-labels-right").click();
     await settled(page);
     await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
-    await page.mouse.move(400, 400);
-    await page.mouse.wheel(0, 200);
+    await pinch(page, { x: 400, y: 400 }, 20);
     await page.waitForTimeout(400);
     await settled(page);
     const before = await viewportStyle(page);
@@ -2895,8 +3076,7 @@ test.describe("fit to hits", () => {
     await settled(page);
     await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
     // The user moves the camera off the fit.
-    await page.mouse.move(400, 400);
-    await page.mouse.wheel(0, 200);
+    await pinch(page, { x: 400, y: 400 }, 20);
     await page.waitForTimeout(400);
     await settled(page);
     const placed = await viewportStyle(page);
