@@ -3749,6 +3749,11 @@ test.describe("opening search keeps the focus (console#132)", () => {
       return box ? box.top >= panel.top && box.bottom <= panel.bottom : false;
     });
     expect(inView).toBe(true);
+    // Back at the top, the same line double-clicked again opens it again.
+    await page.getByTestId("graph-panel").evaluate((el) => el.scrollTo({ top: 0 }));
+    await expect.poll(() => scrollTop(page)).toBe(0);
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
   });
 
   test("Without a focus, opening shows the search over the whole project, as before", async ({ page }) => {
@@ -3797,6 +3802,54 @@ test.describe("opening search keeps the focus (console#132)", () => {
     await searchToggle(page).click();
     await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
     expect(await folds()).toContain("filter");
+  });
+
+  test("With the stored fold unfolded, clearing the focus leaves the search unfolded, and one click folds it", async ({ page }) => {
+    await focusEpic(page);
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await page.getByTestId("graph-panel").getByRole("button", { name: /clear focus/ }).click();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await searchToggle(page).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("The carried unfold ends when the search closes or another node is focused", async ({ page }) => {
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem("seeded")) {
+        localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["filter"]));
+        sessionStorage.setItem("seeded", "1");
+      }
+    });
+    const clearFocus = () => page.getByTestId("graph-panel").getByRole("button", { name: /clear focus/ }).click();
+    await focusEpic(page);
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await clearFocus();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    // Another focus: its own fold, folded; cleared, the stored fold shows.
+    await card(page, p.far).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.far.number}(&|$)`));
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    await clearFocus();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    // Carried again, then closed: Back to the search shows the stored fold.
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.epic.number}`);
+    await expect(card(page, p.k1)).toBeVisible();
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await clearFocus();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
   });
 
   test("Clicking the focused card while searching clears the focus and shows the search over the whole project", async ({ page }) => {
