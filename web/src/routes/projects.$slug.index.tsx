@@ -383,7 +383,7 @@ function ProjectPage() {
   const spendArrival = () => setArrivedInSearch(false);
   // Each double-click on a result's match line asks for the opening, a
   // second one on the same line included (console#132).
-  const [asked, setAsked] = useState(0);
+  const [asks, setAsks] = useState(0);
   // Focusing a node in filter mode keeps the search open, filter and all
   // (console#125): the canvas draws the focus's neighborhood with the
   // filter applied inside it, and the panel shows the search folded above
@@ -418,7 +418,7 @@ function ProjectPage() {
           return out;
         },
       });
-      if (again) setAsked((k) => k + 1);
+      if (again) setAsks((k) => k + 1);
     });
   };
   const focusOn = (id: string | undefined, at?: MatchedIn) => {
@@ -589,7 +589,7 @@ function ProjectPage() {
   const query = (search.q ?? "").trim() !== "" ? search.q : undefined;
   const panelSearch: PanelSearch | undefined =
     open && query && focus && lit?.hits.has(focus)
-      ? { query, body: filter.text.body, result: filter.text.result, comments: filter.text.comments, in: search.hlIn, seen: !!search.hlSeen, opens: arrivedInSearch, asked }
+      ? { query, body: filter.text.body, result: filter.text.result, comments: filter.text.comments, in: search.hlIn, seen: !!search.hlSeen, opens: arrivedInSearch, asks }
       : undefined;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => keys.current?.(e);
@@ -1262,7 +1262,7 @@ interface PanelSearch {
   // The reader already picked a tab on this visit: open at nothing.
   seen?: boolean;
   // Bumped by each explicit ask to open at the match: a new visit.
-  asked: number;
+  asks: number;
   // Whether the focus arrived in search, so the panel opens at its match;
   // if not (the search was opened over it, or it became a hit as the
   // reader typed), the match is marked and nothing scrolls (console#132).
@@ -1425,10 +1425,11 @@ function FocusPanel({
   // ones included: only another node or another search opens it again.
   // The search is live (console#125): editing it while the node is focused
   // re-marks the panel but opens nothing again, so the panel doesn't scroll
-  // away from the text box being typed in. Another node, or the search
-  // coming or going, is another visit, though only a focus that arrived in
-  // search opens at all (`opens`, console#132).
-  const visit = search ? `${node.id}|${search.in ?? ""}|${search.asked}` : "";
+  // away from the text box being typed in. Another node, the search coming
+  // or going, or a result's match line double-clicked (`asks`) is another
+  // visit, though only a focus that arrived in search, or was asked to,
+  // opens at all (`opens`, console#132).
+  const visit = search ? `${node.id}|${search.in ?? ""}|${search.asks}` : "";
   // The tab the source says holds the first match outside the title shows
   // from its first render (console#108; before, its section unfolded).
   // Once drawn, the match is looked for in the rendered text, which is what
@@ -1441,7 +1442,8 @@ function FocusPanel({
   const asked = search?.in && match?.fields.some((f) => f.field === matchField[search.in!]) ? search.in : undefined;
   const revealIn: PanelTab | undefined = asked ?? (first && first.field !== "title" ? tabOf[first.field] : undefined);
   const [settled, setSettled] = useState<string | undefined>();
-  // The tab an opening settled on, until the address says so too.
+  // The tab an opening settled on, until the address says so too. A tab
+  // the reader picked (seen) is theirs: Back to it shows it (console#132).
   const [kept, setKept] = useState<{ visit: string; tab: PanelTab }>();
   const [seenVisit, setSeenVisit] = useState(visit);
   if (seenVisit !== visit) {
@@ -1450,7 +1452,7 @@ function FocusPanel({
     setKept(undefined);
   }
   const opening = revealIn && settled !== visit && !search?.seen && search?.opens ? revealIn : undefined;
-  const wanted = opening ?? (kept?.visit === visit ? kept.tab : undefined) ?? tab ?? "body";
+  const wanted = opening ?? (kept?.visit === visit && !search?.seen ? kept.tab : undefined) ?? tab ?? "body";
   // A tab this node lacks (Children on a leaf, Result on an open node)
   // shows Body, the address left as it is for the next node.
   const shown = tabs.includes(wanted) ? wanted : "body";

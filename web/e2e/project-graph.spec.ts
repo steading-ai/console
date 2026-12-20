@@ -3756,6 +3756,70 @@ test.describe("opening search keeps the focus (console#132)", () => {
     await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
   });
 
+  test("Back to the entry where the reader picked a tab, after the same match line was asked again, shows their tab", async ({ page }) => {
+    const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("/");
+    await page.keyboard.type("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect(page).toHaveURL(/[?&]hlIn=body/);
+    await tab("comments").click();
+    await expect(page).toHaveURL(/nodeTab=comments/);
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect(page).not.toHaveURL(/nodeTab=/);
+    await expect(tab("body")).toHaveAttribute("aria-selected", "true");
+    await page.goBack();
+    await expect(page).toHaveURL(/nodeTab=comments/);
+    await expect(tab("comments")).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("Following a hit just after typing, before the text settles, still opens the followed node at its match", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=quinc`);
+    await expect(childTwo(page)).toBeVisible();
+    // The node's details are slow to arrive, as on a real network.
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      await new Promise((r) => setTimeout(r, 900));
+      return route.continue();
+    });
+    await page.getByTestId("filter-text").fill("quince");
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.k2.number}(&|$)`));
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+  });
+
+  test("\"/\" in a search a focus arrived in spends the opening: Back to it after closing opens nothing", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}&filter=1&q=quince`);
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+    await page.getByTestId("graph-panel").evaluate((el) => el.scrollTo({ top: 0 }));
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(filterPanel(page)).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await scrollTop(page)).toBe(0);
+  });
+
+  test("Text still settling when the search closes spends the opening: Back to it opens nothing", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}&filter=1&q=quinc`);
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+    await page.getByTestId("graph-panel").evaluate((el) => el.scrollTo({ top: 0 }));
+    await searchToggle(page).click();
+    await page.getByTestId("filter-text").fill("quince");
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect(filterPanel(page)).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await scrollTop(page)).toBe(0);
+  });
+
   test("Without a focus, opening shows the search over the whole project, as before", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}`);
     await expect(card(page, p.far)).toBeVisible();

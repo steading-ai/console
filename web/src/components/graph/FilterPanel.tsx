@@ -370,6 +370,9 @@ function TextBox({
     }
     pending.current = value;
     timer.current = window.setTimeout(() => {
+      // The page already wrote this text (flushText, before a focus or a
+      // close): writing it again would be a second, late edit (console#132).
+      if (pending.current !== value) return;
       pending.current = undefined;
       sent.current = value;
       onEdit((f) => (f.text.query = value), true);
