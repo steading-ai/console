@@ -514,6 +514,13 @@ function DropdownGroup<T extends string | number>({
 }) {
   const view = useGroupView(id, false);
   const input = useRef<HTMLInputElement>(null);
+  // Focus once the last chip goes: the box, or the group's fold toggle while
+  // the group is folded and the box can't take it.
+  const refocus = () => {
+    const box = input.current;
+    box?.focus();
+    if (box && document.activeElement !== box) box.closest("section")?.querySelector<HTMLElement>('[data-testid="filter-group-toggle"]')?.focus();
+  };
   const included = facet.include.length;
   const excluded = facet.exclude.length;
   const summary = [String(opts.length), included > 0 && `${included} included`, excluded > 0 && `${excluded} excluded`].filter(Boolean).join(" · ");
@@ -524,7 +531,7 @@ function DropdownGroup<T extends string | number>({
       title={title}
       summary={summary}
       extra={extra}
-      after={<FacetChips id={id} noun={noun} options={opts} facet={facet} onSet={onSet} fallback={input} />}
+      after={<FacetChips id={id} noun={noun} options={opts} facet={facet} onSet={onSet} fallback={refocus} />}
     >
       <div className="w-full min-w-0">
         <FacetDropdown id={id} noun={noun} options={opts} facet={facet} onSet={onSet} inputRef={input} />

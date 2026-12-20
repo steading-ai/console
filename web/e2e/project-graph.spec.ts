@@ -5829,7 +5829,7 @@ test.describe("labels dropdown", () => {
   const chip = (page: Page, v: string) => page.getByTestId("filter-labels-chips").getByTestId(`filter-labels-chip-${v}`);
   const shownOptions = (page: Page) => list(page).getByRole("option").evaluateAll((els) => els.map((e) => e.getAttribute("data-value")));
 
-  test("typing narrows the list; picking two labels includes both, and once the list closes each shows as a chip with its count", async ({ page }) => {
+  test("typing narrows the list; picking two labels includes both, and each shows as a chip with its count, below the list while it is open", async ({ page }) => {
     await visit(page);
     await input(page).click();
     await expect(list(page)).toBeVisible();
@@ -6005,6 +6005,43 @@ test.describe("labels dropdown", () => {
     await expect(page).not.toHaveURL(/labels=/);
     await expect(input(page)).toBeFocused();
     await expect(list(page)).toHaveCount(0);
+  });
+
+  test("with the group folded, the last chip's X from the keyboard leaves focus on the group's fold toggle; a click on an X moves no focus", async ({ page }) => {
+    await visit(page, "&labels=apple,banana");
+    const group = page.getByTestId("filter-group-labels");
+    const toggle = group.getByTestId("filter-group-toggle");
+    // A click: the chip goes, and focus stays off the chips and the box (on
+    // a touch screen the box would bring up the keyboard).
+    await page.getByRole("button", { name: "Remove label apple" }).click();
+    await expect(page).toHaveURL(/[?&]labels=banana(&|$)/);
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName)).not.toMatch(/^filter-labels-/);
+    // Folded, the box can't take focus: the fold toggle does.
+    await toggle.click();
+    await expect(group).toHaveAttribute("data-folded", "true");
+    await page.getByRole("button", { name: "Remove label banana" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).not.toHaveURL(/labels=/);
+    await expect(toggle).toBeFocused();
+  });
+
+  test.describe("on touch", () => {
+    test.use({ hasTouch: true });
+
+    test("with the list open, a tap on a control below it lands, though the list closes", async ({ page }) => {
+      await visit(page, "&labels=apple");
+      await input(page).tap();
+      await expect(list(page)).toBeVisible();
+      await page.getByTestId("filter-kind-bug").tap();
+      await expect(page).toHaveURL(/[?&]kind=bug(&|$)/);
+      await expect(list(page)).toHaveCount(0);
+      // So does a tap on a chip, right below the list.
+      await input(page).tap();
+      await expect(list(page)).toBeVisible();
+      await chip(page, "apple").tap();
+      await expect(page).toHaveURL(/[?&]labels=-apple(&|$)/);
+    });
   });
 
   test("from the keyboard alone: the arrows move, Enter includes and clears, Shift+Enter excludes, and Escape closes the list but not filter mode", async ({ page }) => {

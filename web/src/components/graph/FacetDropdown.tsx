@@ -28,9 +28,10 @@ const LIST_HEIGHT = 240;
 
 // A facet's values as a type-to-filter, multi-select list (console#127):
 // an ARIA combobox whose listbox stays open across picks, until Escape, a
-// click outside or Tab (a press outside closes it once the click is done). Picking an option includes it, or clears it if it
-// is chosen already; each option's own control excludes it, and back. From
-// the keyboard: the arrows move, Enter picks, Shift+Enter excludes.
+// click outside or Tab (a click outside closes it once the click is done).
+// Picking an option includes it, or clears it if it is chosen already;
+// each option's own control excludes it, and back. From the keyboard: the
+// arrows move, Enter picks, Shift+Enter excludes.
 // Escape is marked as used, so the page's own Escape (closing filter mode)
 // leaves it while the list is open.
 //
@@ -42,7 +43,6 @@ export function FacetDropdown<T extends string | number>({
   options,
   facet,
   onSet,
-  onOpenChange,
   inputRef,
 }: {
   // The facet's key, for test ids: "labels".
@@ -51,8 +51,6 @@ export function FacetDropdown<T extends string | number>({
   options: readonly FacetOption<T>[];
   facet: Facet<T>;
   onSet: (value: T, mode: ValueMode) => void;
-  // Told when the list opens and closes.
-  onOpenChange?: (open: boolean) => void;
   // The text box, for a caller to put the cursor in (FacetChips, when the
   // last chip goes).
   inputRef?: RefObject<HTMLInputElement | null>;
@@ -77,24 +75,40 @@ export function FacetDropdown<T extends string | number>({
   const active = shown.length === 0 ? -1 : kept >= 0 ? kept : 0;
   const activeId = open && active >= 0 ? optionId(active) : undefined;
 
-  useEffect(() => onOpenChange?.(open), [open, onOpenChange]);
-  // Whether a pointer is pressed, while the list is open. A press outside
-  // blurs the box at once, but the list, in the panel's flow, mustn't go
-  // until the press ends: closing it moves what lies below it up, and the
-  // release would land on something else, losing the click.
+  // Whether a pointer is pressed, while the list is open, and the close
+  // waiting for it to be released. A press outside blurs the box at once,
+  // but the list, in the panel's flow, mustn't go until the click is done:
+  // closing it moves what lies below it up, and the release would land on
+  // something else, losing the click.
   const pressed = useRef(false);
+  const waiting = useRef<{ finish: () => void; drop: () => void }>(undefined);
   useEffect(() => {
     if (!open) return;
     const down = () => void (pressed.current = true);
     const up = () => void (pressed.current = false);
+    // A release the browser may swallow: a context menu, which takes the
+    // click outside as done, and the window losing focus, which keeps the
+    // list open (see onBlur).
+    const menu = () => {
+      pressed.current = false;
+      waiting.current?.finish();
+    };
+    const away = () => {
+      pressed.current = false;
+      waiting.current?.drop();
+    };
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("pointerup", up, true);
     window.addEventListener("pointercancel", up, true);
+    window.addEventListener("contextmenu", menu, true);
+    window.addEventListener("blur", away);
     return () => {
-      pressed.current = false;
+      away();
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("pointerup", up, true);
       window.removeEventListener("pointercancel", up, true);
+      window.removeEventListener("contextmenu", menu, true);
+      window.removeEventListener("blur", away);
     };
   }, [open]);
   // The window coming back while the list is open puts the cursor back in
@@ -131,20 +145,29 @@ export function FacetDropdown<T extends string | number>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, query]);
 
-  // Blurred: closes the list, after the click if a press caused it, unless
-  // the cursor is back in the box by then.
+  // Blurred: closes the list a moment later, unless the cursor is back in
+  // the box by then. A moment, not at once: a tap sends its press and
+  // release first, then blurs the box with its mouse events, and its click
+  // comes in the same task, so the close after it lets the click land. A
+  // mouse press outside still holds, so its close waits for the release.
   const onBlur = () => {
     // The window losing focus (another app) blurs it too; that keeps it
     // open, as the project switcher does.
     if (!document.hasFocus()) return;
-    if (!pressed.current) return close();
-    const later = () => {
-      window.removeEventListener("pointerup", later, true);
-      window.removeEventListener("pointercancel", later, true);
-      window.setTimeout(() => document.activeElement !== input.current && close());
+    const soon = () => window.setTimeout(() => document.activeElement !== input.current && close());
+    if (!pressed.current) return soon();
+    const drop = () => {
+      window.removeEventListener("pointerup", finish, true);
+      window.removeEventListener("pointercancel", finish, true);
+      waiting.current = undefined;
     };
-    window.addEventListener("pointerup", later, true);
-    window.addEventListener("pointercancel", later, true);
+    const finish = () => {
+      drop();
+      soon();
+    };
+    window.addEventListener("pointerup", finish, true);
+    window.addEventListener("pointercancel", finish, true);
+    waiting.current = { finish, drop };
   };
   const close = () => {
     setOpen(false);
@@ -206,6 +229,8 @@ export function FacetDropdown<T extends string | number>({
         }}
         onKeyDown={onKey}
         onBlur={onBlur}
+        // Back in the box mid-press: nothing to close.
+        onFocus={() => waiting.current?.drop()}
         className="w-full rounded-md border border-border bg-bg px-2 py-1 text-xs text-text placeholder:text-faint focus:border-accent focus:outline-none"
       />
       <span id={hintId} className="sr-only">
@@ -308,8 +333,10 @@ export function FacetDropdown<T extends string | number>({
 // The values a facet has chosen, each a chip with its count, in the order
 // the options give: a click toggles include ↔ exclude, its X removes it.
 // An excluded one is red, with a minus, struck through, as the chip groups'.
-// A chip's X takes focus with it, so focus moves on to the chip that takes
-// its place, else the one before, else `fallback` (the dropdown's box).
+// A chip's X, pressed from the keyboard, takes focus with it, so focus
+// moves on to the chip that takes its place, else the one before, else
+// `fallback` puts it somewhere. A click or tap moves no focus: on a touch
+// screen, focus in the text box would bring up the keyboard.
 export function FacetChips<T extends string | number>({
   id,
   noun,
@@ -323,7 +350,7 @@ export function FacetChips<T extends string | number>({
   options: readonly FacetOption<T>[];
   facet: Facet<T>;
   onSet: (value: T, mode: ValueMode) => void;
-  fallback?: RefObject<HTMLElement | null>;
+  fallback?: () => void;
 }) {
   const chosen = options.filter((o) => modeOf(facet, o.value) !== "off");
   const box = useRef<HTMLDivElement>(null);
@@ -335,7 +362,9 @@ export function FacetChips<T extends string | number>({
     if (at === undefined) return;
     refocus.current = undefined;
     const toggles = box.current?.querySelectorAll<HTMLElement>("[data-chip-toggle]") ?? [];
-    (toggles[Math.min(at, toggles.length - 1)] ?? fallback?.current)?.focus();
+    const next = toggles[Math.min(at, toggles.length - 1)];
+    if (next) next.focus();
+    else fallback?.();
   }, [values, fallback]);
   if (chosen.length === 0) return null;
   return (
@@ -370,8 +399,9 @@ export function FacetChips<T extends string | number>({
               type="button"
               aria-label={`Remove ${noun.one} ${o.label}`}
               title="remove"
-              onClick={() => {
-                refocus.current = i;
+              onClick={(e) => {
+                // detail 0: Enter or Space, not a click.
+                if (e.detail === 0) refocus.current = i;
                 onSet(o.value, "off");
               }}
               className="flex self-stretch items-center px-1 text-faint hover:text-text"
