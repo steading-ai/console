@@ -73,6 +73,7 @@ describe("an empty filter", () => {
 
   it("stays empty with only the search toggles on, or a blank query", () => {
     expect(isEmpty(filter((f) => Object.assign(f.text, { body: true, comments: true, query: "  " })))).toBe(true);
+    expect(isEmpty(filter((f) => (f.text.body = false)))).toBe(true);
   });
 
   it("is not empty once any facet narrows", () => {
@@ -230,10 +231,10 @@ describe("gate", () => {
 describe("text", () => {
   const ns = [node("a", { title: "Fix the Popover", body: "flicker" }), node("b", { title: "Layout" })];
 
-  it("searches with textMatches by default: title, body by its toggle, reference", () => {
+  it("searches with textMatches by default: title, body unless its toggle is off, reference", () => {
     expect(hits(filter((f) => (f.text.query = "popover")), ns)).toEqual(["a"]);
-    expect(hits(filter((f) => (f.text.query = "flicker")), ns)).toEqual([]);
-    expect(hits(filter((f) => Object.assign(f.text, { query: "flicker", body: true })), ns)).toEqual(["a"]);
+    expect(hits(filter((f) => (f.text.query = "flicker")), ns)).toEqual(["a"]);
+    expect(hits(filter((f) => Object.assign(f.text, { query: "flicker", body: false })), ns)).toEqual([]);
     expect(hits(filter((f) => (f.text.query = `#${ns[1].number}`)), ns)).toEqual(["b"]);
   });
 
@@ -387,7 +388,7 @@ describe("the URL", () => {
       labelsMode: "most",
       epic: "7,0,-2,x,1.5,-y",
       labels: ",ui,,-",
-      qBody: "yes",
+      qBody: "no",
       qComments: 1,
       q: { nested: true },
       kind: ["bug", { x: 1 }],
@@ -401,6 +402,25 @@ describe("the URL", () => {
       kind: "bug",
       qComments: true,
     });
+  });
+
+  it("leaves body search, on by default, out of the address, and writes qBody=false to turn it off (console#122)", () => {
+    expect(emptyFilter().text.body).toBe(true);
+    expect(filterToSearch(emptyFilter()).qBody).toBeUndefined();
+    expect(filterFromSearch({}).text.body).toBe(true);
+    const off = filter((f) => (f.text.body = false));
+    expect(filterToSearch(off)).toEqual({ qBody: false });
+    expect(viaUrl(off).url).toBe("?qBody=false");
+    expect(viaUrl(off).back.text.body).toBe(false);
+    expect(filterFromSearch({ qBody: "false" }).text.body).toBe(false);
+    expect(filterFromSearch({ qBody: 0 }).text.body).toBe(false);
+  });
+
+  it("opens an older link's qBody=true with body search on, and drops the param", () => {
+    for (const legacy of [true, "true", 1, "1"]) {
+      expect(filterFromSearch({ qBody: legacy }).text.body).toBe(true);
+      expect(parseFilterSearch({ q: "x", qBody: legacy })).toEqual({ q: "x" });
+    }
   });
 
   it("keeps a value once when the address repeats it", () => {
@@ -445,7 +465,7 @@ describe("showsClosed", () => {
 describe("filterParams", () => {
   it("names every param a filter can put in the address", () => {
     const full = filter((f) => {
-      Object.assign(f.text, { query: "x", body: true, comments: true });
+      Object.assign(f.text, { query: "x", body: false, comments: true });
       f.labels.include.push("a", "b");
       f.labels.mode = "all";
       f.kind.include.push("bug");

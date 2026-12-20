@@ -532,7 +532,7 @@ function ProjectPage() {
   const query = (search.q ?? "").trim() !== "" ? search.q : undefined;
   const panelSearch: PanelSearch | undefined =
     open && query && focus && lit?.hits.has(focus)
-      ? { query, body: !!search.qBody, comments: !!search.qComments, in: search.hlIn, seen: !!search.hlSeen }
+      ? { query, body: search.qBody !== false, comments: !!search.qComments, in: search.hlIn, seen: !!search.hlSeen }
       : undefined;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => keys.current?.(e);
@@ -628,7 +628,7 @@ function ProjectPage() {
               onHitsFitted={onHitsFitted}
               steer={!focus}
               highlight={search.q}
-              highlightBody={!!search.qBody}
+              highlightBody={search.qBody !== false}
               locate={located}
               onOrder={setOrder}
               preview={previewed}
