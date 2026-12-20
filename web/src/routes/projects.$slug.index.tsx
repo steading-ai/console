@@ -436,20 +436,29 @@ function ProjectPage() {
       },
     });
   };
-  const openFilter = () => {
+  // An explicit open: the cursor goes to the text box, and the search
+  // opens over what is shown (console#132). A focus stays, with its tab and
+  // neighborhood, and the canvas doesn't move: the search is applied inside
+  // the neighborhood and the results list names the hits outside it, as
+  // after following a hit (console#125). Folded for this focus, the search
+  // unfolds for it (the text box asks to), leaving the stored fold alone.
+  // `edit`, if given, changes the filter as it opens, or as it stands if the
+  // search is open already: a way in with a filter in hand.
+  const openFilter = (edit?: (f: GraphFilter) => void) => {
     wantText.current = true;
     setTextFocus((k) => k + 1);
-    if (open) return;
+    if (open) {
+      if (edit) editFilter(edit);
+      return;
+    }
     // A filter the address already applies (a shared link) is kept; with
     // none, the search starts empty: closing cleared the last one
     // (console#126), and Back is the way to it.
     void navigate({
       search: (s) => {
-        const here = filterToSearch(filterFromSearch(s));
-        // Filter mode sets the focus aside, and with it the focus's tab.
-        const out: Search = { ...withoutFilter(s), focus: undefined, filter: true, ...here };
-        delete out.nodeTab;
-        return out;
+        const f = filterFromSearch(s);
+        edit?.(f);
+        return { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
       },
     });
   };
@@ -595,7 +604,7 @@ function ProjectPage() {
           {/* No side panel below md, so no filter mode either. */}
           <button
             data-testid="filter-toggle"
-            onClick={open ? closeFilter : openFilter}
+            onClick={open ? closeFilter : () => openFilter()}
             aria-pressed={open}
             aria-label="Search and filter"
             title="Search and filter (/)"
