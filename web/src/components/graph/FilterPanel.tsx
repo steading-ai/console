@@ -209,7 +209,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
       </div>
       <p data-testid="filter-count" data-comments={comments} className="px-4 text-[11px] text-faint">
         {hits === undefined
-          ? "Nothing is filtered: choose a value, or type to search titles."
+          ? `Nothing is filtered: choose a value, or type to search ${searched(filter)}.`
           : comments === "loading"
             ? `Loading comments… ${hits} of ${drawn} drawn match so far`
             : comments === "failed"
@@ -264,6 +264,17 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
     </div>
   );
 }
+
+// The sources the text box can also search, in the order the Include row
+// shows them. Each names its GraphFilter.text toggle and its label.
+const includeSources = [
+  { key: "body", label: "Body" },
+  { key: "comments", label: "Comments" },
+] as const satisfies readonly { key: keyof Omit<GraphFilter["text"], "query">; label: string }[];
+
+// What typing searches beyond references, for the placeholder and the empty
+// hint: titles always, bodies while Body is on (console#122).
+const searched = (f: GraphFilter) => (f.text.body ? "titles and bodies" : "titles");
 
 // The search text. It reaches the address after a pause in typing, and
 // replaces the current history entry, so typing doesn't flood Back. A
@@ -335,18 +346,24 @@ function TextBox({
         data-testid="filter-text"
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        placeholder="search titles…"
+        placeholder={`search ${searched(filter)}…`}
         className="w-full rounded-md border border-border bg-bg px-2 py-1 text-xs text-text placeholder:text-faint focus:border-accent focus:outline-none"
       />
-      <div className="flex gap-3 text-[11px] text-muted">
-        {(
-          [
-            ["body", "include body"],
-            ["comments", "include comments"],
-          ] as const
-        ).map(([k, label]) => (
-          <label key={k} className="flex cursor-pointer items-center gap-1.5">
-            <input data-testid={`filter-text-${k}`} type="checkbox" checked={filter.text[k]} onChange={(e) => onEdit((f) => (f.text[k] = e.target.checked))} />
+      {/* What the text also searches (console#122): one "Include:" label,
+          then a checkbox per source. Each checkbox's accessible name says
+          what it includes, since "Body" alone is ambiguous read aloud. A
+          new source is one more entry in includeSources. */}
+      <div role="group" aria-label="Include" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+        <span aria-hidden>Include:</span>
+        {includeSources.map(({ key, label }) => (
+          <label key={key} className="flex cursor-pointer items-center gap-1.5">
+            <input
+              data-testid={`filter-text-${key}`}
+              type="checkbox"
+              aria-label={`Include ${label.toLowerCase()}`}
+              checked={filter.text[key]}
+              onChange={(e) => onEdit((f) => (f.text[key] = e.target.checked))}
+            />
             {label}
           </label>
         ))}

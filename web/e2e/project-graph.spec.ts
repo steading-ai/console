@@ -2344,6 +2344,8 @@ test.describe("filter mode", () => {
     skift(["drop", f.z.reference, "--reason", "no_longer_relevant", "-p", fp]);
     // A word found nowhere but this comment, for the text search (console#13).
     skift(["comment", f.c.reference, "seen near the marmalade, for project-graph.spec.ts", "-p", fp]);
+    // A word found nowhere but this body, for body search (console#122).
+    skift(["update", f.d.reference, "--body", "delta, near the quince, for project-graph.spec.ts", "-p", fp]);
   });
 
   const visit = async (page: Page, query = "") => {
@@ -2442,11 +2444,13 @@ test.describe("filter mode", () => {
   });
 
   test("reset clears every control and un-dims everything", async ({ page }) => {
-    await visit(page, "?filter=1&labels=ui&labelsMode=all&kind=-chore&state=ready&priority=p2&gate=none&epic=-1&q=al&qBody=1");
+    await visit(page, "?filter=1&labels=ui&labelsMode=all&kind=-chore&state=ready&priority=p2&gate=none&epic=-1&q=al&qBody=false&qComments=1");
     await expect(page.locator('[data-dimmed="true"]').first()).toBeVisible();
     await page.getByTestId("filter-reset").click();
     await expect(page.getByTestId("filter-text")).toHaveValue("");
-    await expect(page.getByTestId("filter-text-body")).not.toBeChecked();
+    // Reset puts the search's sources back to their defaults: body on, comments off.
+    await expect(page.getByTestId("filter-text-body")).toBeChecked();
+    await expect(page.getByTestId("filter-text-comments")).not.toBeChecked();
     await expect(filterPanel(page).locator('[data-mode="include"], [data-mode="exclude"]')).toHaveCount(0);
     await expect(page.getByTestId("filter-gate-any")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("filter-labelsMode-any")).toHaveAttribute("aria-pressed", "true");
@@ -2505,6 +2509,52 @@ test.describe("filter mode", () => {
     await page.getByTestId("filter-text").fill("gam ma");
     await expect(page).toHaveURL(/[?&]q=gam(\+|%20)ma(&|$)/);
     await expect(page.getByTestId("filter-text")).toHaveValue("gam ma");
+  });
+
+  test("text search includes bodies by default: Include: Body on, Comments off, and no qBody in the URL (console#122)", async ({ page }) => {
+    await visit(page, "?filter=1");
+    const row = filterPanel(page).getByRole("group", { name: "Include" });
+    await expect(row).toContainText("Include:");
+    // Each checkbox reads as just its source, and is named for what it includes.
+    await expect(row.getByRole("checkbox", { name: "Include body" })).toBeChecked();
+    await expect(row.getByRole("checkbox", { name: "Include comments" })).not.toBeChecked();
+    await expect(page.getByTestId("filter-text-body")).toBeChecked();
+    await expect(page.getByTestId("filter-text-comments")).not.toBeChecked();
+    await expect(page.getByTestId("filter-text")).toHaveAttribute("placeholder", "search titles and bodies…");
+    await expect(page.getByTestId("filter-count")).toHaveText("Nothing is filtered: choose a value, or type to search titles and bodies.");
+    // "quince" is only in delta's body: it matches with no other change.
+    await page.getByTestId("filter-text").fill("quince");
+    await expect(page).toHaveURL(/[?&]q=quince(&|$)/);
+    await expectDims(page, [f.d], [f.epic, f.a, f.b, f.c]);
+    expect(new URL(page.url()).searchParams.has("qBody")).toBe(false);
+  });
+
+  test("unchecking Body writes qBody=false, a body-only word stops matching, and a reload keeps it off (console#122)", async ({ page }) => {
+    await visit(page, "?filter=1&q=quince");
+    await expectDims(page, [f.d], [f.epic, f.a, f.b, f.c]);
+    await page.getByTestId("filter-text-body").uncheck();
+    await expect(page).toHaveURL(/[?&]qBody=false(&|$)/);
+    await expectDims(page, [], all());
+    // The placeholder says what is searched now: titles alone.
+    await expect(page.getByTestId("filter-text")).toHaveAttribute("placeholder", "search titles…");
+    await page.getByTestId("filter-text").fill("");
+    await expect(page.getByTestId("filter-count")).toHaveText("Nothing is filtered: choose a value, or type to search titles.");
+    await page.getByTestId("filter-text").fill("quince");
+    await expect(page).toHaveURL(/[?&]q=quince(&|$)/);
+    await page.reload();
+    await expect(card(page, f.a)).toBeVisible();
+    await expect(page.getByTestId("filter-text-body")).not.toBeChecked();
+    await expect(page).toHaveURL(/[?&]qBody=false(&|$)/);
+    await expectDims(page, [], all());
+    // An older link's qBody=true opens with body search on.
+    await visit(page, "?filter=1&q=quince&qBody=true");
+    await expect(page.getByTestId("filter-text-body")).toBeChecked();
+    await expectDims(page, [f.d], [f.epic, f.a, f.b, f.c]);
+    // The address keeps the old param until the next edit rewrites it.
+    await expect(page).toHaveURL(/[?&]qBody=true(&|$)/);
+    await page.getByTestId("filter-text-comments").check();
+    await expect(page).toHaveURL(/[?&]qComments=true/);
+    await expect(page).not.toHaveURL(/qBody/);
   });
 
   test('"/" opens filter mode with the cursor in the text box, Escape closes it, and "/" typed in a field is just text', async ({ page }) => {
@@ -3154,7 +3204,7 @@ test.describe("filter mode", () => {
     );
 
   test("a hit's hover popover highlights the search in its title, and in its excerpt when bodies are searched", async ({ page }) => {
-    await visit(page, "?filter=1&q=gamm");
+    await visit(page, "?filter=1&q=gamm&qBody=false");
     await card(page, f.c).hover();
     await expect(page.getByTestId("node-popover")).toBeVisible();
     await expect.poll(() => marks(page, "popover-search")).toEqual([{ text: "gamm", in: "node-popover-title" }]);
@@ -3162,7 +3212,7 @@ test.describe("filter mode", () => {
     // popover's excerpt shows where.
     await page.mouse.move(5, 5);
     await expect(page.getByTestId("node-popover")).toHaveCount(0);
-    await visit(page, "?filter=1&q=project-graph&qBody=true");
+    await visit(page, "?filter=1&q=project-graph");
     await card(page, f.c).hover();
     await expect(page.getByTestId("node-popover-excerpt")).toBeVisible();
     await expect.poll(() => marks(page, "popover-search")).toEqual([{ text: "project-graph", in: "node-popover-excerpt" }]);
@@ -3179,7 +3229,7 @@ test.describe("filter mode", () => {
   });
 
   test("a node focused from a search highlights it in the panel: the body only when bodies were searched", async ({ page }) => {
-    await visit(page, "?filter=1&q=project-graph&qBody=true");
+    await visit(page, "?filter=1&q=project-graph");
     await card(page, f.c).click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
     // The search stays open (console#125), its text with it.
@@ -3197,7 +3247,7 @@ test.describe("filter mode", () => {
 
     // The same word with bodies not searched: gamma isn't a hit, so its
     // panel marks nothing, though its body holds the word.
-    await visit(page, "?filter=1&q=project-graph");
+    await visit(page, "?filter=1&q=project-graph&qBody=false");
     await card(page, f.c).click();
     await expect(page.getByTestId("node-body")).toBeVisible();
     await page.waitForTimeout(300);
@@ -3240,7 +3290,7 @@ test.describe("filter mode", () => {
   test("the search stays through every way of focusing, and the panel marks only a hit; a view toggle keeps it, clear focus keeps the search", async ({ page }) => {
     const titleMark = [{ text: "gamm", in: "node-title" }];
     // The popover's Open.
-    await visit(page, "?filter=1&q=gamm");
+    await visit(page, "?filter=1&q=gamm&qBody=false");
     await card(page, f.c).hover();
     await page.getByTestId("node-popover-open").click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
@@ -3251,12 +3301,12 @@ test.describe("filter mode", () => {
     await expect(page.getByTestId("filter-panel")).toBeVisible();
     await expect(page).not.toHaveURL(/[?&]focus=/);
     // The "focus #" box, to a hit and to a node that isn't one.
-    await visit(page, "?filter=1&q=gamm");
+    await visit(page, "?filter=1&q=gamm&qBody=false");
     await page.getByPlaceholder("focus #…").fill(String(f.c.number));
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/[?&]q=gamm/);
     await expect.poll(() => marks(page, "panel-search")).toEqual(titleMark);
-    await visit(page, "?filter=1&q=gamm");
+    await visit(page, "?filter=1&q=gamm&qBody=false");
     await page.getByPlaceholder("focus #…").fill(String(f.a.number));
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.a.number}(&|$)`));
@@ -3265,7 +3315,7 @@ test.describe("filter mode", () => {
     await page.waitForTimeout(300);
     expect(await marks(page, "panel-search")).toEqual([]);
     // A dimmed card, matching the text but not another facet: no marks.
-    await visit(page, "?filter=1&q=gamm&kind=-chore");
+    await visit(page, "?filter=1&q=gamm&kind=-chore&qBody=false");
     await expect(dimFlag(page, f.c)).toHaveAttribute("data-dimmed", "true");
     await card(page, f.c).click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
@@ -3274,7 +3324,7 @@ test.describe("filter mode", () => {
     await page.waitForTimeout(300);
     expect(await marks(page, "panel-search")).toEqual([]);
     // A view toggle keeps it; clear focus keeps the search, with no focus.
-    await visit(page, "?filter=1&q=gamm");
+    await visit(page, "?filter=1&q=gamm&qBody=false");
     await card(page, f.c).click();
     await expect.poll(() => marks(page, "panel-search")).toEqual(titleMark);
     await page.getByLabel("show done").check();
@@ -3306,7 +3356,7 @@ test.describe("search stays open while following a hit", () => {
     skift(["update", n[2].reference, "--body", body, "-p", project]);
   });
   const [lead, badger, middle, , heron, far] = [0, 1, 2, 3, 4, 5].map((i) => () => n[i]);
-  const search = (page: Page, q = "q=otter") => page.goto(`${state.baseURL}/projects/${project}?filter=1&${q}`);
+  const search = (page: Page, q = "q=otter&qBody=false") => page.goto(`${state.baseURL}/projects/${project}?filter=1&${q}`);
   const filterPanel = (page: Page) => page.getByTestId("filter-panel");
   const searchToggle = (page: Page) => filterPanel(page).getByRole("button", { name: "Search / filter" });
   const dim = (page: Page, x: Filed) => card(page, x).locator("[data-dimmed]");
@@ -3348,7 +3398,7 @@ test.describe("search stays open while following a hit", () => {
   });
 
   test("the canvas draws the focus's neighborhood, framed as a focus is: non-hits dimmed, hits marked, the hover popover's excerpt too", async ({ page }) => {
-    await search(page, "q=otter&qBody=1");
+    await search(page, "q=otter");
     await card(page, middle()).click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${middle().number}(&|$)`));
     await expect(card(page, far())).toHaveCount(0);
@@ -4785,7 +4835,7 @@ test.describe("filter results", () => {
     await expect(where.locator('[title="in a comment"] svg')).toBeVisible();
     await expect(where.locator("mark")).toHaveText("quokka");
     // A title match is marked in the title, with no "in ..." line.
-    await page.goto(`${state.baseURL}/projects/${rp}?filter=1&q=berry`);
+    await page.goto(`${state.baseURL}/projects/${rp}?filter=1&q=berry&qBody=false`);
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page).first().locator("mark")).toHaveText("berry");
     await expect(rows(page).first().getByTestId("filter-result-where")).toHaveCount(0);
@@ -4804,7 +4854,7 @@ test.describe("filter results", () => {
 
   test("a long unbroken snippet or title wraps: the panel never scrolls sideways in filter mode", async ({ page }) => {
     // The hard-text fixture's body holds a long URL with no spaces.
-    await page.goto(`${state.baseURL}/projects/${layoutSlug}?filter=1&q=github&qBody=true`);
+    await page.goto(`${state.baseURL}/projects/${layoutSlug}?filter=1&q=github`);
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page).first().getByTestId("filter-result-where")).toContainText("github.com/steading-ai");
     await expectNoHorizontalOverflow(panel(page), "side panel listing a URL snippet");
@@ -4838,7 +4888,7 @@ test.describe("filter results", () => {
 
   test("a focused row whose node a refresh stops matching lets its card go", async ({ page }) => {
     const { project, n } = await cameraProject("stuck-focus", ["kiwi one", "kiwi two", "kiwi three"], [[0, 1], [1, 2]]);
-    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=kiwi`);
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=kiwi&qBody=false`);
     await expect(rows(page)).toHaveCount(3);
     const two = card(page, n[1]).locator("[data-card]");
     await rows(page).filter({ hasText: "kiwi two" }).focus();
@@ -5109,7 +5159,7 @@ test.describe("panel opens at the search's first match", () => {
   };
 
   test("a match deep in the description: the panel opens scrolled to it, just under the sticky parts, again on Back and Forward or a second click", async ({ page }) => {
-    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await focusFrom(page, "q=quetzal", n[0]);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     const first = await scrollTop(page);
     expect(first).toBeGreaterThan(300);
@@ -5161,7 +5211,7 @@ test.describe("panel opens at the search's first match", () => {
       };
       new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-tab"] });
     });
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     expect(await page.evaluate(() => (window as unknown as { __tabs: string[] }).__tabs), "only the match's tab was drawn").toEqual(["body"]);
@@ -5170,12 +5220,12 @@ test.describe("panel opens at the search's first match", () => {
   });
 
   test("a title hit marks its body and comments only when they were searched, and never a comment's author or marks", async ({ page }) => {
-    await focusFrom(page, "q=zephyr", n[3]);
+    await focusFrom(page, "q=zephyr&qBody=false", n[3]);
     await expect.poll(() => panelMarks(page)).toEqual(["node-title"]);
-    await focusFrom(page, "q=zephyr&qBody=true", n[3]);
+    await focusFrom(page, "q=zephyr", n[3]);
     await expect.poll(() => panelMarks(page)).toEqual(["node-title", "node-body"]);
     // Comments are a tab of their own (console#108): marked once shown.
-    await focusFrom(page, "q=zephyr&qComments=true", n[3]);
+    await focusFrom(page, "q=zephyr&qBody=false&qComments=true", n[3]);
     await openTab(page, "comments");
     await expect.poll(() => panelMarks(page)).toEqual(["node-title", "comment-body"]);
     // A comment's author isn't its text. Put the author's id, as the panel
@@ -5183,7 +5233,7 @@ test.describe("panel opens at the search's first match", () => {
     // hit on it: the title is marked, the comment's author label is not.
     const author = (await panel(page).getByTestId("node-comments").locator(".mono").first().textContent())!.replace("…", "");
     skift(["update", n[3].reference, "--title", `zephyr ${author}`, "-p", project]);
-    await focusFrom(page, `q=${author}&qComments=true`, n[3]);
+    await focusFrom(page, `q=${author}&qBody=false&qComments=true`, n[3]);
     await openTab(page, "comments");
     await expect(panel(page).getByTestId("node-comments")).toBeVisible();
     await expect.poll(() => panelMarks(page)).toEqual(["node-title"]);
@@ -5192,12 +5242,12 @@ test.describe("panel opens at the search's first match", () => {
   test("the match's tab is kept, into the address, when the match is drawn in it; with nothing drawn, the reader's tab returns", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
     // The address names the reader's tab, Dependency; the match is in the body.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&nodeTab=dependency`);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     await expect(tab("body")).toHaveAttribute("aria-selected", "true");
     await expect(page).not.toHaveURL(/[?&]nodeTab=/);
     // A word only in a link's address: nothing drawn to open at.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[4].number}&filter=1&q=numbat&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[4].number}&filter=1&q=numbat&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
     await expect(page).toHaveURL(/[?&]nodeTab=dependency/);
@@ -5206,7 +5256,7 @@ test.describe("panel opens at the search's first match", () => {
 
   test("Back to a node focused from a search, after picking another tab and moving on, shows the tab picked; so does a reload", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
-    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await focusFrom(page, "q=quetzal", n[0]);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     // Picked on the search's visit: marked in the address.
     await tab("dependency").click();
@@ -5224,7 +5274,7 @@ test.describe("panel opens at the search's first match", () => {
   });
 
   test("a refresh keeps the reader's place, a failed one too: the panel doesn't go back to the match", async ({ page }) => {
-    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await focusFrom(page, "q=quetzal", n[0]);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     await panel(page).evaluate((el) => (el.scrollTop = 0));
     // The node's details fail to read, then come back.
@@ -5238,7 +5288,7 @@ test.describe("panel opens at the search's first match", () => {
   });
   test("details that fail to load: the reader's tab returns; while they are held, the reader can pick another tab", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
-    const link = `${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`;
+    const link = `${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&nodeTab=dependency`;
     await page.goto(`${state.baseURL}/projects/${project}`);
     // The node's own read in full fails; the graph's reads (refs) go through.
     const isFull = (body: Buffer | null) => !!body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL;
@@ -5283,7 +5333,7 @@ test.describe("panel opens at the search's first match", () => {
     const { project: p, n: m } = await cameraProject("live-move", ["a kiwi bird"], []);
     skift(["update", m[0].reference, "--body", "A kiwi in the body.", "-p", p]);
     // The first match is in the title: nothing opens; the reader's tab stays.
-    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&filter=1&q=kiwi&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&filter=1&q=kiwi&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
     await page.waitForTimeout(300);
@@ -5299,12 +5349,12 @@ test.describe("panel opens at the search's first match", () => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
     // Two carried-search addresses next to each other in history (a pasted
     // link), the second not a hit.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&nodeTab=dependency`);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     await page.evaluate((url) => {
       history.pushState(history.state, "", url);
       dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
-    }, `/projects/${project}?focus=${n[2].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
+    }, `/projects/${project}?focus=${n[2].number}&filter=1&q=quetzal&nodeTab=dependency`);
     await expect(page.getByTestId("node-title")).toHaveText("neighbor");
     await page.goBack();
     await expect(page.getByTestId("node-title")).toHaveText("long reader");
@@ -6955,7 +7005,7 @@ test.describe("panel tabs", () => {
     }, testId);
   const yakResult = (page: Page) => page.getByTestId("filter-result").filter({ hasText: "tabs yak" });
   const searchYak = async (page: Page, extra = "") => {
-    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=yak&qBody=true&qComments=true&isolated=1${extra}`);
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=yak&qComments=true&isolated=1${extra}`);
     await expect(yakResult(page).locator('[data-where="comments"]')).toBeVisible();
   };
 

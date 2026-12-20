@@ -31,8 +31,9 @@ export type PriorityName = "p0" | "p1" | "p2" | "p3" | "p4";
 export const priorityNames: PriorityName[] = ["p0", "p1", "p2", "p3", "p4"];
 
 export interface GraphFilter {
-  // The search text, and whether it also searches bodies and comments.
-  // Matching is domain/search.ts's textMatches.
+  // The search text, and whether it also searches bodies (on by default,
+  // console#122) and comments (off by default). Matching is
+  // domain/search.ts's textMatches.
   text: { query: string; body: boolean; comments: boolean };
   labels: Facet<string> & { mode: LabelsMode };
   // skift's free-form kind; unset counts as "task", skift's default.
@@ -54,7 +55,7 @@ const facet = <T>(): Facet<T> => ({ include: [], exclude: [] });
 
 export function emptyFilter(): GraphFilter {
   return {
-    text: { query: "", body: false, comments: false },
+    text: { query: "", body: true, comments: false },
     labels: { ...facet<string>(), mode: "any" },
     kind: facet(),
     state: facet(),
@@ -234,6 +235,8 @@ export function nextHitsFit(last: HitsFitState, key: string, hits: Iterable<stri
 // shows as %2C there: ?labels=ui%2C-backend&state=-done. A lone epic is
 // written as a bare number, ?epic=7, as ?focus=7 is.
 // Defaults are left out, so the empty filter adds nothing to the address.
+// Body search is on by default (console#122), so qBody is written only to
+// turn it off, qBody=false; an older link's qBody=true opens with it on.
 // Unknown values are dropped rather than erroring, so an old or hand-edited
 // link still opens.
 //
@@ -262,7 +265,7 @@ export const filterParams = [
 // A type, not an interface, so it passes where a Record of params is wanted.
 export type FilterSearch = {
   q?: string;
-  qBody?: true;
+  qBody?: false;
   qComments?: true;
   labels?: string;
   labelsMode?: "all";
@@ -310,6 +313,7 @@ const oneOf =
     all.find((a) => a === v);
 const positive = (v: string) => (/^[1-9]\d*$/.test(v) ? Number(v) : undefined);
 const on = (v: unknown): true | undefined => (v === true || v === "1" || v === 1 ? true : undefined);
+const off = (v: unknown): false | undefined => (v === false || v === "false" || v === "0" || v === 0 ? false : undefined);
 
 // A lone epic as a bare number, -7 for an exclusion, so the router writes
 // ?epic=7 rather than quoting a string that looks like JSON.
@@ -319,7 +323,7 @@ const loneEpic = (f: Facet<number>): number | undefined =>
 export function filterToSearch(f: GraphFilter): FilterSearch {
   const s: FilterSearch = {
     q: text(f.text.query),
-    qBody: f.text.body || undefined,
+    qBody: f.text.body ? undefined : false,
     qComments: f.text.comments || undefined,
     labels: encodeFacet(f.labels),
     labelsMode: f.labels.mode === "all" ? "all" : undefined,
@@ -339,7 +343,7 @@ export function filterFromSearch(s: Record<string, unknown>): GraphFilter {
   return {
     text: {
       query: ["string", "number", "boolean"].includes(typeof s.q) ? String(s.q) : "",
-      body: on(s.qBody) ?? false,
+      body: off(s.qBody) ?? true,
       comments: on(s.qComments) ?? false,
     },
     labels: { ...decodeFacet(s.labels, text), mode: s.labelsMode === "all" ? "all" : "any" },
