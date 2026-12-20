@@ -2359,7 +2359,7 @@ test.describe("filter mode", () => {
   }
   const all = () => [f.epic, f.a, f.b, f.c, f.d];
 
-  test("Filter by label and close: non-hits dim in place, closing clears, reopening and Back restore", async ({ page }) => {
+  test("Filter by label and close: non-hits dim in place, closing clears, reopening starts empty, Back restores", async ({ page }) => {
     await visit(page);
     await settled(page);
     // Where c sits in the layout (the camera may move: console#65 fits hits).
@@ -2389,12 +2389,15 @@ test.describe("filter mode", () => {
     await expectDims(page, all(), []);
     await expect(page).not.toHaveURL(/labels=|filter=/);
 
+    // Reopening doesn't bring the filter back (console#126).
     await page.getByTestId("filter-toggle").click();
-    await expect(page.getByTestId("filter-labels-chip-ui")).toHaveAttribute("data-mode", "include");
-    await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
-
-    await page.getByTestId("filter-close").click();
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(page.getByTestId("filter-labels-chip-ui")).toHaveCount(0);
     await expectDims(page, all(), []);
+
+    // Back past the reopening returns to the filter as it was before closing.
+    await page.goBack();
+    await expect(filterPanel(page)).toHaveCount(0);
     await page.goBack();
     await expect(filterPanel(page)).toBeVisible();
     await expect(page.getByTestId("filter-labels-chip-ui")).toHaveAttribute("data-mode", "include");
@@ -2566,7 +2569,7 @@ test.describe("filter mode", () => {
   });
 
   for (const how of ["close", "Escape"] as const) {
-    test(`leaving filter mode by ${how} mid-typing keeps the text, for reopening and for Back`, async ({ page }) => {
+    test(`leaving filter mode by ${how} mid-typing keeps the text for Back, and reopening starts empty`, async ({ page }) => {
       await visit(page, "?filter=1");
       await page.getByTestId("filter-text").fill("gamma");
       if (how === "close") await page.getByTestId("filter-close").click();
@@ -2578,11 +2581,55 @@ test.describe("filter mode", () => {
       await page.goBack();
       await expect(page).toHaveURL(/[?&]q=gamma(&|$)/);
       await expect(page.getByTestId("filter-text")).toHaveValue("gamma");
-      if (how === "close") {
-        await page.getByTestId("filter-close").click();
-        await page.getByTestId("filter-toggle").click();
-        await expect(page.getByTestId("filter-text")).toHaveValue("gamma");
-      }
+      // Typing again, then leaving and reopening: the text box is empty,
+      // the text that waited in its debounce dropped (console#126).
+      await page.getByTestId("filter-text").fill("delta");
+      if (how === "close") await page.getByTestId("filter-close").click();
+      else await page.keyboard.press("Escape");
+      await expect(filterPanel(page)).toHaveCount(0);
+      await page.getByTestId("filter-toggle").click();
+      await expect(page.getByTestId("filter-text")).toHaveValue("");
+      await page.waitForTimeout(600);
+      await expect(page).not.toHaveURL(/[?&]q=/);
+      await expect(page.getByTestId("filter-text")).toHaveValue("");
+    });
+  }
+
+  // The user's report (console#126): a facet from an earlier search hid
+  // every hit of a new one.
+  for (const how of ["close", "Escape"] as const) {
+    test(`closing by ${how} clears the whole filter: reopening starts empty and a new word matches across every kind; Back restores the earlier search`, async ({ page }) => {
+      await visit(page, "?filter=1");
+      await page.getByTestId("filter-text").fill("x");
+      await page.getByTestId("filter-kind-bug").click();
+      await expect(page).toHaveURL(/[?&]kind=bug(&|$)/);
+      await expect(page).toHaveURL(/[?&]q=x(&|$)/);
+      if (how === "close") await page.getByTestId("filter-close").click();
+      else await page.keyboard.press("Escape");
+      await expect(filterPanel(page)).toHaveCount(0);
+      await expect(page).not.toHaveURL(/filter=|q=|kind=/);
+
+      // Back is the earlier search as it was before closing.
+      await page.goBack();
+      await expect(filterPanel(page)).toBeVisible();
+      await expect(page).toHaveURL(/[?&]kind=bug(&|$)/);
+      await expect(page.getByTestId("filter-text")).toHaveValue("x");
+      await expect(page.getByTestId("filter-kind-bug")).toHaveAttribute("data-mode", "include");
+
+      // Forward to the closed project, and reopen: it starts empty.
+      await page.goForward();
+      await expect(filterPanel(page)).toHaveCount(0);
+      await page.getByTestId("filter-toggle").click();
+      await expect(filterPanel(page)).toBeVisible();
+      await expect(page.getByTestId("filter-text")).toHaveValue("");
+      await expect(filterPanel(page).locator("[data-mode]:not([data-mode='off'])")).toHaveCount(0);
+      expect([...new URL(page.url()).searchParams.keys()]).toEqual(["filter"]);
+
+      // gamma is a chore: the earlier bug facet would have hidden it.
+      await page.getByTestId("filter-text").fill("gamma");
+      await expect(page).toHaveURL(/[?&]q=gamma(&|$)/);
+      await expect(page).not.toHaveURL(/[?&]kind=/);
+      await expectDims(page, [f.c], [f.a, f.b, f.d]);
     });
   }
 

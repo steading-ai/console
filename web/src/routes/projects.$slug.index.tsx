@@ -142,12 +142,6 @@ function withoutFilter(s: Search): Search {
   return out;
 }
 
-// The last filter used in each project, for this page load only: closing
-// filter mode takes the filter out of the address, and reopening brings it
-// back. Not browser storage: a filter changes what the screen shows, which
-// ADR-005 keeps out of stored preferences.
-const lastFilter = new Map<string, FilterSearch>();
-
 // Inputs that take no typed text: a key press on one is not typing.
 const untyped = new Set(["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"]);
 
@@ -421,12 +415,12 @@ function ProjectPage() {
   // Text typed but not yet in the address (the text box's debounce).
   const pendingText = useRef<string | undefined>(undefined);
   // Writes pending text into the current history entry before a navigation
-  // leaves filter mode, so neither Back nor the remembered filter loses it.
+  // that adds a history entry (a focus, closing), so Back to this entry
+  // keeps it.
   const flushText = async () => {
     const text = pendingText.current;
     pendingText.current = undefined;
     if (text === undefined || !open) return;
-    lastFilter.set(slug, filterToSearch({ ...filter, text: { ...filter.text, query: text } }));
     await navigate({
       replace: true,
       search: (s) => {
@@ -441,18 +435,23 @@ function ProjectPage() {
     setTextFocus((k) => k + 1);
     if (open) return;
     // A filter the address already applies (a shared link) is kept; with
-    // none, the last one used here comes back.
+    // none, the search starts empty: closing cleared the last one
+    // (console#126), and Back is the way to it.
     void navigate({
       search: (s) => {
         const here = filterToSearch(filterFromSearch(s));
         // Filter mode sets the focus aside, and with it the focus's tab.
-        const out: Search = { ...withoutFilter(s), focus: undefined, filter: true, ...(Object.keys(here).length ? here : lastFilter.get(slug)) };
+        const out: Search = { ...withoutFilter(s), focus: undefined, filter: true, ...here };
         delete out.nodeTab;
         return out;
       },
     });
   };
-  // Closing keeps the focus, if there is one (console#125): what is left is
+  // Closing clears the whole filter (console#126): text, facets, the
+  // Include toggles and the labels mode all leave the address, so reopening
+  // starts empty. It adds a history entry, and pending text is written into
+  // the one it leaves, so Back returns to the search as it was. Closing
+  // keeps the focus, if there is one (console#125): what is left is
   // exactly a focus without a search, its panel and the camera where they
   // were. Without one, the whole project.
   const closeFilter = () =>
@@ -483,9 +482,6 @@ function ProjectPage() {
         return { ...withoutFilterParams(s), filter: true, ...filterToSearch(f) };
       },
     });
-  useEffect(() => {
-    if (open) lastFilter.set(slug, filterToSearch(filter));
-  }, [open, slug, filter]);
   // "/" opens filter mode and puts the cursor in its text box (not while
   // typing elsewhere); Escape closes it. Cmd/Ctrl+F stays the browser's.
   const keys = useRef<(e: KeyboardEvent) => void>(undefined);
