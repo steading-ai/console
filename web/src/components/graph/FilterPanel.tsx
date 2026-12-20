@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { X } from "lucide-react";
 import { nodeState, nodeStates, type NodeState, type ProjectGraph } from "@/domain/graph";
 import {
@@ -515,12 +515,14 @@ function DropdownGroup<T extends string | number>({
   const view = useGroupView(id, false);
   const input = useRef<HTMLInputElement>(null);
   // Focus once the last chip goes: the box, or the group's fold toggle while
-  // the group is folded and the box can't take it.
-  const refocus = () => {
+  // the group is folded and the box can't take it: the button that
+  // controls the group's body. One function for the group's life, as the
+  // chips refocus when it changes.
+  const refocus = useCallback(() => {
     const box = input.current;
     box?.focus();
-    if (box && document.activeElement !== box) box.closest("section")?.querySelector<HTMLElement>('[data-testid="filter-group-toggle"]')?.focus();
-  };
+    if (document.activeElement !== box) document.querySelector<HTMLElement>(`[aria-controls="filter-group-${CSS.escape(id)}"]`)?.focus();
+  }, [id]);
   const included = facet.include.length;
   const excluded = facet.exclude.length;
   const summary = [String(opts.length), included > 0 && `${included} included`, excluded > 0 && `${excluded} excluded`].filter(Boolean).join(" · ");

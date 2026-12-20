@@ -5987,6 +5987,17 @@ test.describe("labels dropdown", () => {
     await expect(list(page)).toHaveCount(0);
   });
 
+  test("a right-press outside the open list closes it at once, as its context menu would swallow the release", async ({ page }) => {
+    await visit(page);
+    await input(page).click();
+    await expect(list(page)).toBeVisible();
+    const box = (await page.getByTestId("filter-kind-bug").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down({ button: "right" });
+    await expect(list(page)).toHaveCount(0);
+    await page.mouse.up({ button: "right" });
+  });
+
   test("removing a chip by its X from the keyboard moves focus to the chip in its place, then the one before, then the box", async ({ page }) => {
     await visit(page, "&labels=apple,banana,cherry");
     const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
@@ -5994,6 +6005,19 @@ test.describe("labels dropdown", () => {
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/[?&]labels=banana%2Ccherry(&|$)/);
     await expect.poll(focused).toBe("filter-labels-chip-banana");
+    // So it does when the group re-renders before the address has the
+    // removal: here its fold, clicked in the same task as the X.
+    const toggle = page.getByTestId("filter-group-labels").getByTestId("filter-group-toggle");
+    await page.getByRole("button", { name: "Remove label banana" }).evaluate((x) => {
+      (x as HTMLElement).click();
+      document.querySelector<HTMLElement>('[aria-controls="filter-group-labels"]')!.click();
+    });
+    await expect(page).toHaveURL(/[?&]labels=cherry(&|$)/);
+    await expect.poll(focused).toBe("filter-labels-chip-cherry");
+    await toggle.click();
+    await expect(page.getByTestId("filter-group-labels")).toHaveAttribute("data-folded", "false");
+    await page.goto(`${state.baseURL}/projects/${lp}?filter=1&labels=banana,cherry`);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
     // The last chip's X: focus goes back to the one before.
     await page.getByRole("button", { name: "Remove label cherry" }).focus();
     await page.keyboard.press("Enter");
