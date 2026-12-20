@@ -2637,7 +2637,7 @@ test.describe("filter mode", () => {
     // A state's icon is the canvas's, in its color.
     await expect(page.getByTestId("filter-state-blocked").locator('svg[data-state="blocked"]')).toHaveClass(/text-state-blocked/);
     // Other groups still name their values.
-    await expect(page.getByTestId("filter-labels-ui")).toHaveText(/^ui\d+$/);
+    await expect(page.getByTestId("filter-priority-p2")).toHaveText(/^P2\d+$/);
     // Excluded, an icon chip still reads so: the minus, and its tooltip.
     const bug = page.getByTestId("filter-kind-bug");
     await bug.click();
