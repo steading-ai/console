@@ -381,8 +381,9 @@ function ProjectPage() {
   // search on the same focus then opens nothing either; another focus, or
   // a reload, arrives again.
   const spendArrival = () => setArrivedInSearch(false);
-  // Each double-click on a result's match line asks for the opening, a
-  // second one on the same line included (console#132).
+  // A match line asked again where the address already points (the same
+  // node, the same field) counts here: the same visit opens anew. Another
+  // line or another node is a new visit already (console#132).
   const [asks, setAsks] = useState(0);
   // Focusing a node in filter mode keeps the search open, filter and all
   // (console#125): the canvas draws the focus's neighborhood with the
@@ -1259,9 +1260,11 @@ interface PanelSearch {
   // Where to open at, when the reader said (a search result's body, result
   // or comment line); otherwise the first match outside the title.
   in?: MatchedIn;
-  // The reader already picked a tab on this visit: open at nothing.
+  // The reader picked a tab on this history entry (hlSeen): open at
+  // nothing, and show their tab over one an opening kept.
   seen?: boolean;
-  // Bumped by each explicit ask to open at the match: a new visit.
+  // Bumped when a match line is asked again where the address already
+  // points: the same visit opens anew.
   asks: number;
   // Whether the focus arrived in search, so the panel opens at its match;
   // if not (the search was opened over it, or it became a hit as the
