@@ -3374,12 +3374,34 @@ test.describe("search stays open while following a hit", () => {
     // the node's name right under it, the rest of its header right under that.
     await panel(page).evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
     await expect.poll(() => panel(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(300);
-    const [p, head, name, more] = await Promise.all(["graph-panel", "filter-head", "node-detail", "node-detail-more"].map(async (id) => (await page.getByTestId(id).boundingBox())!));
+    const [p, head, divider, name, more] = await Promise.all(
+      ["graph-panel", "filter-head", "search-focus-divider", "node-detail", "node-detail-more"].map(async (id) => (await page.getByTestId(id).boundingBox())!),
+    );
     expect(Math.abs(head.y - p.y)).toBeLessThan(1);
-    expect(name.y).toBeLessThanOrEqual(head.y + head.height);
-    expect(name.y).toBeGreaterThanOrEqual(head.y + head.height - 1);
+    // The divider keeps its height, stuck under the search's header, and
+    // the node's name sticks under it.
+    expect(divider.height).toBe(8);
+    expect(divider.y).toBeLessThanOrEqual(head.y + head.height);
+    expect(divider.y).toBeGreaterThanOrEqual(head.y + head.height - 1);
+    expect(Math.abs(name.y - (divider.y + divider.height))).toBeLessThan(1);
     expect(more.y).toBeLessThanOrEqual(name.y + name.height);
     expect(more.y).toBeGreaterThan(name.y);
+  });
+
+  test("unfolding the search with the panel scrolled down shows its controls, right under its header", async ({ page }) => {
+    await search(page);
+    await card(page, middle()).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("node-body")).toBeVisible();
+    await panel(page).evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+    await expect.poll(() => panel(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(300);
+    // The divider keeps its height while scrolled.
+    expect((await page.getByTestId("search-focus-divider").boundingBox())!.height).toBe(8);
+    await searchToggle(page).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    const [head, text] = await Promise.all([page.getByTestId("filter-head").boundingBox(), page.getByTestId("filter-text").boundingBox()]);
+    expect(text!.y).toBeGreaterThanOrEqual(head!.y + head!.height);
+    expect(text!.y).toBeLessThan(head!.y + head!.height + 40);
   });
 
   test('"/" while a node is focused in search unfolds the search with the cursor in its text box', async ({ page }) => {

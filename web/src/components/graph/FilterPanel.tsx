@@ -102,6 +102,21 @@ export function FilterPanel(props: FilterPanelProps) {
   // cursor follows a frame later. Coming back by Back does neither.
   const { textFocus, takeTextFocus } = props;
   const focusWhenOpen = useRef(false);
+  // Unfolding always shows the controls (console#125): with a focused node
+  // below, the panel may be scrolled far past where they open, so it comes
+  // back until they start right under the sticky header.
+  const wasCollapsed = useRef(collapsed);
+  useLayoutEffect(() => {
+    const was = wasCollapsed.current;
+    wasCollapsed.current = collapsed;
+    if (collapsed || !was) return;
+    const controls = document.getElementById("panel-section-filter");
+    const panel = controls?.closest<HTMLElement>("[data-graph-panel]");
+    const head = panel?.querySelector<HTMLElement>('[data-testid="filter-head"]');
+    if (!controls || !panel || !head) return;
+    const hidden = head.getBoundingClientRect().bottom - controls.getBoundingClientRect().top;
+    if (hidden > 0) panel.scrollTop -= hidden;
+  }, [collapsed]);
   useEffect(() => {
     if (!takeTextFocus()) return;
     if (!collapsed) return text.current?.focus();

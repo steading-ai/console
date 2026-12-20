@@ -698,8 +698,16 @@ function ProjectPage() {
                     />
                   </Section>
                 )}
-                {/* Where the search ends and the focused node begins. */}
-                {focusNode && <div data-testid="search-focus-divider" className="h-2 border-b border-border bg-surface-3" />}
+                {/* Where the search ends and the focused node begins. It
+                    sticks under the search's header once scrolled to, the
+                    node's sticky parts below it, so it keeps its height. */}
+                {focusNode && (
+                  <div
+                    data-testid="search-focus-divider"
+                    className="sticky z-20 border-b border-border bg-surface-3"
+                    style={{ top: searchHead, height: DIVIDER }}
+                  />
+                )}
               </div>
             )}
             {focusNode ? (
@@ -711,7 +719,7 @@ function ProjectPage() {
                 search={panelSearch}
                 tab={search.nodeTab}
                 onTab={setTab}
-                top={open ? searchHead : 0}
+                top={open ? searchHead + DIVIDER : 0}
               />
             ) : (
               !open && <SummaryPanel graph={graph} shown={(grouping?.ids ?? ids).size} onFocus={focusOn} />
@@ -728,6 +736,9 @@ function ProjectPage() {
     </GraphProjectContext.Provider>
   );
 }
+
+// The band between the search and the focused node (console#125), in px.
+const DIVIDER = 8;
 
 // The results list's heading: every match, drawn or hidden by a view toggle,
 // so the hidden lines below it account for the rows it doesn't show.
