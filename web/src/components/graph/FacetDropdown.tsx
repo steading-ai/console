@@ -73,9 +73,15 @@ export function FacetDropdown<T extends string | number>({
   const activeId = open && active >= 0 ? optionId(active) : undefined;
 
   useEffect(() => onOpenChange?.(open), [open, onOpenChange]);
-  // The highlighted option is scrolled into the list's view, by the list
-  // alone: scrollIntoView would also scroll the side panel.
+  // An option the arrows highlight is scrolled into the list's view, by the
+  // list alone: scrollIntoView would also scroll the side panel. One the
+  // pointer highlights is left where it is: scrolling it whole into view
+  // would put another option under the pointer, which the browser then
+  // highlights in turn, and the list would run away down to its end.
+  const byArrow = useRef(false);
   useLayoutEffect(() => {
+    if (!byArrow.current) return;
+    byArrow.current = false;
     const ul = list.current;
     const li = activeId ? ul?.querySelector<HTMLElement>(`#${CSS.escape(activeId)}`) : null;
     if (!ul || !li) return;
@@ -106,6 +112,7 @@ export function FacetDropdown<T extends string | number>({
       if (!open) return setOpen(true);
       if (shown.length === 0) return;
       const by = e.key === "ArrowDown" ? 1 : -1;
+      byArrow.current = true;
       setChosen(shown[(active + by + shown.length) % shown.length].value);
     } else if (e.key === "Enter") {
       e.preventDefault();

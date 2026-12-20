@@ -5895,6 +5895,44 @@ test.describe("labels dropdown", () => {
     await expect(page).toHaveURL(/[?&]labels=apple%2Cbanana(&|$)/);
   });
 
+  test("a long list doesn't scroll under the pointer: hovering an option cut off at its bottom edge leaves it put, and the arrows still scroll", async ({ page }) => {
+    // Thirty labels on one node: more than the list shows at once.
+    const sp = `${slug}-labels-scroll`;
+    skift(["project", "create", sp, "--slug", sp]);
+    const n = create("carries thirty labels", undefined, sp);
+    const many = Array.from({ length: 30 }, (_, i) => `l${String(i + 1).padStart(2, "0")}`);
+    skift(["update", n.reference, ...many.flatMap((l) => ["--label", l]), "-p", sp]);
+    await page.goto(`${state.baseURL}/projects/${sp}?filter=1&isolated=1`);
+    await input(page).click();
+    const ul = list(page);
+    await expect(ul.getByRole("option")).toHaveCount(30);
+    const scrollTop = () => ul.evaluate((el) => el.scrollTop);
+    // The first option the list's bottom edge cuts.
+    const box = (await ul.boundingBox())!;
+    const cut = await ul.evaluate((el) => {
+      const bottom = el.getBoundingClientRect().bottom;
+      return [...el.querySelectorAll('[role="option"]')].findIndex((o) => o.getBoundingClientRect().bottom > bottom);
+    });
+    expect(cut).toBeGreaterThan(0);
+    const target = (await ul.getByRole("option").nth(cut).boundingBox())!;
+    // Down the list, as a reader moves toward it, into the part that shows.
+    const x = box.x + 40;
+    await page.mouse.move(x, box.y + 5);
+    await page.mouse.move(x, target.y + 2, { steps: 20 });
+    await page.waitForTimeout(500);
+    expect(await scrollTop()).toBe(0);
+    await expect(ul.getByRole("option").nth(cut)).toHaveClass(/bg-surface-3/);
+    // A click picks what is under the pointer.
+    await page.mouse.click(x, target.y + 2);
+    await expect(page).toHaveURL(new RegExp(`[?&]labels=${many[cut]}(&|$)`));
+    // The arrows still bring the option they move to into view: Up from
+    // the top wraps to the last.
+    await input(page).fill("");
+    await page.keyboard.press("Home");
+    for (let i = 0; i <= cut; i++) await page.keyboard.press("ArrowUp");
+    await expect.poll(scrollTop).toBeGreaterThan(0);
+  });
+
   test("from the keyboard alone: the arrows move, Enter includes and clears, Shift+Enter excludes, and Escape closes the list but not filter mode", async ({ page }) => {
     await visit(page);
     // From the search box, Tab walks to the labels box.
