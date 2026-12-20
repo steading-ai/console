@@ -162,6 +162,16 @@ export function cycleValue<T>(f: Facet<T>, v: T): void {
   if (mode === "include") f.exclude.push(v);
 }
 
+// Puts a value in the facet as `mode` says, in place: a dropdown's pick, its
+// exclude control, a chosen chip's click and its remove (console#127). A
+// value already held keeps its place in its list; one that moves goes last.
+export function setMode<T>(f: Facet<T>, v: T, mode: ValueMode): void {
+  const was = modeOf(f, v);
+  if (was === mode) return;
+  if (was !== "off") f[was].splice(f[was].indexOf(v), 1);
+  if (mode !== "off") f[mode].push(v);
+}
+
 // A filter that includes done or dropped asks for closed nodes, so the page
 // draws them whatever its "show done" toggle says; otherwise every hit would
 // be hidden and the canvas empty.

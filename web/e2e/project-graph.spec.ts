@@ -136,6 +136,16 @@ test.beforeAll(() => {
   for (let i = 1; i <= 10; i++) skift(["link", fan.reference, create(`leaf ${i}`, undefined, layoutSlug).reference, "-p", layoutSlug]);
 });
 
+// Labels are picked from a dropdown (console#127): opens its list, picks
+// the label (or its exclude control), and closes the list with Escape.
+async function pickLabel(page: Page, label: string, mode: "include" | "exclude" = "include"): Promise<void> {
+  const input = page.getByTestId("filter-labels-input");
+  await input.click();
+  const option = page.getByTestId("filter-labels-list").locator(`[data-value="${label}"]`);
+  await (mode === "include" ? option : option.getByTestId("filter-labels-exclude")).click();
+  await input.press("Escape");
+}
+
 const card = (page: Page, n: Filed): Locator => page.getByTestId(`rf__node-${n.id}`);
 const edge = (page: Page, from: Filed, to: Filed): Locator => page.getByTestId(`rf__edge-${from.id}>${to.id}`);
 const edges = (page: Page): Locator => page.locator(".react-flow__edge");
@@ -2363,7 +2373,7 @@ test.describe("filter mode", () => {
     await expect(page.getByRole("button", { name: "Search and filter" })).toBeVisible();
     const count = (await page.getByTestId("filter-count").boundingBox())!;
     expect(count.y).toBeLessThan((await page.getByTestId("filter-text").boundingBox())!.y);
-    await page.getByTestId("filter-labels-ui").click();
+    await pickLabel(page, "ui");
     // Cards without "ui" dim; b's epic box stays lit around its hit.
     await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
     await expect(page).toHaveURL(/[?&]filter=true/);
@@ -2380,14 +2390,14 @@ test.describe("filter mode", () => {
     await expect(page).not.toHaveURL(/labels=|filter=/);
 
     await page.getByTestId("filter-toggle").click();
-    await expect(page.getByTestId("filter-labels-ui")).toHaveAttribute("data-mode", "include");
+    await expect(page.getByTestId("filter-labels-chip-ui")).toHaveAttribute("data-mode", "include");
     await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
 
     await page.getByTestId("filter-close").click();
     await expectDims(page, all(), []);
     await page.goBack();
     await expect(filterPanel(page)).toBeVisible();
-    await expect(page.getByTestId("filter-labels-ui")).toHaveAttribute("data-mode", "include");
+    await expect(page.getByTestId("filter-labels-chip-ui")).toHaveAttribute("data-mode", "include");
     await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
   });
 
@@ -2499,14 +2509,14 @@ test.describe("filter mode", () => {
     await expectDims(page, [f.a, f.b], [f.c, f.d]);
     await page.getByTestId("filter-toggle").click();
     await expect(filterPanel(page)).toBeVisible();
-    await expect(page.getByTestId("filter-labels-ui")).toHaveAttribute("data-mode", "include");
+    await expect(page.getByTestId("filter-labels-chip-ui")).toHaveAttribute("data-mode", "include");
     await expect(page).toHaveURL(/[?&]labels=ui(&|$)/);
     await expectDims(page, [f.a, f.b], [f.c, f.d]);
   });
 
   test("Back mid-typing drops the pending text rather than writing it into the entry Back lands on", async ({ page }) => {
     await visit(page, "?filter=1");
-    await page.getByTestId("filter-labels-ui").click();
+    await pickLabel(page, "ui");
     await expect(page).toHaveURL(/labels=ui/);
     await page.getByTestId("filter-text").fill("alpha");
     await page.goBack();
@@ -2627,7 +2637,7 @@ test.describe("filter mode", () => {
     // A state's icon is the canvas's, in its color.
     await expect(page.getByTestId("filter-state-blocked").locator('svg[data-state="blocked"]')).toHaveClass(/text-state-blocked/);
     // Other groups still name their values.
-    await expect(page.getByTestId("filter-labels-ui")).toHaveText(/^ui\d+$/);
+    await expect(page.getByTestId("filter-priority-p2")).toHaveText(/^P2\d+$/);
     // Excluded, an icon chip still reads so: the minus, and its tooltip.
     const bug = page.getByTestId("filter-kind-bug");
     await bug.click();
@@ -3548,7 +3558,7 @@ test.describe("fit to hits", () => {
   // little, so the camera is theirs.
   async function fittedThenMoved(page: Page) {
     await zoomedIntoLeft(page);
-    await page.getByTestId("filter-labels-right").click();
+    await pickLabel(page, "right");
     await settled(page);
     await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
     await pinch(page, { x: 400, y: 400 }, 20);
@@ -3575,8 +3585,8 @@ test.describe("fit to hits", () => {
 
   test("Fit to the hits: zoomed into one corner, a filter matching across the graph brings every hit into view", async ({ page }) => {
     await zoomedIntoLeft(page);
-    await page.getByTestId("filter-labels-left").click();
-    await page.getByTestId("filter-labels-right").click();
+    await pickLabel(page, "left");
+    await pickLabel(page, "right");
     await settled(page);
     await expect.poll(() => within(card(page, n[0]), pane(page))).toBe(true);
     await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
@@ -3609,7 +3619,7 @@ test.describe("fit to hits", () => {
 
   test("a filter with no hits leaves the camera where it is, and doesn't count as a fit", async ({ page }) => {
     await zoomedIntoLeft(page);
-    await page.getByTestId("filter-labels-right").click();
+    await pickLabel(page, "right");
     await settled(page);
     await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
     await pinch(page, { x: 400, y: 400 }, 20);
@@ -3629,7 +3639,7 @@ test.describe("fit to hits", () => {
 
   test("after a fit, a new filter with the same hits, a refresh that changes the hits, and closing all leave the camera alone", async ({ page }) => {
     await zoomedIntoLeft(page);
-    await page.getByTestId("filter-labels-right").click();
+    await pickLabel(page, "right");
     await settled(page);
     await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
     // The user moves the camera off the fit.
@@ -3746,7 +3756,7 @@ test.describe("fit to hits", () => {
     await page.getByTestId("filter-state-dropped").click();
     await settled(page);
     await expect.poll(() => within(card(page, n[6]), pane(page))).toBe(true);
-    await page.getByTestId("filter-labels-left").click();
+    await pickLabel(page, "left");
     await page.waitForTimeout(400);
     // Dropped becomes excluded: the hits are alpha, and omega leaves.
     await page.getByTestId("filter-state-dropped").click();
@@ -3790,7 +3800,7 @@ test.describe("fit to hits", () => {
 
   test("Back from a focus to the filter frames the hits, not the whole graph", async ({ page }) => {
     await zoomedIntoLeft(page);
-    await page.getByTestId("filter-labels-right").click();
+    await pickLabel(page, "right");
     await settled(page);
     await expect.poll(() => within(card(page, n[5]), pane(page))).toBe(true);
     await card(page, n[5]).click();
@@ -3806,11 +3816,12 @@ test.describe("fit to hits", () => {
   // Two clicks a moment apart, from inside the page: the first one's filter
   // renders and asks for its fit, and the second lands before that fit's
   // layout does.
+  // Each a test id, or a selector when it starts with "[".
   const clickTogether = (page: Page, ...ids: string[]) =>
     page.evaluate(async (testIds) => {
       for (const [i, id] of testIds.entries()) {
         if (i > 0) await new Promise((r) => setTimeout(r, 0));
-        (document.querySelector(`[data-testid="${id}"]`) as HTMLElement).click();
+        (document.querySelector(id.startsWith("[") ? id : `[data-testid="${id}"]`) as HTMLElement).click();
       }
     }, ids);
 
@@ -3830,11 +3841,14 @@ test.describe("fit to hits", () => {
     await zoomedIntoLeft(page);
     // Dropped asks to fit omega once it's drawn; left, at once, makes it no
     // hits and drops that request before it ran.
-    await clickTogether(page, "filter-state-dropped", "filter-labels-left");
+    // The labels list open first, so its option is there to click.
+    await page.getByTestId("filter-labels-input").click();
+    await clickTogether(page, "filter-state-dropped", '[data-testid="filter-labels-list"] [data-value="left"]');
+    await page.getByTestId("filter-labels-input").press("Escape");
     await expect(page).toHaveURL(/labels=left/);
     await page.waitForTimeout(800);
     // Left excluded: the hits are omega again, never actually fitted.
-    await page.getByTestId("filter-labels-left").click();
+    await page.getByTestId("filter-labels-chip-left").click();
     await expect(page).toHaveURL(/labels=-left/);
     await page.waitForTimeout(800);
     await settled(page);
@@ -4796,7 +4810,7 @@ test.describe("filter results", () => {
     // Click a row, and before its glide ends, include a label: a new
     // settled filter, whose hits fit takes the camera.
     await rows(page).filter({ hasText: "kiwi 7" }).click();
-    await page.getByTestId("filter-labels-even").click();
+    await pickLabel(page, "even");
     await expect(page).toHaveURL(/[?&]labels=even/);
     await page.waitForTimeout(800);
     await settled(page);
@@ -5530,19 +5544,21 @@ test.describe("focusing an epic", () => {
 // shows its most used values, in the facet's order, then "+N more".
 test.describe("filter groups", () => {
   const gp = `${slug}-groups`;
-  // Forty labels, g01 to g40, on one node; g30 to g40 are on a second node
-  // too, so they're the most used though they sort last.
-  const labels = Array.from({ length: 40 }, (_, i) => `g${String(i + 1).padStart(2, "0")}`);
-  const popular = labels.slice(29);
-  let many: Filed;
-  let few: Filed;
+  // Sixteen kinds, k01 to k16, one node each; k12 to k16 are on a second
+  // node too, so they're the most used though they sort last. Labels pick
+  // from a dropdown (console#127), so Kind is the long chip group here. It
+  // also offers skift's four named kinds at 0 (console#121): twenty values.
+  const kinds = Array.from({ length: 16 }, (_, i) => `k${String(i + 1).padStart(2, "0")}`);
+  const popular = kinds.slice(11);
   test.beforeAll(() => {
     skift(["project", "create", gp, "--slug", gp]);
-    many = create("carries every label", undefined, gp);
-    few = create("carries the popular labels", undefined, gp);
-    skift(["link", many.reference, few.reference, "-p", gp]);
-    skift(["update", many.reference, ...labels.flatMap((l) => ["--label", l]), "--kind", "bug", "-p", gp]);
-    skift(["update", few.reference, ...popular.flatMap((l) => ["--label", l]), "--kind", "chore", "-p", gp]);
+    let last: Filed | undefined;
+    for (const k of [...kinds, ...popular]) {
+      const n = create(`a ${k}`, undefined, gp);
+      skift(["update", n.reference, "--kind", k, "-p", gp]);
+      if (last) skift(["link", last.reference, n.reference, "-p", gp]);
+      last = n;
+    }
   });
 
   const visit = async (page: Page, query = "") => {
@@ -5554,63 +5570,63 @@ test.describe("filter groups", () => {
   const summary = (page: Page, id: string) => group(page, id).getByTestId("filter-group-summary");
   // The chips shown: those past the cutoff are rendered too, each hidden
   // until found.
-  const chips = (page: Page, id: string) => group(page, id).locator(`[data-testid^="filter-${id}-g"]:not([hidden] *)`);
+  const chips = (page: Page, id: string) => group(page, id).locator(`[data-testid^="filter-${id}-k"]:not([hidden] *)`);
 
-  test("forty labels: the group starts folded, its heading counts them, and opened it shows its twelve most used, by name, then +N more", async ({ page }) => {
+  test("sixteen kinds: the group starts folded, its heading counts them, and opened it shows its twelve most used, by name, then +N more", async ({ page }) => {
     await visit(page);
-    await expect(group(page, "labels")).toHaveAttribute("data-folded", "true");
-    await expect(toggle(page, "labels")).toHaveAttribute("aria-expanded", "false");
-    await expect(summary(page, "labels")).toHaveText("· 40");
-    await expect(chips(page, "labels").first()).toBeHidden();
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "true");
+    await expect(toggle(page, "kind")).toHaveAttribute("aria-expanded", "false");
+    await expect(summary(page, "kind")).toHaveText("· 20");
+    await expect(chips(page, "kind").first()).toBeHidden();
 
-    await toggle(page, "labels").click();
-    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
-    await expect(chips(page, "labels")).toHaveCount(12);
-    // The twelve most used: the eleven on both nodes, then the first of the
-    // rest. They read by name, as every label does once shown.
-    const names = () => chips(page, "labels").evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("filter-labels-", "")));
-    expect(await names()).toEqual(["g01", ...popular]);
-    await expect(group(page, "labels").getByTestId("filter-labels--all")).toHaveText("+28 more");
+    await toggle(page, "kind").click();
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
+    await expect(chips(page, "kind")).toHaveCount(12);
+    // The twelve most used: the five on two nodes, then the first seven of
+    // the rest (the named kinds, at 0, rank last). They read by name, as every kind does once shown.
+    const names = () => chips(page, "kind").evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("filter-kind-", "")));
+    expect(await names()).toEqual([...kinds.slice(0, 7), ...popular]);
+    await expect(group(page, "kind").getByTestId("filter-kind--all")).toHaveText("+8 more");
 
-    await group(page, "labels").getByTestId("filter-labels--all").click();
-    await expect(chips(page, "labels")).toHaveCount(40);
-    expect(await names()).toEqual(labels);
-    await expect(group(page, "labels").getByTestId("filter-labels--all")).toHaveText("fewer");
-    await group(page, "labels").getByTestId("filter-labels--all").click();
-    await expect(chips(page, "labels")).toHaveCount(12);
+    await group(page, "kind").getByTestId("filter-kind--all").click();
+    await expect(chips(page, "kind")).toHaveCount(16);
+    expect(await names()).toEqual(kinds);
+    await expect(group(page, "kind").getByTestId("filter-kind--all")).toHaveText("fewer");
+    await group(page, "kind").getByTestId("filter-kind--all").click();
+    await expect(chips(page, "kind")).toHaveCount(12);
   });
 
   test("the heading counts what's included and excluded, and a chosen value past the cutoff still shows", async ({ page }) => {
-    // g05 and g06 rank past the first twelve.
-    await visit(page, "&labels=g05,-g06");
-    await expect(summary(page, "labels")).toHaveText("· 40 · 1 included · 1 excluded");
-    await toggle(page, "labels").click();
-    await expect(group(page, "labels").getByTestId("filter-labels-g05")).toHaveAttribute("data-mode", "include");
-    await expect(group(page, "labels").getByTestId("filter-labels-g06")).toHaveAttribute("data-mode", "exclude");
-    await expect(chips(page, "labels")).toHaveCount(14);
-    await expect(group(page, "labels").getByTestId("filter-labels--all")).toHaveText("+26 more");
+    // k08 and k09 rank past the first twelve.
+    await visit(page, "&kind=k08,-k09");
+    await expect(summary(page, "kind")).toHaveText("· 20 · 1 included · 1 excluded");
+    await toggle(page, "kind").click();
+    await expect(group(page, "kind").getByTestId("filter-kind-k08")).toHaveAttribute("data-mode", "include");
+    await expect(group(page, "kind").getByTestId("filter-kind-k09")).toHaveAttribute("data-mode", "exclude");
+    await expect(chips(page, "kind")).toHaveCount(14);
+    await expect(group(page, "kind").getByTestId("filter-kind--all")).toHaveText("+6 more");
     // A value past the cutoff not chosen stays behind "+N more".
-    await expect(group(page, "labels").getByTestId("filter-labels-g07")).toBeHidden();
+    await expect(group(page, "kind").getByTestId("filter-kind-k10")).toBeHidden();
   });
 
   test("folding a short group hides its chips and keeps its count; it stays folded after a reload, as an opened long group stays open", async ({ page }) => {
-    await visit(page, "&kind=bug");
-    await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
-    await expect(group(page, "kind").getByTestId("filter-kind-bug")).toBeVisible();
-    await expect(summary(page, "kind")).toHaveText("· 4 · 1 included");
+    await visit(page, "&priority=p2");
+    await expect(group(page, "priority")).toHaveAttribute("data-folded", "false");
+    await expect(group(page, "priority").getByTestId("filter-priority-p2")).toBeVisible();
+    await expect(summary(page, "priority")).toHaveText("· 5 · 1 included");
 
+    await toggle(page, "priority").click();
+    await expect(group(page, "priority").getByTestId("filter-priority-p2")).toBeHidden();
+    await expect(summary(page, "priority")).toHaveText("· 5 · 1 included");
     await toggle(page, "kind").click();
-    await expect(group(page, "kind").getByTestId("filter-kind-bug")).toBeHidden();
-    await expect(summary(page, "kind")).toHaveText("· 4 · 1 included");
-    await toggle(page, "labels").click();
-    await expect(chips(page, "labels").first()).toBeVisible();
+    await expect(chips(page, "kind").first()).toBeVisible();
 
     await page.reload();
     await expect(page.getByTestId("filter-panel")).toBeVisible();
-    await expect(group(page, "kind")).toHaveAttribute("data-folded", "true");
-    await expect(group(page, "kind").getByTestId("filter-kind-bug")).toBeHidden();
-    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
-    await expect(chips(page, "labels")).toHaveCount(12);
+    await expect(group(page, "priority")).toHaveAttribute("data-folded", "true");
+    await expect(group(page, "priority").getByTestId("filter-priority-p2")).toBeHidden();
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
+    await expect(chips(page, "kind")).toHaveCount(12);
     // Not in the address: the fold is this device's, not the filter's.
     await expect(page).not.toHaveURL(/fold|collapse/);
   });
@@ -5650,16 +5666,16 @@ test.describe("filter groups", () => {
 
   test("a folded group's chips, and those past its cutoff, are still found by find-in-page, which shows them in place", async ({ page }) => {
     await visit(page);
-    const body = group(page, "labels").locator("#filter-group-labels");
-    const g20 = group(page, "labels").getByTestId("filter-labels-g20");
-    await expect(group(page, "labels")).toHaveAttribute("data-folded", "true");
+    const body = group(page, "kind").locator("#filter-group-kind");
+    const k10 = group(page, "kind").getByTestId("filter-kind-k10");
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "true");
     // Folded, and past the cutoff: both hidden until found, so the
     // browser's find searches them.
     await expect(body).toHaveAttribute("hidden", "until-found");
-    await expect(g20.locator("xpath=ancestor::*[@hidden][1]")).toHaveAttribute("hidden", "until-found");
-    await expect(g20).toBeAttached();
+    await expect(k10.locator("xpath=ancestor::*[@hidden][1]")).toHaveAttribute("hidden", "until-found");
+    await expect(k10).toBeAttached();
 
-    // What the browser does on a match in g20, in one task: from the
+    // What the browser does on a match in k10, in one task: from the
     // innermost hidden ancestor out, it fires a bubbling beforematch at
     // each, then removes its attribute.
     const reveal = (chip: Element) => {
@@ -5670,17 +5686,17 @@ test.describe("filter groups", () => {
         el.removeAttribute("hidden");
       }
     };
-    await g20.evaluate(reveal);
-    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
-    await expect(group(page, "labels").getByTestId("filter-labels--all")).toHaveText("fewer");
-    await expect(chips(page, "labels")).toHaveCount(40);
-    const names = await chips(page, "labels").evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("filter-labels-", "")));
-    expect(names).toEqual(labels);
+    await k10.evaluate(reveal);
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
+    await expect(group(page, "kind").getByTestId("filter-kind--all")).toHaveText("fewer");
+    await expect(chips(page, "kind")).toHaveCount(16);
+    const names = await chips(page, "kind").evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("filter-kind-", "")));
+    expect(names).toEqual(kinds);
     // Both changes were kept.
-    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.filterGroup.labels")))!)).toEqual({ fold: "open", all: true });
+    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.filterGroup.kind")))!)).toEqual({ fold: "open", all: true });
     // The match is still the element the browser found, where it was.
-    expect(await g20.evaluate((chip) => chip === (window as unknown as { __found: Element }).__found)).toBe(true);
-    await expect(g20).toBeVisible();
+    expect(await k10.evaluate((chip) => chip === (window as unknown as { __found: Element }).__found)).toBe(true);
+    await expect(k10).toBeVisible();
   });
 
   test("a match past the cutoff of a group that is open shows it all, and doesn't record a fold the reader never chose", async ({ page }) => {
@@ -5710,75 +5726,388 @@ test.describe("filter groups", () => {
 
   test("the +N more control keeps keyboard focus and says whether it has shown all", async ({ page }) => {
     await visit(page);
-    await toggle(page, "labels").click();
-    const all = group(page, "labels").getByTestId("filter-labels--all");
+    await toggle(page, "kind").click();
+    const all = group(page, "kind").getByTestId("filter-kind--all");
     await expect(all).toHaveAttribute("aria-expanded", "false");
-    await expect(all).toHaveAttribute("aria-controls", "filter-group-labels");
+    await expect(all).toHaveAttribute("aria-controls", "filter-group-kind");
     await all.focus();
     await page.keyboard.press("Enter");
     await expect(all).toHaveText("fewer");
     await expect(all).toHaveAttribute("aria-expanded", "true");
     await expect(all).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(all).toHaveText("+28 more");
+    await expect(all).toHaveText("+8 more");
     await expect(all).toBeFocused();
   });
 
   test("an untouched group doesn't fold under the reader when the stream brings it a thirteenth value", async ({ page }) => {
     const tp = `${slug}-groups-grow`;
     skift(["project", "create", tp, "--slug", tp]);
-    const a = create("twelve labels", undefined, tp);
-    const b = create("one more", undefined, tp);
-    skift(["link", a.reference, b.reference, "-p", tp]);
-    skift(["update", a.reference, ...labels.slice(0, 12).flatMap((l) => ["--label", l]), "-p", tp]);
+    // Eight kinds and skift's four named ones (console#121): twelve values.
+    const filed = [...kinds.slice(0, 8), "k09"].map((k) => {
+      const n = create(`a ${k}`, undefined, tp);
+      if (k !== "k09") skift(["update", n.reference, "--kind", k, "-p", tp]);
+      return n;
+    });
+    for (let i = 1; i < filed.length; i++) skift(["link", filed[i - 1].reference, filed[i].reference, "-p", tp]);
     await page.goto(`${state.baseURL}/projects/${tp}?filter=1`);
-    await expect(summary(page, "labels")).toHaveText("· 12");
-    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
+    await expect(summary(page, "kind")).toHaveText("· 12");
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
 
-    skift(["update", b.reference, "--label", "g13", "-p", tp]);
-    await expect(summary(page, "labels")).toHaveText("· 13", { timeout: 5000 });
+    skift(["update", filed[8].reference, "--kind", "k09", "-p", tp]);
+    await expect(summary(page, "kind")).toHaveText("· 13", { timeout: 5000 });
     await page.waitForTimeout(300);
-    await expect(group(page, "labels")).toHaveAttribute("data-folded", "false");
-    await expect(chips(page, "labels").first()).toBeVisible();
+    await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
+    await expect(chips(page, "kind").first()).toBeVisible();
   });
 
   test("two tabs: a choice made in one isn't undone by the other, which follows it", async ({ page, context }) => {
     await visit(page);
     const other = await context.newPage();
     await visit(other);
-    // In this tab, open Labels and show all of them.
-    await toggle(page, "labels").click();
-    await group(page, "labels").getByTestId("filter-labels--all").click();
-    await expect(chips(page, "labels")).toHaveCount(40);
-    // The other tab, opened before, follows; folding Kind there keeps it.
-    await expect(group(other, "labels")).toHaveAttribute("data-folded", "false");
-    await expect(chips(other, "labels")).toHaveCount(40);
+    // In this tab, open Kind and show all of them.
+    await toggle(page, "kind").click();
+    await group(page, "kind").getByTestId("filter-kind--all").click();
+    await expect(chips(page, "kind")).toHaveCount(16);
+    // The other tab, opened before, follows; folding Priority there keeps it.
+    await expect(group(other, "kind")).toHaveAttribute("data-folded", "false");
+    await expect(chips(other, "kind")).toHaveCount(16);
+    await toggle(other, "priority").click();
+    await expect(group(other, "priority")).toHaveAttribute("data-folded", "true");
+    // And folding Kind there leaves its "show all" alone.
     await toggle(other, "kind").click();
-    await expect(group(other, "kind")).toHaveAttribute("data-folded", "true");
-    // And folding Labels there leaves its "show all" alone.
-    await toggle(other, "labels").click();
     await other.close();
     await page.reload();
     await expect(page.getByTestId("filter-panel")).toBeVisible();
-    await expect(group(page, "labels")).toHaveAttribute("data-folded", "true");
-    await toggle(page, "labels").click();
-    await expect(chips(page, "labels")).toHaveCount(40);
     await expect(group(page, "kind")).toHaveAttribute("data-folded", "true");
+    await toggle(page, "kind").click();
+    await expect(chips(page, "kind")).toHaveCount(16);
+    await expect(group(page, "priority")).toHaveAttribute("data-folded", "true");
 
     // A change this tab hasn't heard of yet (a page gets no storage event
     // for its own writes, so this stands in for another tab's not yet
-    // delivered): folding Labels here starts from what's stored, not from
+    // delivered): folding Kind here starts from what's stored, not from
     // this tab's copy, so the stored "show all: false" survives.
-    await page.evaluate(() => localStorage.setItem("steading.graph.filterGroup.labels", JSON.stringify({ fold: "open", all: false })));
-    await toggle(page, "labels").click();
-    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.filterGroup.labels")))!)).toEqual({ fold: "closed", all: false });
+    await page.evaluate(() => localStorage.setItem("steading.graph.filterGroup.kind", JSON.stringify({ fold: "open", all: false })));
+    await toggle(page, "kind").click();
+    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.filterGroup.kind")))!)).toEqual({ fold: "closed", all: false });
 
     // Another tab clears storage: this one follows, back to the defaults.
     const third = await context.newPage();
     await third.goto(`${state.baseURL}/projects/${gp}`);
     await third.evaluate(() => localStorage.clear());
     await third.close();
-    await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
+    await expect(group(page, "priority")).toHaveAttribute("data-folded", "false");
+  });
+});
+
+// console#127: Labels pick from a type-to-filter, multi-select dropdown
+// with counts and include/exclude per option; what is chosen shows as
+// chips, folded or not, each toggling on a click and removed by its X.
+test.describe("labels dropdown", () => {
+  const lp = `${slug}-labels-dropdown`;
+  // apple on two nodes, banana on two, cherry on one.
+  test.beforeAll(() => {
+    skift(["project", "create", lp, "--slug", lp]);
+    const a = create("apple and banana", undefined, lp);
+    const b = create("apple and cherry", undefined, lp);
+    const c = create("banana", undefined, lp);
+    skift(["link", a.reference, b.reference, "-p", lp]);
+    skift(["link", b.reference, c.reference, "-p", lp]);
+    skift(["update", a.reference, "--label", "apple", "--label", "banana", "-p", lp]);
+    skift(["update", b.reference, "--label", "apple", "--label", "cherry", "-p", lp]);
+    skift(["update", c.reference, "--label", "banana", "-p", lp]);
+  });
+
+  const visit = async (page: Page, query = "") => {
+    await page.goto(`${state.baseURL}/projects/${lp}?filter=1${query}`);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+  };
+  const input = (page: Page) => page.getByTestId("filter-labels-input");
+  const list = (page: Page) => page.getByTestId("filter-labels-list");
+  const option = (page: Page, v: string) => list(page).locator(`[data-value="${v}"]`);
+  const chip = (page: Page, v: string) => page.getByTestId("filter-labels-chips").getByTestId(`filter-labels-chip-${v}`);
+  const shownOptions = (page: Page) => list(page).getByRole("option").evaluateAll((els) => els.map((e) => e.getAttribute("data-value")));
+
+  test("typing narrows the list; picking two labels includes both, and each shows as a chip with its count, below the list while it is open", async ({ page }) => {
+    await visit(page);
+    await input(page).click();
+    await expect(list(page)).toBeVisible();
+    await expect(list(page)).toHaveAttribute("aria-multiselectable", "true");
+    expect(await shownOptions(page)).toEqual(["apple", "banana", "cherry"]);
+    await expect(option(page, "apple")).toHaveAttribute("aria-label", "apple, 2 nodes, not filtered");
+    await input(page).fill("an");
+    await expect.poll(() => shownOptions(page)).toEqual(["banana"]);
+    await option(page, "banana").click();
+    await expect(page).toHaveURL(/[?&]labels=banana(&|$)/);
+    // The list stays open across picks.
+    await expect(list(page)).toBeVisible();
+    // A press on the list's footer hint keeps it open too.
+    await list(page).locator("xpath=following-sibling::p").click();
+    await expect(list(page)).toBeVisible();
+    await expect(option(page, "banana")).toHaveAttribute("aria-selected", "true");
+    await input(page).fill("pp");
+    await expect.poll(() => shownOptions(page)).toEqual(["apple"]);
+    await option(page, "apple").click();
+    await expect(page).toHaveURL(/[?&]labels=banana%2Capple(&|$)/);
+    // The chips show while the list is open too, below it, so they stay in
+    // view when a long list has scrolled its chosen options away.
+    await expect(chip(page, "apple")).toHaveText("apple2");
+    await expect(chip(page, "apple")).toBeVisible();
+    const listBox = (await list(page).boundingBox())!;
+    expect((await chip(page, "apple").boundingBox())!.y).toBeGreaterThan(listBox.y + listBox.height);
+    await page.getByTestId("filter-count").click();
+    await expect(list(page)).toHaveCount(0);
+    await expect(chip(page, "apple")).toHaveText("apple2");
+    await expect(chip(page, "banana")).toHaveText("banana2");
+    await expect(chip(page, "apple")).toHaveAttribute("data-mode", "include");
+    await expect(chip(page, "cherry")).toHaveCount(0);
+  });
+
+  test("an option's exclude control writes -apple; a chip's click toggles it between apple and -apple, and its X removes it", async ({ page }) => {
+    await visit(page);
+    await input(page).click();
+    // The pointer's control; the keyboard's way is Shift+Enter.
+    const exclude = option(page, "apple").getByTestId("filter-labels-exclude");
+    await expect(exclude).toHaveAttribute("aria-pressed", "false");
+    await exclude.click();
+    await expect(page).toHaveURL(/[?&]labels=-apple(&|$)/);
+    await expect(exclude).toHaveAttribute("aria-pressed", "true");
+    await expect(option(page, "apple")).toHaveAttribute("aria-label", "apple, 2 nodes, excluded");
+    // Hidden from assistive technology, which reads the state in the
+    // option's name: the list exposes no button.
+    await expect(list(page).getByRole("button")).toHaveCount(0);
+    await input(page).press("Escape");
+    await expect(list(page)).toHaveCount(0);
+
+    await expect(chip(page, "apple")).toHaveAttribute("data-mode", "exclude");
+    await chip(page, "apple").click();
+    await expect(page).toHaveURL(/[?&]labels=apple(&|$)/);
+    await expect(chip(page, "apple")).toHaveAttribute("data-mode", "include");
+    await chip(page, "apple").click();
+    await expect(page).toHaveURL(/[?&]labels=-apple(&|$)/);
+    await page.getByRole("button", { name: "Remove label apple" }).click();
+    await expect(page).not.toHaveURL(/labels=/);
+    await expect(chip(page, "apple")).toHaveCount(0);
+  });
+
+  test("with the group folded, the chosen chips still show", async ({ page }) => {
+    await visit(page, "&labels=apple,-banana");
+    const group = page.getByTestId("filter-group-labels");
+    await group.getByTestId("filter-group-toggle").click();
+    await expect(group).toHaveAttribute("data-folded", "true");
+    await expect(input(page)).toBeHidden();
+    await expect(chip(page, "apple")).toBeVisible();
+    await expect(chip(page, "banana")).toBeVisible();
+    await expect(chip(page, "banana")).toHaveAttribute("data-mode", "exclude");
+    await expect(page.getByTestId("filter-group-summary").first()).toBeVisible();
+    // The chips still work folded.
+    await chip(page, "banana").click();
+    await expect(page).toHaveURL(/[?&]labels=apple%2Cbanana(&|$)/);
+  });
+
+  test("a long list doesn't scroll under the pointer: hovering an option cut off at its bottom edge leaves it put, and the arrows still scroll", async ({ page }) => {
+    // Thirty labels on one node: more than the list shows at once.
+    const sp = `${slug}-labels-scroll`;
+    skift(["project", "create", sp, "--slug", sp]);
+    const n = create("carries thirty labels", undefined, sp);
+    const many = Array.from({ length: 30 }, (_, i) => `l${String(i + 1).padStart(2, "0")}`);
+    skift(["update", n.reference, ...many.flatMap((l) => ["--label", l]), "-p", sp]);
+    await page.goto(`${state.baseURL}/projects/${sp}?filter=1&isolated=1`);
+    await input(page).click();
+    const ul = list(page);
+    await expect(ul.getByRole("option")).toHaveCount(30);
+    const scrollTop = () => ul.evaluate((el) => el.scrollTop);
+    // The first option the list's bottom edge cuts.
+    const box = (await ul.boundingBox())!;
+    const cut = await ul.evaluate((el) => {
+      const bottom = el.getBoundingClientRect().bottom;
+      return [...el.querySelectorAll('[role="option"]')].findIndex((o) => o.getBoundingClientRect().bottom > bottom);
+    });
+    expect(cut).toBeGreaterThan(0);
+    const target = (await ul.getByRole("option").nth(cut).boundingBox())!;
+    // Down the list, as a reader moves toward it, into the part that shows.
+    const x = box.x + 40;
+    await page.mouse.move(x, box.y + 5);
+    await page.mouse.move(x, target.y + 2, { steps: 20 });
+    await page.waitForTimeout(500);
+    expect(await scrollTop()).toBe(0);
+    await expect(ul.getByRole("option").nth(cut)).toHaveClass(/bg-surface-3/);
+    // A click picks what is under the pointer.
+    await page.mouse.click(x, target.y + 2);
+    await expect(page).toHaveURL(new RegExp(`[?&]labels=${many[cut]}(&|$)`));
+    // The wheel brings another option under the resting pointer, with no
+    // move; a click picks it, and the list stays where the wheel left it.
+    await page.mouse.wheel(0, 40);
+    await expect.poll(scrollTop).toBeGreaterThan(0);
+    await page.waitForTimeout(300);
+    const wheeled = await scrollTop();
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(page).toHaveURL(/[?&]labels=l\d\d%2Cl\d\d(&|$)/);
+    await page.waitForTimeout(300);
+    expect(await scrollTop()).toBe(wheeled);
+    // The arrows still bring the option they move to into view: Up from
+    // the top wraps to the last.
+    await input(page).fill("l");
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(scrollTop).toBeGreaterThan(0);
+    const activeShows = () =>
+      input(page).evaluate((el) => {
+        const li = document.getElementById(el.getAttribute("aria-activedescendant") ?? "")!;
+        const ul = li.closest('[role="listbox"]')!.getBoundingClientRect();
+        const r = li.getBoundingClientRect();
+        return { value: li.getAttribute("data-value"), shows: r.top >= ul.top && r.bottom <= ul.bottom };
+      });
+    await expect.poll(activeShows).toEqual({ value: "l30", shows: true });
+    // Typing highlights the first match, and brings it into view too, with
+    // the list at its very top.
+    await input(page).fill("");
+    await expect.poll(activeShows).toEqual({ value: "l01", shows: true });
+    await expect.poll(scrollTop).toBe(0);
+    // So it does when the first match was highlighted already, and the wheel
+    // scrolled it away.
+    await ul.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await expect.poll(activeShows).toEqual({ value: "l01", shows: false });
+    await page.keyboard.press("l");
+    await expect.poll(activeShows).toEqual({ value: "l01", shows: true });
+    // The list scrolls, but is no tab stop: Tab goes on to the next control,
+    // the first chosen chip, below the list.
+    await page.keyboard.press("Tab");
+    await expect(list(page)).toHaveCount(0);
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toMatch(/^filter-labels-chip-l\d\d$/);
+  });
+
+  test("with the list open, a click on a control below it lands, though the list closes", async ({ page }) => {
+    await visit(page);
+    await input(page).click();
+    await expect(list(page)).toBeVisible();
+    await page.getByTestId("filter-kind-bug").click();
+    await expect(page).toHaveURL(/[?&]kind=bug(&|$)/);
+    await expect(list(page)).toHaveCount(0);
+  });
+
+  test("a right-press outside the open list closes it at once, as its context menu would swallow the release", async ({ page }) => {
+    await visit(page);
+    await input(page).click();
+    await expect(list(page)).toBeVisible();
+    const box = (await page.getByTestId("filter-kind-bug").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down({ button: "right" });
+    await expect(list(page)).toHaveCount(0);
+    await page.mouse.up({ button: "right" });
+  });
+
+  test("removing a chip by its X from the keyboard moves focus to the chip in its place, then the one before, then the box", async ({ page }) => {
+    await visit(page, "&labels=apple,banana,cherry");
+    const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+    await page.getByRole("button", { name: "Remove label apple" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/[?&]labels=banana%2Ccherry(&|$)/);
+    await expect.poll(focused).toBe("filter-labels-chip-banana");
+    // So it does when the group re-renders before the address has the
+    // removal: here its fold, clicked in the same task as the X.
+    const toggle = page.getByTestId("filter-group-labels").getByTestId("filter-group-toggle");
+    await page.getByRole("button", { name: "Remove label banana" }).evaluate((x) => {
+      (x as HTMLElement).click();
+      document.querySelector<HTMLElement>('[aria-controls="filter-group-labels"]')!.click();
+    });
+    await expect(page).toHaveURL(/[?&]labels=cherry(&|$)/);
+    await expect.poll(focused).toBe("filter-labels-chip-cherry");
+    await toggle.click();
+    await expect(page.getByTestId("filter-group-labels")).toHaveAttribute("data-folded", "false");
+    // Banana back, with the group unfolded, for the rest.
+    await visit(page, "&labels=banana,cherry");
+    // The last chip's X: focus goes back to the one before.
+    await page.getByRole("button", { name: "Remove label cherry" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/[?&]labels=banana(&|$)/);
+    await expect.poll(focused).toBe("filter-labels-chip-banana");
+    // The only one: focus goes to the box, which stays closed.
+    await page.getByRole("button", { name: "Remove label banana" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).not.toHaveURL(/labels=/);
+    await expect(input(page)).toBeFocused();
+    await expect(list(page)).toHaveCount(0);
+  });
+
+  test("with the group folded, the last chip's X from the keyboard leaves focus on the group's fold toggle; a click on an X moves no focus", async ({ page }) => {
+    await visit(page, "&labels=apple,banana");
+    const group = page.getByTestId("filter-group-labels");
+    const toggle = group.getByTestId("filter-group-toggle");
+    // A click: the chip goes, and focus stays off the chips and the box (on
+    // a touch screen the box would bring up the keyboard).
+    await page.getByRole("button", { name: "Remove label apple" }).click();
+    await expect(page).toHaveURL(/[?&]labels=banana(&|$)/);
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName)).not.toMatch(/^filter-labels-/);
+    // Folded, the box can't take focus: the fold toggle does.
+    await toggle.click();
+    await expect(group).toHaveAttribute("data-folded", "true");
+    await page.getByRole("button", { name: "Remove label banana" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).not.toHaveURL(/labels=/);
+    await expect(toggle).toBeFocused();
+  });
+
+  test.describe("on touch", () => {
+    test.use({ hasTouch: true });
+
+    test("with the list open, a tap on a control below it lands, though the list closes", async ({ page }) => {
+      await visit(page, "&labels=apple");
+      await input(page).tap();
+      await expect(list(page)).toBeVisible();
+      await page.getByTestId("filter-kind-bug").tap();
+      await expect(page).toHaveURL(/[?&]kind=bug(&|$)/);
+      await expect(list(page)).toHaveCount(0);
+      // So does a tap on a chip, right below the list.
+      await input(page).tap();
+      await expect(list(page)).toBeVisible();
+      await chip(page, "apple").tap();
+      await expect(page).toHaveURL(/[?&]labels=-apple(&|$)/);
+    });
+  });
+
+  test("from the keyboard alone: the arrows move, Enter includes and clears, Shift+Enter excludes, and Escape closes the list but not filter mode", async ({ page }) => {
+    await visit(page);
+    // From the search box, Tab walks to the labels box.
+    await page.getByTestId("filter-text").focus();
+    for (let i = 0; i < 20 && !(await input(page).evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press("Tab");
+    await expect(input(page)).toBeFocused();
+    await expect(list(page)).toHaveCount(0);
+    const active = () => input(page).evaluate((el) => document.getElementById(el.getAttribute("aria-activedescendant") ?? "")?.getAttribute("data-value"));
+
+    await page.keyboard.press("ArrowDown");
+    await expect(list(page)).toBeVisible();
+    await expect.poll(active).toBe("apple");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/[?&]labels=apple(&|$)/);
+    await expect(option(page, "apple")).toHaveAttribute("aria-label", "apple, 2 nodes, included");
+
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(active).toBe("banana");
+    await page.keyboard.press("Shift+Enter");
+    await expect(page).toHaveURL(/[?&]labels=apple%2C-banana(&|$)/);
+    await expect(option(page, "banana")).toHaveAttribute("aria-label", "banana, 2 nodes, excluded");
+    // Shift+Enter again switches it back to included; Enter clears it.
+    await page.keyboard.press("Shift+Enter");
+    await expect(page).toHaveURL(/[?&]labels=apple%2Cbanana(&|$)/);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/[?&]labels=apple(&|$)/);
+    // Up from the first wraps to the last.
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(active).toBe("cherry");
+
+    await page.keyboard.press("Escape");
+    await expect(list(page)).toHaveCount(0);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(page).toHaveURL(/[?&]filter=/);
+    await expect(input(page)).toBeFocused();
+    await expect(chip(page, "apple")).toBeVisible();
+    // With the list closed, Escape is the page's again: filter mode closes.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("filter-panel")).toHaveCount(0);
   });
 });
 
