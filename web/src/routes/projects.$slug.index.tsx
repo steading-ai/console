@@ -544,10 +544,22 @@ function ProjectPage() {
   }, []);
   // The focused node's panel highlights the live search (console#125), and
   // only on a hit of the whole filter, as everywhere (console#84).
+  // It opens at the first match only for a focus that arrived in search
+  // (following a hit, a link or a reload of one, Back to one): a search
+  // opened over a focus (console#132), or a focus that turns into a hit as
+  // the reader types, is marked but scrolls nothing, so the panel stays at
+  // the text box being typed in.
+  const arrivalKey = `${slug}#${focus ?? ""}`;
+  const [arrivedAt, setArrivedAt] = useState(arrivalKey);
+  const [arrivedInSearch, setArrivedInSearch] = useState(open);
+  if (arrivedAt !== arrivalKey) {
+    setArrivedAt(arrivalKey);
+    setArrivedInSearch(open);
+  }
   const query = (search.q ?? "").trim() !== "" ? search.q : undefined;
   const panelSearch: PanelSearch | undefined =
     open && query && focus && lit?.hits.has(focus)
-      ? { query, body: filter.text.body, result: filter.text.result, comments: filter.text.comments, in: search.hlIn, seen: !!search.hlSeen }
+      ? { query, body: filter.text.body, result: filter.text.result, comments: filter.text.comments, in: search.hlIn, seen: !!search.hlSeen, opens: arrivedInSearch }
       : undefined;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => keys.current?.(e);
@@ -1200,6 +1212,10 @@ interface PanelSearch {
   in?: MatchedIn;
   // The reader already picked a tab on this visit: open at nothing.
   seen?: boolean;
+  // Whether the focus arrived in search, so the panel opens at its match;
+  // if not (the search was opened over it, or it became a hit as the
+  // reader typed), the match is marked and nothing scrolls (console#132).
+  opens: boolean;
 }
 
 // The panel's footer (console#118): when the graph was read and how
@@ -1359,7 +1375,8 @@ function FocusPanel({
   // The search is live (console#125): editing it while the node is focused
   // re-marks the panel but opens nothing again, so the panel doesn't scroll
   // away from the text box being typed in. Another node, or the search
-  // coming or going, is another visit.
+  // coming or going, is another visit, though only a focus that arrived in
+  // search opens at all (`opens`, console#132).
   const visit = search ? `${node.id}|${search.in ?? ""}` : "";
   // The tab the source says holds the first match outside the title shows
   // from its first render (console#108; before, its section unfolded).
@@ -1381,7 +1398,7 @@ function FocusPanel({
     setSettled(undefined);
     setKept(undefined);
   }
-  const opening = revealIn && settled !== visit && !search?.seen ? revealIn : undefined;
+  const opening = revealIn && settled !== visit && !search?.seen && search?.opens ? revealIn : undefined;
   const wanted = opening ?? (kept?.visit === visit ? kept.tab : undefined) ?? tab ?? "body";
   // A tab this node lacks (Children on a leaf, Result on an open node)
   // shows Body, the address left as it is for the next node.
@@ -1395,7 +1412,7 @@ function FocusPanel({
   };
   const loaded = detail.data !== undefined;
   const scrolledFor = useRef("");
-  const scrollKey = marked && loaded ? visit : "";
+  const scrollKey = marked?.opens && loaded ? visit : "";
   // The tab strip sticks under the header, and the sections in a tab stick
   // under both: measured, as the header is.
   const strip = useRef<HTMLDivElement>(null);

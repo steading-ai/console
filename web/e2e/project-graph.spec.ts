@@ -3581,6 +3581,9 @@ test.describe("opening search keeps the focus (console#132)", () => {
     p.heron = create("heron", undefined, project);
     skift(["link", p.k1.reference, p.k2.reference, "-p", project]);
     skift(["link", p.far.reference, p.heron.reference, "-p", project]);
+    // A word deep in a long body, past the panel's first screen.
+    const body = [...Array.from({ length: 40 }, (_, i) => `Filler paragraph ${i + 1}, nothing to find here.`), "The quince at the end."].join("\n\n");
+    skift(["update", p.k2.reference, "--body", body, "-p", project]);
   });
   const filterPanel = (page: Page) => page.getByTestId("filter-panel");
   const searchToggle = (page: Page) => filterPanel(page).getByRole("button", { name: "Search / filter" });
@@ -3654,6 +3657,23 @@ test.describe("opening search keeps the focus (console#132)", () => {
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.far.number}(&|$)`));
     await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
     expect(await folds()).toEqual(stored);
+  });
+
+  test("Typing a word the focused node's body holds far down marks it, and the panel doesn't scroll from the text box", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.type("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "false");
+    await expect
+      .poll(() => page.evaluate(() => [...(CSS.highlights.get("panel-search") ?? [])].map((r) => (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid"))))
+      .toEqual(["node-body"]);
+    await page.waitForTimeout(500);
+    expect(await page.getByTestId("graph-panel").evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(page.getByTestId("filter-text")).toBeInViewport();
+    await expect(page.getByTestId("filter-text")).toBeFocused();
   });
 
   test("Without a focus, opening shows the search over the whole project, as before", async ({ page }) => {
