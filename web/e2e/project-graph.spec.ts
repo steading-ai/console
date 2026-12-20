@@ -5870,6 +5870,9 @@ test.describe("labels dropdown", () => {
     await expect(page).toHaveURL(/[?&]labels=-apple(&|$)/);
     await expect(exclude).toHaveAttribute("aria-pressed", "true");
     await expect(option(page, "apple")).toHaveAttribute("aria-label", "apple, 2 nodes, excluded");
+    // Hidden from assistive technology, which reads the state in the
+    // option's name: the list exposes no button.
+    await expect(list(page).getByRole("button")).toHaveCount(0);
     await input(page).press("Escape");
     await expect(list(page)).toHaveCount(0);
 
@@ -5942,8 +5945,16 @@ test.describe("labels dropdown", () => {
         return { value: li.getAttribute("data-value"), shows: r.top >= ul.top && r.bottom <= ul.bottom };
       });
     await expect.poll(activeShows).toEqual({ value: "l30", shows: true });
-    // Typing highlights the first match, and brings it into view too.
+    // Typing highlights the first match, and brings it into view too, with
+    // the list at its very top.
     await input(page).fill("");
+    await expect.poll(activeShows).toEqual({ value: "l01", shows: true });
+    await expect.poll(scrollTop).toBe(0);
+    // So it does when the first match was highlighted already, and the wheel
+    // scrolled it away.
+    await ul.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await expect.poll(activeShows).toEqual({ value: "l01", shows: false });
+    await page.keyboard.press("l");
     await expect.poll(activeShows).toEqual({ value: "l01", shows: true });
     // The list scrolls, but is no tab stop: Tab goes on to the next control.
     await page.keyboard.press("Tab");

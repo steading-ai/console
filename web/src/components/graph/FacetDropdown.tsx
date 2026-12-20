@@ -87,7 +87,10 @@ export function FacetDropdown<T extends string | number>({
   }, [open]);
   // The highlighted option is scrolled into the list's view, by the list
   // alone: scrollIntoView would also scroll the side panel. That covers the
-  // arrows, and typing, which highlights the first match. One the pointer
+  // arrows, and typing, which highlights the first match (so it runs on each
+  // keystroke, even when the first match was highlighted already, as the
+  // wheel may have scrolled it away). The first and last options take the
+  // list's padding with them, so it reaches its very top and bottom. One the pointer
   // highlights is left where it is: scrolling it whole into view would put
   // another option under the pointer, which the browser then highlights in
   // turn, and the list would run away down to its end.
@@ -98,9 +101,11 @@ export function FacetDropdown<T extends string | number>({
     const ul = list.current;
     const li = activeId ? ul?.querySelector<HTMLElement>(`#${CSS.escape(activeId)}`) : null;
     if (!ul || !li) return;
-    if (li.offsetTop < ul.scrollTop) ul.scrollTop = li.offsetTop;
-    else if (li.offsetTop + li.offsetHeight > ul.scrollTop + ul.clientHeight) ul.scrollTop = li.offsetTop + li.offsetHeight - ul.clientHeight;
-  }, [activeId]);
+    if (li.offsetTop < ul.scrollTop) ul.scrollTop = active === 0 ? 0 : li.offsetTop;
+    else if (li.offsetTop + li.offsetHeight > ul.scrollTop + ul.clientHeight)
+      ul.scrollTop = active === shown.length - 1 ? ul.scrollHeight : li.offsetTop + li.offsetHeight - ul.clientHeight;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, query]);
 
   const close = () => {
     setOpen(false);
@@ -185,10 +190,10 @@ export function FacetDropdown<T extends string | number>({
             data-testid={`filter-${id}-list`}
             // Not a tab stop, though it scrolls: Tab goes on from the box to
             // the next control.
-            // Positioned, so each option's offsetTop, which the scrolling into
-            // view reads, counts from the list's top.
             tabIndex={-1}
             style={{ maxHeight: LIST_HEIGHT }}
+            // Positioned (relative), so each option's offsetTop, which the
+            // scrolling into view reads, counts from the list's top.
             className="relative overflow-y-auto py-1 text-xs"
           >
             {shown.length === 0 ? (
