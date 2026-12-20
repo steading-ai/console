@@ -83,6 +83,14 @@ export function isEmpty(f: GraphFilter): boolean {
   );
 }
 
+// How many of the panel's facet groups narrow the filter (console#124): a
+// group with any value included or excluded, and Gates unless "any". The
+// text is not a facet, and labels' any | all mode alone narrows nothing.
+export function activeFacets(f: GraphFilter): number {
+  const facets = [f.labels, f.kind, f.state, f.priority, f.epic, f.assignee].filter((x) => !facetEmpty(x)).length;
+  return facets + (f.gate === "any" ? 0 : 1);
+}
+
 export interface MatchContext {
   // The node's project graph, to walk a node's ancestors for the epic facet.
   graph: ProjectGraph;

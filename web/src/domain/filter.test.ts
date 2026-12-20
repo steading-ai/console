@@ -17,6 +17,7 @@ import {
   filterFromSearch,
   filterToSearch,
   isEmpty,
+  activeFacets,
   matches,
   parseFilterSearch,
   type GraphFilter,
@@ -62,6 +63,40 @@ const loose = node("loose", { parentId: "other" });
 const root = node("root");
 const ctx: MatchContext = { graph: buildGraph([epic, sub, deep, other, loose, root], []) };
 const hits = (f: GraphFilter, ns: Node[]) => ns.filter((n) => matches(n, f, ctx)).map((n) => n.id);
+
+describe("active facets", () => {
+  it("counts none for an empty filter, and none for text, search toggles or labels' mode alone", () => {
+    expect(activeFacets(emptyFilter())).toBe(0);
+    expect(activeFacets(filter((f) => Object.assign(f.text, { query: "x", comments: true })))).toBe(0);
+    expect(activeFacets(filter((f) => (f.labels.mode = "all")))).toBe(0);
+  });
+
+  it("counts each group once, however many values it includes or excludes", () => {
+    expect(activeFacets(filter((f) => f.kind.include.push("bug")))).toBe(1);
+    expect(
+      activeFacets(
+        filter((f) => {
+          f.kind.include.push("bug", "task");
+          f.kind.exclude.push("epic");
+        }),
+      ),
+    ).toBe(1);
+  });
+
+  it("counts the dropdown groups, the chip groups and Gates alike", () => {
+    const f = filter((f) => {
+      f.labels.exclude.push("a");
+      f.kind.include.push("bug");
+      f.state.include.push("ready");
+      f.priority.exclude.push("p4");
+      f.epic.include.push(10);
+      f.assignee.include.push("u1");
+      f.gate = "none";
+    });
+    expect(activeFacets(f)).toBe(7);
+    expect(activeFacets(filter((f) => (f.gate = "only")))).toBe(1);
+  });
+});
 
 describe("an empty filter", () => {
   it("is empty and matches every node", () => {
