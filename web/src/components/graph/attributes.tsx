@@ -79,6 +79,10 @@ const kindIcon: Record<KindClass, LucideIcon> = {
   other: Shapes,
 };
 
+// The kinds skift names, which the filter's Kind group always offers
+// (console#121).
+export const namedKinds = (Object.keys(kindIcon) as KindClass[]).filter((k) => k !== "other");
+
 // A kind's glyph by name, for the filter's Kind chips (console#87): any kind
 // skift doesn't name gets the "other" glyph.
 export const kindGlyph = (kind: string): LucideIcon => kindIcon[kindClassOf(kind)];

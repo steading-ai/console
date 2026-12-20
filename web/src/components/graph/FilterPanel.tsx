@@ -12,7 +12,7 @@ import {
   type GraphFilter,
   type LabelsMode,
 } from "@/domain/filter";
-import { kindGlyph, shortPrincipal } from "./attributes";
+import { kindGlyph, namedKinds, shortPrincipal } from "./attributes";
 import { stateStyle } from "./state";
 import { CollapseToggle, useCollapsed, useFoldedBody } from "./collapse";
 import { cn } from "@/components/ui/cn";
@@ -37,9 +37,17 @@ interface Option<T> {
 }
 
 // The values a facet offers: those the loaded nodes carry, in `order`, plus
-// any the filter already names that no node carries now, so it can be cleared.
-function options<T>(values: T[], chosen: Facet<T>, label: (v: T) => string, order: (a: T, b: T) => number): Option<T>[] {
-  const counts = new Map<T, number>();
+// any the filter already names that no node carries now, so it can be
+// cleared, plus every value in `always`, so a closed set (states, kinds skift
+// names, priorities) keeps its shape at a count of 0 (console#121).
+function options<T>(
+  values: T[],
+  chosen: Facet<T>,
+  label: (v: T) => string,
+  order: (a: T, b: T) => number,
+  always: readonly T[] = [],
+): Option<T>[] {
+  const counts = new Map<T, number>(always.map((v) => [v, 0]));
   for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
   for (const v of [...chosen.include, ...chosen.exclude]) if (!counts.has(v)) counts.set(v, 0);
   return [...counts].sort(([a], [b]) => order(a, b)).map(([value, count]) => ({ value, label: label(value), count }));
@@ -124,7 +132,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
     {
       key: "kind",
       title: "Kind",
-      options: options(nodes.map(kindOf), filter.kind, String, byText),
+      options: options(nodes.map(kindOf), filter.kind, String, byText, namedKinds),
       icon: (k) => {
         const Icon = kindGlyph(String(k));
         return <Icon aria-hidden strokeWidth={2.5} className="size-3.5 text-muted" />;
@@ -133,13 +141,13 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
     {
       key: "state",
       title: "State",
-      options: options(nodes.map(nodeState), filter.state, String, inOrder(nodeStates)),
+      options: options(nodes.map(nodeState), filter.state, String, inOrder(nodeStates), nodeStates),
       icon: (s) => {
         const { icon: Icon, label } = stateStyle[s as NodeState];
         return <Icon aria-hidden data-state={s} strokeWidth={2.5} className={cn("size-3.5", label)} />;
       },
     },
-    { key: "priority", title: "Priority", options: options(nodes.map(priorityOf), filter.priority, (p) => p.toUpperCase(), inOrder(priorityNames)) },
+    { key: "priority", title: "Priority", options: options(nodes.map(priorityOf), filter.priority, (p) => p.toUpperCase(), inOrder(priorityNames), priorityNames) },
     {
       key: "epic",
       title: "Epic",
@@ -521,7 +529,8 @@ const modeHint = { off: "click to include", include: "included: click to exclude
 const modeName = { off: "not filtered", include: "included", exclude: "excluded" };
 
 // A value's chip: its name, or with an icon the icon alone, the name then in
-// the tooltip (console#87). The accessible name always spells it out.
+// the tooltip (console#87). The accessible name always spells it out. At a
+// count of 0 it is dimmed.
 function Chip({
   testId,
   mode,
@@ -541,6 +550,7 @@ function Chip({
     <button
       data-testid={testId}
       data-mode={mode}
+      data-empty={count === 0 || undefined}
       onClick={onClick}
       title={icon ? `${label} (${modeHint[mode]})` : modeHint[mode]}
       aria-label={`${label}, ${count} node${count === 1 ? "" : "s"}, ${modeName[mode]}`}
@@ -550,6 +560,9 @@ function Chip({
         mode === "include" && "border-accent bg-accent/20 text-text",
         mode === "exclude" && "border-state-blocked/60 bg-state-blocked/10 text-muted",
         mode === "off" && "border-border text-muted hover:border-border-strong hover:text-text",
+        // A value no node has reads as empty, yet stays clickable: the one
+        // style for a 0 count, whatever the cause (console#121, console#77).
+        count === 0 && "opacity-50 hover:opacity-100",
       )}
     >
       {mode === "exclude" && <span aria-hidden>−</span>}
