@@ -2390,14 +2390,14 @@ test.describe("filter mode", () => {
     await expect(page).not.toHaveURL(/labels=|filter=/);
 
     await page.getByTestId("filter-toggle").click();
-    await expect(page.getByTestId("filter-labels-ui")).toHaveAttribute("data-mode", "include");
+    await expect(page.getByTestId("filter-labels-chip-ui")).toHaveAttribute("data-mode", "include");
     await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
 
     await page.getByTestId("filter-close").click();
     await expectDims(page, all(), []);
     await page.goBack();
     await expect(filterPanel(page)).toBeVisible();
-    await expect(page.getByTestId("filter-labels-ui")).toHaveAttribute("data-mode", "include");
+    await expect(page.getByTestId("filter-labels-chip-ui")).toHaveAttribute("data-mode", "include");
     await expectDims(page, [f.a, f.b, f.epic], [f.c, f.d]);
   });
 
@@ -2509,7 +2509,7 @@ test.describe("filter mode", () => {
     await expectDims(page, [f.a, f.b], [f.c, f.d]);
     await page.getByTestId("filter-toggle").click();
     await expect(filterPanel(page)).toBeVisible();
-    await expect(page.getByTestId("filter-labels-ui")).toHaveAttribute("data-mode", "include");
+    await expect(page.getByTestId("filter-labels-chip-ui")).toHaveAttribute("data-mode", "include");
     await expect(page).toHaveURL(/[?&]labels=ui(&|$)/);
     await expectDims(page, [f.a, f.b], [f.c, f.d]);
   });
@@ -3848,7 +3848,7 @@ test.describe("fit to hits", () => {
     await expect(page).toHaveURL(/labels=left/);
     await page.waitForTimeout(800);
     // Left excluded: the hits are omega again, never actually fitted.
-    await page.getByTestId("filter-labels-left").click();
+    await page.getByTestId("filter-labels-chip-left").click();
     await expect(page).toHaveURL(/labels=-left/);
     await page.waitForTimeout(800);
     await settled(page);
@@ -5826,7 +5826,7 @@ test.describe("labels dropdown", () => {
   const input = (page: Page) => page.getByTestId("filter-labels-input");
   const list = (page: Page) => page.getByTestId("filter-labels-list");
   const option = (page: Page, v: string) => list(page).locator(`[data-value="${v}"]`);
-  const chip = (page: Page, v: string) => page.getByTestId("filter-labels-chips").getByTestId(`filter-labels-${v}`);
+  const chip = (page: Page, v: string) => page.getByTestId("filter-labels-chips").getByTestId(`filter-labels-chip-${v}`);
   const shownOptions = (page: Page) => list(page).getByRole("option").evaluateAll((els) => els.map((e) => e.getAttribute("data-value")));
 
   test("typing narrows the list; picking two labels includes both, and once the list closes each shows as a chip with its count", async ({ page }) => {
@@ -5841,6 +5841,9 @@ test.describe("labels dropdown", () => {
     await option(page, "banana").click();
     await expect(page).toHaveURL(/[?&]labels=banana(&|$)/);
     // The list stays open across picks.
+    await expect(list(page)).toBeVisible();
+    // A press on the list's footer hint keeps it open too.
+    await list(page).locator("xpath=following-sibling::p").click();
     await expect(list(page)).toBeVisible();
     await expect(option(page, "banana")).toHaveAttribute("aria-selected", "true");
     await input(page).fill("pp");
@@ -5860,7 +5863,8 @@ test.describe("labels dropdown", () => {
   test("an option's exclude control writes -apple; a chip's click toggles it between apple and -apple, and its X removes it", async ({ page }) => {
     await visit(page);
     await input(page).click();
-    const exclude = option(page, "apple").getByRole("button", { name: "Exclude label apple" });
+    // The pointer's control; the keyboard's way is Shift+Enter.
+    const exclude = option(page, "apple").getByTestId("filter-labels-exclude");
     await expect(exclude).toHaveAttribute("aria-pressed", "false");
     await exclude.click();
     await expect(page).toHaveURL(/[?&]labels=-apple(&|$)/);
@@ -5927,10 +5931,24 @@ test.describe("labels dropdown", () => {
     await expect(page).toHaveURL(new RegExp(`[?&]labels=${many[cut]}(&|$)`));
     // The arrows still bring the option they move to into view: Up from
     // the top wraps to the last.
-    await input(page).fill("");
-    await page.keyboard.press("Home");
-    for (let i = 0; i <= cut; i++) await page.keyboard.press("ArrowUp");
+    await input(page).fill("l");
+    await page.keyboard.press("ArrowUp");
     await expect.poll(scrollTop).toBeGreaterThan(0);
+    const activeShows = () =>
+      input(page).evaluate((el) => {
+        const li = document.getElementById(el.getAttribute("aria-activedescendant") ?? "")!;
+        const ul = li.closest('[role="listbox"]')!.getBoundingClientRect();
+        const r = li.getBoundingClientRect();
+        return { value: li.getAttribute("data-value"), shows: r.top >= ul.top && r.bottom <= ul.bottom };
+      });
+    await expect.poll(activeShows).toEqual({ value: "l30", shows: true });
+    // Typing highlights the first match, and brings it into view too.
+    await input(page).fill("");
+    await expect.poll(activeShows).toEqual({ value: "l01", shows: true });
+    // The list scrolls, but is no tab stop: Tab goes on to the next control.
+    await page.keyboard.press("Tab");
+    await expect(list(page)).toHaveCount(0);
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("filter-group-toggle");
   });
 
   test("from the keyboard alone: the arrows move, Enter includes and clears, Shift+Enter excludes, and Escape closes the list but not filter mode", async ({ page }) => {

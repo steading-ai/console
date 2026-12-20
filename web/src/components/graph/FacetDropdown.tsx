@@ -73,15 +73,28 @@ export function FacetDropdown<T extends string | number>({
   const activeId = open && active >= 0 ? optionId(active) : undefined;
 
   useEffect(() => onOpenChange?.(open), [open, onOpenChange]);
-  // An option the arrows highlight is scrolled into the list's view, by the
-  // list alone: scrollIntoView would also scroll the side panel. One the
-  // pointer highlights is left where it is: scrolling it whole into view
-  // would put another option under the pointer, which the browser then
-  // highlights in turn, and the list would run away down to its end.
-  const byArrow = useRef(false);
+  // The window coming back while the list is open puts the cursor back in
+  // the box: the blur that came with leaving kept it open (see onBlur), and
+  // a browser that doesn't restore focus would leave it open with nothing
+  // able to close it. As the project switcher does.
+  useEffect(() => {
+    if (!open) return;
+    const back = () => {
+      if (document.activeElement !== input.current) input.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [open]);
+  // The highlighted option is scrolled into the list's view, by the list
+  // alone: scrollIntoView would also scroll the side panel. That covers the
+  // arrows, and typing, which highlights the first match. One the pointer
+  // highlights is left where it is: scrolling it whole into view would put
+  // another option under the pointer, which the browser then highlights in
+  // turn, and the list would run away down to its end.
+  // The option the pointer last highlighted; the arrows and typing forget it.
+  const pointed = useRef<{ value: T }>(undefined);
   useLayoutEffect(() => {
-    if (!byArrow.current) return;
-    byArrow.current = false;
+    if (pointed.current && active >= 0 && shown[active].value === pointed.current.value) return;
     const ul = list.current;
     const li = activeId ? ul?.querySelector<HTMLElement>(`#${CSS.escape(activeId)}`) : null;
     if (!ul || !li) return;
@@ -93,6 +106,7 @@ export function FacetDropdown<T extends string | number>({
     setOpen(false);
     setQuery("");
     setChosen(undefined);
+    pointed.current = undefined;
   };
   // Enter or a click: an option not chosen is included; a chosen one,
   // included or excluded, is cleared.
@@ -112,7 +126,7 @@ export function FacetDropdown<T extends string | number>({
       if (!open) return setOpen(true);
       if (shown.length === 0) return;
       const by = e.key === "ArrowDown" ? 1 : -1;
-      byArrow.current = true;
+      pointed.current = undefined;
       setChosen(shown[(active + by + shown.length) % shown.length].value);
     } else if (e.key === "Enter") {
       e.preventDefault();
@@ -143,6 +157,7 @@ export function FacetDropdown<T extends string | number>({
         onChange={(e) => {
           setQuery(e.target.value);
           setChosen(undefined);
+          pointed.current = undefined;
           setOpen(true);
         }}
         onKeyDown={onKey}
@@ -155,7 +170,12 @@ export function FacetDropdown<T extends string | number>({
         Arrow keys move, Enter includes or clears, Shift+Enter excludes, Escape closes.
       </span>
       {open && (
-        <div className="rounded-md border border-border-strong bg-surface shadow-xl">
+        <div
+          // A press anywhere in the list's box mustn't blur the input before
+          // the click lands.
+          onMouseDown={(e) => e.preventDefault()}
+          className="rounded-md border border-border-strong bg-surface shadow-xl"
+        >
           <ul
             ref={list}
             id={listId}
@@ -163,10 +183,13 @@ export function FacetDropdown<T extends string | number>({
             aria-label={noun.many}
             aria-multiselectable
             data-testid={`filter-${id}-list`}
-            // A press on the list mustn't blur the input before the click lands.
-            onMouseDown={(e) => e.preventDefault()}
+            // Not a tab stop, though it scrolls: Tab goes on from the box to
+            // the next control.
+            // Positioned, so each option's offsetTop, which the scrolling into
+            // view reads, counts from the list's top.
+            tabIndex={-1}
             style={{ maxHeight: LIST_HEIGHT }}
-            className="overflow-y-auto py-1 text-xs"
+            className="relative overflow-y-auto py-1 text-xs"
           >
             {shown.length === 0 ? (
               <li className="px-2 py-1 text-faint">No {noun.one} matches</li>
@@ -182,7 +205,11 @@ export function FacetDropdown<T extends string | number>({
                     data-mode={mode}
                     aria-selected={mode !== "off"}
                     aria-label={`${o.label}, ${nodes(o.count)}, ${modeName[mode]}`}
-                    onMouseMove={() => o.value !== chosen && setChosen(o.value)}
+                    onMouseMove={() => {
+                      if (i === active) return;
+                      pointed.current = { value: o.value };
+                      setChosen(o.value);
+                    }}
                     onClick={() => pick(o)}
                     className={cn("flex cursor-pointer items-center gap-1.5 px-2 py-1", i === active && "bg-surface-3")}
                   >
@@ -194,13 +221,15 @@ export function FacetDropdown<T extends string | number>({
                       {o.label}
                     </span>
                     <span className="mono text-faint">{o.count}</span>
-                    {/* Reached from the keyboard by Shift+Enter on the option,
-                        so it takes no tab stop of its own. */}
+                    {/* For the pointer: the keyboard's way is Shift+Enter on the
+                        option, whose name says whether it is excluded, so it is
+                        no tab stop and hidden from assistive technology (an
+                        option's content is presentational). */}
                     <button
                       type="button"
                       tabIndex={-1}
+                      aria-hidden
                       data-testid={`filter-${id}-exclude`}
-                      aria-label={`Exclude ${noun.one} ${o.label}`}
                       aria-pressed={mode === "exclude"}
                       title={mode === "exclude" ? "excluded: click to include" : "exclude (Shift+Enter)"}
                       onClick={(e) => {
@@ -220,7 +249,7 @@ export function FacetDropdown<T extends string | number>({
             )}
           </ul>
           <p aria-hidden className="border-t border-border px-2 py-1 text-[10px] text-faint">
-            Enter includes · Shift+Enter excludes · Esc closes
+            Enter includes or clears · Shift+Enter excludes · Esc closes
           </p>
         </div>
       )}
@@ -261,7 +290,7 @@ export function FacetChips<T extends string | number>({
           >
             <button
               type="button"
-              data-testid={`filter-${id}-${o.value}`}
+              data-testid={`filter-${id}-chip-${o.value}`}
               data-mode={mode}
               onClick={() => onSet(o.value, mode === "include" ? "exclude" : "include")}
               title={mode === "include" ? "included: click to exclude" : "excluded: click to include"}
