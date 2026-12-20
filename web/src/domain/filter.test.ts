@@ -107,7 +107,7 @@ describe("an empty filter", () => {
   });
 
   it("stays empty with only the search toggles on, or a blank query", () => {
-    expect(isEmpty(filter((f) => Object.assign(f.text, { body: true, comments: true, query: "  " })))).toBe(true);
+    expect(isEmpty(filter((f) => Object.assign(f.text, { body: true, result: true, comments: true, query: "  " })))).toBe(true);
     expect(isEmpty(filter((f) => (f.text.body = false)))).toBe(true);
   });
 
@@ -274,12 +274,21 @@ describe("text", () => {
   });
 
   it("searches the context's comments only while comments are included", () => {
-    const comments = new Map([["b", [create(CommentSchema, { id: "c", body: "Seen on Safari" })]]]);
-    const withComments: MatchContext = { ...ctx, comments };
+    const texts = new Map([["b", { comments: [create(CommentSchema, { id: "c", body: "Seen on Safari" })] }]]);
+    const withComments: MatchContext = { ...ctx, texts };
     const f = filter((f) => (f.text.query = "safari"));
     expect(ns.filter((n) => matches(n, f, withComments)).map((n) => n.id)).toEqual([]);
     f.text.comments = true;
     expect(ns.filter((n) => matches(n, f, withComments)).map((n) => n.id)).toEqual(["b"]);
+  });
+
+  it("searches the context's results only while Result is included (console#123)", () => {
+    const texts = new Map([["b", { result: "Shipped the quince fix" }]]);
+    const withResults: MatchContext = { ...ctx, texts };
+    const f = filter((f) => (f.text.query = "quince"));
+    expect(ns.filter((n) => matches(n, f, withResults)).map((n) => n.id)).toEqual([]);
+    f.text.result = true;
+    expect(ns.filter((n) => matches(n, f, withResults)).map((n) => n.id)).toEqual(["b"]);
   });
 
   it("defers to the context's matcher, passing the toggles", () => {
@@ -290,7 +299,7 @@ describe("text", () => {
     };
     const f = filter((f) => Object.assign(f.text, { query: "flicker", body: true }));
     expect(ns.filter((n) => matches(n, f, custom)).map((n) => n.id)).toEqual(["a"]);
-    expect(seen[0]).toEqual({ query: "flicker", body: true, comments: false });
+    expect(seen[0]).toEqual({ query: "flicker", body: true, result: false, comments: false });
     seen.length = 0;
     matches(ns[0], filter((f) => (f.text.query = "  flicker ")), custom);
     expect(seen[0].query).toBe("flicker");
@@ -315,7 +324,7 @@ describe("the URL", () => {
   };
 
   const full = filter((f) => {
-    Object.assign(f.text, { query: "popover flicker", body: true, comments: true });
+    Object.assign(f.text, { query: "popover flicker", body: true, result: true, comments: true });
     f.labels.include.push("ui", "a,b", "-lead", "100%", "%2C");
     f.labels.exclude.push("backend", "-x");
     f.labels.mode = "all";
@@ -425,6 +434,7 @@ describe("the URL", () => {
       labels: ",ui,,-",
       qBody: "no",
       qComments: 1,
+      qResult: "1",
       q: { nested: true },
       kind: ["bug", { x: 1 }],
       unrelated: "kept elsewhere",
@@ -435,6 +445,7 @@ describe("the URL", () => {
       epic: "7,-2",
       labels: "ui",
       kind: "bug",
+      qResult: true,
       qComments: true,
     });
   });
@@ -449,6 +460,15 @@ describe("the URL", () => {
     expect(viaUrl(off).back.text.body).toBe(false);
     expect(filterFromSearch({ qBody: "false" }).text.body).toBe(false);
     expect(filterFromSearch({ qBody: 0 }).text.body).toBe(false);
+  });
+
+  it("writes qResult=true only while Result is included (console#123)", () => {
+    expect(emptyFilter().text.result).toBe(false);
+    expect(filterToSearch(emptyFilter()).qResult).toBeUndefined();
+    const on = filter((f) => (f.text.result = true));
+    expect(viaUrl(on).url).toBe("?qResult=true");
+    expect(viaUrl(on).back.text.result).toBe(true);
+    expect(filterFromSearch({ qResult: "false" }).text.result).toBe(false);
   });
 
   it("opens an older link's qBody=true with body search on, and drops the param", () => {
@@ -500,7 +520,7 @@ describe("showsClosed", () => {
 describe("filterParams", () => {
   it("names every param a filter can put in the address", () => {
     const full = filter((f) => {
-      Object.assign(f.text, { query: "x", body: false, comments: true });
+      Object.assign(f.text, { query: "x", body: false, result: true, comments: true });
       f.labels.include.push("a", "b");
       f.labels.mode = "all";
       f.kind.include.push("bug");

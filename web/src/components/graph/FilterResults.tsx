@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
-import { FileText, MessageSquare, type LucideIcon } from "lucide-react";
-import type { Comment } from "@/gen/skift/v1/skift_pb";
+import { CircleCheckBig, FileText, MessageSquare, type LucideIcon } from "lucide-react";
 import { isClosed, nodeState, type ProjectGraph } from "@/domain/graph";
-import type { GraphFilter, HiddenBy } from "@/domain/filter";
+import { textOptions, type GraphFilter, type HiddenBy, type NodeTexts } from "@/domain/filter";
 import { textMatches, type FieldMatch, type TextRange } from "@/domain/search";
 import { StateIcon } from "./state";
 import { NodeRef } from "./NodeRef";
@@ -11,7 +10,7 @@ import { cn } from "@/components/ui/cn";
 // The part of a node, outside its title, a result's line says the text
 // matched in. A double-click on that line opens the focused node's panel
 // there (console#108).
-export type MatchedIn = "body" | "comments";
+export type MatchedIn = "body" | "result" | "comments";
 
 // What each line of undrawn hits names, and the toggles its button turns on.
 const hiddenLines: { by: HiddenBy; toggle: string }[] = [
@@ -33,8 +32,9 @@ export interface FilterResultsProps {
   focused?: string;
   // Hits not drawn, by the toggle that keeps each off the canvas.
   hidden: Record<HiddenBy, string[]>;
-  // Comments as the route has them: only those read and current (console#13).
-  comments?: ReadonlyMap<string, readonly Comment[]>;
+  // Comments and results as the route has them: only those read and
+  // current (console#13, console#123).
+  texts?: NodeTexts;
   // The row last clicked: the node the canvas was last centered on.
   current?: string;
   onLocate: (id: string) => void;
@@ -55,7 +55,7 @@ export interface FilterResultsProps {
 // a double-click focuses it (console#83), as clicking the card itself does,
 // the search kept open (console#125). The double-click's two clicks locate it first,
 // and the focus's own fit takes the camera from there.
-export function FilterResults({ graph, filter, hits, outside = [], focused, hidden, comments, current, onLocate, onOpen, onHover, onFocusRow, onShow, onReset }: FilterResultsProps) {
+export function FilterResults({ graph, filter, hits, outside = [], focused, hidden, texts, current, onLocate, onOpen, onHover, onFocusRow, onShow, onReset }: FilterResultsProps) {
   return (
     <div data-testid="filter-results" className="flex flex-col">
       {/* With nothing drawn but matches hidden, the hidden lines say it all. */}
@@ -71,7 +71,7 @@ export function FilterResults({ graph, filter, hits, outside = [], focused, hidd
         <div role="list" aria-label="Matches drawn on the canvas" className="flex flex-col">
           {hits.map((id) => (
             <div key={id} role="listitem">
-              <Row graph={graph} id={id} filter={filter} comments={comments} current={id === current} onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />
+              <Row graph={graph} id={id} filter={filter} texts={texts} current={id === current} onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />
             </div>
           ))}
         </div>
@@ -85,7 +85,7 @@ export function FilterResults({ graph, filter, hits, outside = [], focused, hidd
           <div role="list" aria-label="Matches not drawn around the focus" className="flex flex-col">
             {outside.map((id) => (
               <div key={id} role="listitem">
-                <Row graph={graph} id={id} filter={filter} comments={comments} current={false} outside onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />
+                <Row graph={graph} id={id} filter={filter} texts={texts} current={false} outside onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />
               </div>
             ))}
           </div>
@@ -113,7 +113,7 @@ function Row({
   graph,
   id,
   filter,
-  comments,
+  texts,
   current,
   outside = false,
   onLocate,
@@ -124,7 +124,7 @@ function Row({
   graph: ProjectGraph;
   id: string;
   filter: GraphFilter;
-  comments?: ReadonlyMap<string, readonly Comment[]>;
+  texts?: NodeTexts;
   current: boolean;
   // Not drawn: a click has nothing to center on.
   outside?: boolean;
@@ -135,9 +135,10 @@ function Row({
 }) {
   const n = graph.nodes.get(id);
   if (!n) return null;
-  const match = textMatches(n, filter.text.query, { body: filter.text.body, comments: filter.text.comments ? comments?.get(id) : undefined });
+  const match = textMatches(n, filter.text.query, textOptions(n, filter.text, texts));
   const title = match.fields.find((f) => f.field === "title")?.ranges ?? [];
   const body = match.fields.find((f) => f.field === "body");
+  const result = match.fields.find((f) => f.field === "result");
   const inComments = match.fields.filter((f): f is Extract<FieldMatch, { field: "comment" }> => f.field === "comment");
   return (
     <button
@@ -164,6 +165,7 @@ function Row({
           <Marked text={n.title} ranges={title} />
         </span>
         {body && <Where icon={FileText} field="body" where="in body" text={body.snippet.text} ranges={body.snippet.ranges} />}
+        {result && <Where icon={CircleCheckBig} field="result" where="in result" text={result.snippet.text} ranges={result.snippet.ranges} />}
         {inComments.length > 0 && (
           <Where
             icon={MessageSquare}

@@ -2982,16 +2982,16 @@ test.describe("filter mode", () => {
     const count = page.getByTestId("filter-count");
     await expect(count).toHaveText("0 of 5 drawn match");
     await page.getByTestId("filter-text-comments").check();
-    await expect(count).toHaveAttribute("data-comments", "loading");
+    await expect(count).toHaveAttribute("data-texts", "loading");
     // Read once each, not retried: these hold while the comments are held.
     expect(await count.textContent()).toBe("Loading comments… 0 of 5 drawn match so far");
     expect(await panel(page).textContent()).toMatch(/read \d/);
     await expect(card(page, f.a)).toBeVisible();
-    await expect(count).toHaveAttribute("data-comments", "loading");
+    await expect(count).toHaveAttribute("data-texts", "loading");
 
     release();
     await expect(count).toHaveText("1 of 5 drawn match");
-    await expect(count).not.toHaveAttribute("data-comments");
+    await expect(count).not.toHaveAttribute("data-texts");
   });
 
   test("turning comments on again reads them afresh, never reusing the read it stopped watching", async ({ page }) => {
@@ -3015,7 +3015,7 @@ test.describe("filter mode", () => {
     // again waits for a new one instead of searching the old.
     hold = true;
     await comments.check();
-    await expect(count).toHaveAttribute("data-comments", "loading");
+    await expect(count).toHaveAttribute("data-texts", "loading");
     expect(await count.textContent()).toBe("Loading comments… 0 of 5 drawn match so far");
     release();
     await expect(count).toHaveText("1 of 5 drawn match");
@@ -3030,7 +3030,7 @@ test.describe("filter mode", () => {
     await visit(page, "?filter=1&q=marmalade");
     await page.getByTestId("filter-text-comments").check();
     const count = page.getByTestId("filter-count");
-    await expect(count).toHaveAttribute("data-comments", "failed", { timeout: 15_000 });
+    await expect(count).toHaveAttribute("data-texts", "failed", { timeout: 15_000 });
     await expect(count).toHaveText("Comments couldn't be read: 0 of 5 drawn match without them");
     // The graph's own read is untouched: the canvas, the panel and the
     // toggle that backs out are all still there.
@@ -3038,7 +3038,7 @@ test.describe("filter mode", () => {
     await expect(page.getByText("skift could not be read")).toHaveCount(0);
     await page.getByTestId("filter-text-comments").uncheck();
     await expect(count).toHaveText("0 of 5 drawn match");
-    await expect(count).not.toHaveAttribute("data-comments");
+    await expect(count).not.toHaveAttribute("data-texts");
   });
 
   test("a comment read that fails after one succeeded stops searching the old comments, and recovers", async ({ page }) => {
@@ -3114,7 +3114,7 @@ test.describe("filter mode", () => {
     await page.goto(`${state.baseURL}/projects/${p}?filter=1&q=kiwi`);
     await expect(title).toHaveText("kiwi one");
     await page.getByTestId("filter-text-comments").check();
-    await expect(page.getByTestId("filter-count")).not.toHaveAttribute("data-comments");
+    await expect(page.getByTestId("filter-count")).not.toHaveAttribute("data-texts");
 
     // The node changes while comments are being read.
     skift(["update", kiwi.reference, "--title", "kiwi renamed", "-p", p]);
@@ -4983,10 +4983,10 @@ test.describe("filter results", () => {
       await route.continue();
     });
     await page.goto(`${state.baseURL}/projects/${rp}?filter=1&labels=pick&q=red&qComments=true`);
-    await expect(page.getByTestId("filter-count")).toHaveAttribute("data-comments", "loading");
+    await expect(page.getByTestId("filter-count")).toHaveAttribute("data-texts", "loading");
     await rows(page).nth(1).click();
     await expect(card(page, r.berry).getByTestId("card-located")).toBeAttached();
-    await expect(page.getByTestId("filter-count")).not.toHaveAttribute("data-comments", { timeout: 15000 });
+    await expect(page.getByTestId("filter-count")).not.toHaveAttribute("data-texts", { timeout: 15000 });
     await page.waitForTimeout(800);
     await settled(page);
     expect((await offCenter(page, r.berry)).x).toBeLessThan(0.1);
@@ -7053,7 +7053,7 @@ test.describe("panel rows preview their card", () => {
 // Children, Dependency, Comments); which one shows is ?nodeTab=.
 test.describe("panel tabs", () => {
   const project = `${slug}-tabs`;
-  const n = {} as Record<"leaf" | "b1" | "b2" | "b3" | "done" | "epic" | "kid1" | "kid2" | "talked" | "yak" | "doneEpic", Filed>;
+  const n = {} as Record<"leaf" | "b1" | "b2" | "b3" | "done" | "epic" | "kid1" | "kid2" | "talked" | "yak" | "doneEpic" | "walrus", Filed>;
   const tabsShown = (page: Page) => page.getByRole("tab").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.tab));
   const tab = (page: Page, t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
   const tabPanel = (page: Page) => page.getByTestId("panel-tabpanel");
@@ -7092,6 +7092,9 @@ test.describe("panel tabs", () => {
     }
     skift(["complete", n.doneEpic.reference, "--result", "done, for project-graph.spec.ts", "-p", project]);
     for (let i = 1; i <= 12; i++) skift(["comment", n.doneEpic.reference, `note ${i}, for project-graph.spec.ts`, "-p", project]);
+    // A done node whose only "walrus" is in its result (console#123).
+    n.walrus = create("tabs finished", undefined, project);
+    skift(["complete", n.walrus.reference, "--result", "Shipped; a walrus in the result, for project-graph.spec.ts", "-p", project]);
   });
 
   // Whether the first search mark inside the given part of the panel is on
@@ -7111,6 +7114,60 @@ test.describe("panel tabs", () => {
     await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=yak&qComments=true&isolated=1${extra}`);
     await expect(yakResult(page).locator('[data-where="comments"]')).toBeVisible();
   };
+
+  // console#123: Result in the Include row searches each done node's result.
+  const walrusResult = (page: Page) => page.getByTestId("filter-result").filter({ hasText: "tabs finished" });
+  const searchWalrus = (page: Page, extra = "") =>
+    page.goto(`${state.baseURL}/projects/${project}?filter=1&q=walrus&closed=1&isolated=1${extra}`);
+
+  test("with Result included, a word only in a done node's result matches it, and its Result line opens the Result tab at the match", async ({ page }) => {
+    await searchWalrus(page);
+    await expect(page.getByTestId("filter-text-result")).not.toBeChecked();
+    await page.getByTestId("filter-text-result").check();
+    await expect(page).toHaveURL(/[?&]qResult=true(&|$)/);
+    await expect(page.getByTestId("filter-result")).toHaveCount(1);
+    const line = walrusResult(page).locator('[data-where="result"]');
+    await expect(line).toBeVisible();
+    await expect(line.locator("mark")).toHaveText("walrus");
+    await line.dblclick();
+    await expect(page).toHaveURL(new RegExp(`focus=${n.walrus.number}`));
+    await expect(page).toHaveURL(/hlIn=result/);
+    await expect(tab(page, "result")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("node-result")).toContainText("a walrus in the result");
+    await expect.poll(() => markOnViewIn(page, "node-result")).toBe("on view");
+  });
+
+  test("with Result off, a word only in a result matches nothing", async ({ page }) => {
+    await searchWalrus(page);
+    await expect(page.getByTestId("filter-text-result")).not.toBeChecked();
+    await expect(page.getByTestId("filter-count")).toHaveText(/^0 of \d+ drawn match$/);
+    await expect(page.getByTestId("filter-result")).toHaveCount(0);
+  });
+
+  test("Result alone reads only done nodes, and a read that fails says results couldn't be read", async ({ page }) => {
+    const read: string[] = [];
+    let failing = false;
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      const req = body ? fromBinary(GetNodeRequestSchema, new Uint8Array(body)) : undefined;
+      if (req?.view !== View.FULL) return route.continue();
+      read.push(req.node);
+      return failing ? route.abort() : route.continue();
+    });
+    await searchWalrus(page, "&qResult=true");
+    await expect(walrusResult(page).locator('[data-where="result"]')).toBeVisible();
+    // Open nodes have no result, so none of them is read in full for it.
+    expect(read).toContain(n.walrus.reference);
+    expect(read).toContain(n.done.reference);
+    for (const open of [n.leaf, n.b1, n.epic, n.kid1, n.talked, n.yak]) expect(read).not.toContain(open.reference);
+
+    failing = true;
+    await page.getByTestId("filter-text-result").uncheck();
+    await page.getByTestId("filter-text-result").check();
+    const count = page.getByTestId("filter-count");
+    await expect(count).toHaveAttribute("data-texts", "failed", { timeout: 15_000 });
+    await expect(count).toHaveText(/^Results couldn't be read: 0 of \d+ drawn match without them$/);
+  });
 
   test("double-clicking a result's body line opens the Body tab at the body's match, past a title match", async ({ page }) => {
     await searchYak(page, "&nodeTab=dependency");

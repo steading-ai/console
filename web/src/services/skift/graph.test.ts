@@ -1,25 +1,33 @@
 import { describe, expect, it } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { CommentSchema, EdgeSchema, NodeSchema, type Edge, type Node } from "@/gen/skift/v1/skift_pb";
-import { commentsToRead, edgesToRead, projectCommentsKey } from "./graph";
+import { edgesToRead, nodeTextsKey, nodeTextsScope, textsToRead } from "./graph";
 
-// The comments a text search reads are a query of their own (console#13),
-// never part of the graph's: the canvas's read is the same whatever the
-// search does, and turning comments off leaves only this query unwatched.
-// The browser suite watches the requests themselves.
-describe("the project's comments", () => {
+// The comments and results a text search reads are a query of their own
+// (console#13, console#123), never part of the graph's: the canvas's read is
+// the same whatever the search does, and turning Comments and Result off
+// leaves only this query unwatched. The browser suite watches the requests
+// themselves.
+describe("the project's node texts", () => {
   it("are read under a key of their own, apart from the graph's", () => {
-    expect(projectCommentsKey("console", true)).toEqual(["skift", "project-comments", "console", "on"]);
-    expect(projectCommentsKey("console", true)).not.toContain("project-graph");
+    expect(nodeTextsKey("console", "all")).toEqual(["skift", "node-texts", "console", "all"]);
+    expect(nodeTextsKey("console", "all")).not.toContain("project-graph");
   });
 
   it("are keyed apart while off, so the read that was on loses its watcher and is dropped", () => {
     // A disabled query keeps its watcher and its data; only a different key
     // lets gcTime drop the read the console stopped keeping current.
-    expect(projectCommentsKey("console", false)).not.toEqual(projectCommentsKey("console", true));
+    expect(nodeTextsKey("console", "off")).not.toEqual(nodeTextsKey("console", "all"));
+    expect(nodeTextsKey("console", "off")).not.toEqual(nodeTextsKey("console", "done"));
+  });
+
+  it("cover every node for comments, only done nodes for Result alone, none for neither", () => {
+    expect(nodeTextsScope({ comments: true, result: false })).toBe("all");
+    expect(nodeTextsScope({ comments: true, result: true })).toBe("all");
+    expect(nodeTextsScope({ comments: false, result: true })).toBe("done");
+    expect(nodeTextsScope({ comments: false, result: false })).toBe("off");
   });
 });
-
 
 const node = (id: string): Node => create(NodeSchema, { id, reference: `p#${id}` });
 const edge = (from: string, to: string): Edge => create(EdgeSchema, { from, to });
@@ -66,26 +74,26 @@ describe("edgesToRead", () => {
   });
 });
 
-describe("commentsToRead", () => {
-  const said = (body: string) => [create(CommentSchema, { body })];
+describe("textsToRead", () => {
+  const said = (body: string) => ({ comments: [create(CommentSchema, { body })] });
   const prev = new Map([
     ["a", said("on a")],
     ["b", said("on b")],
   ]);
 
   it("reads every node for a first read", () => {
-    const { read, kept } = commentsToRead(undefined, [node("a"), node("b")]);
+    const { read, kept } = textsToRead(undefined, [node("a"), node("b")]);
     expect(ids(read)).toEqual(["a", "b"]);
     expect(kept.size).toBe(0);
   });
 
   it("re-reads what changed or is new, keeps the rest, and leaves out a node no longer given", () => {
-    const { read, kept } = commentsToRead({ prev, changed: new Set(["a"]) }, [node("a"), node("c")]);
+    const { read, kept } = textsToRead({ prev, changed: new Set(["a"]) }, [node("a"), node("c")]);
     expect(ids(read)).toEqual(["a", "c"]);
     expect([...kept.keys()]).toEqual([]);
 
-    const again = commentsToRead({ prev, changed: new Set() }, [node("a"), node("b")]);
+    const again = textsToRead({ prev, changed: new Set() }, [node("a"), node("b")]);
     expect(again.read).toEqual([]);
-    expect(again.kept.get("b")?.[0].body).toBe("on b");
+    expect(again.kept.get("b")?.comments[0].body).toBe("on b");
   });
 });

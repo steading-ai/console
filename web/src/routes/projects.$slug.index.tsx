@@ -52,7 +52,7 @@ import { PanelFrame, usePanelWidth } from "@/components/graph/PanelFrame";
 import { PanelTabs, parsePanelTab, tabId, tabPanelId, type PanelTab } from "@/components/graph/PanelTabs";
 import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
-import { useNodeDetail, useProjectComments, useProjectGraph, useProjects } from "@/services/skift/graph";
+import { nodeTextsScope, useNodeDetail, useNodeTexts, useProjectGraph, useProjects } from "@/services/skift/graph";
 import { useSkiftWatchState } from "@/services/skift/watch";
 import { GraphCanvas } from "@/components/graph/GraphCanvas";
 import { PANEL_HIGHLIGHT, firstMatch, useMarkedText } from "@/components/graph/highlight";
@@ -71,8 +71,9 @@ const parseDepth = (v: unknown): Depth | undefined =>
 // Only the graph exists yet, so the parameter is left out until a second
 // view gives it something to choose between.
 // The filter params (q, labels, kind, state, ...) are domain/filter.ts's.
-// The search text, q, is highlighted on the canvas, and qComments reads
-// every node's comments for it to search.
+// The search text, q, is highlighted on the canvas, and qComments and
+// qResult read every node's comments and every done node's result for it
+// to search.
 interface Search extends FilterSearch {
   // Filter mode is open: the side panel holds the filter's controls.
   filter?: true;
@@ -88,8 +89,9 @@ interface Search extends FilterSearch {
   flat?: true;
   // A node focused in filter mode keeps the search open (console#125): its
   // panel highlights the live search's text, and these two say how its
-  // visit opens. Where the reader asked to open at the match: the body or
-  // a comment line of a search result, double-clicked (console#108).
+  // visit opens. Where the reader asked to open at the match: the body,
+  // result or a comment line of a search result, double-clicked
+  // (console#108, console#123).
   hlIn?: MatchedIn;
   // The reader picked a tab on this focus's visit: the address's tab wins,
   // and Back or a reload doesn't open at the match again.
@@ -114,7 +116,7 @@ export const Route = createFileRoute("/projects/$slug/")({
     isolated: flag(s.isolated),
     flat: flag(s.flat),
     filter: flag(s.filter),
-    hlIn: s.hlIn === "body" || s.hlIn === "comments" ? s.hlIn : undefined,
+    hlIn: s.hlIn === "body" || s.hlIn === "result" || s.hlIn === "comments" ? s.hlIn : undefined,
     hlSeen: flag(s.hlSeen),
     nodeTab: parsePanelTab(s.nodeTab),
     ...parseFilterSearch(s),
@@ -158,15 +160,19 @@ function ProjectPage() {
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const { data, error, isPending, dataUpdatedAt } = useProjectGraph(slug);
-  // Every node's comments are read, beside the graph, only while the search
-  // includes them and there is something to search for.
-  const wantComments = !!search.qComments && (search.q ?? "").trim() !== "";
-  const commentsRead = useProjectComments(slug, data?.nodes, wantComments);
-  // Comments that are wanted but not read, still or after a failure: a word
-  // only in a comment can't match, so the count says so. A failed read's old
-  // comments aren't searched; they stopped being current.
-  const commentsState = !wantComments ? undefined : commentsRead.isError ? "failed" : commentsRead.isPending ? "loading" : undefined;
-  const comments = wantComments && !commentsRead.isError ? commentsRead.data : undefined;
+  // Every node's comments, and every done node's result, are read beside
+  // the graph by one per-node read, only while the search includes them and
+  // there is something to search for (console#123).
+  const textsScope =
+    (search.q ?? "").trim() !== "" ? nodeTextsScope({ comments: !!search.qComments, result: !!search.qResult }) : "off";
+  const wantTexts = textsScope !== "off";
+  const textsRead = useNodeTexts(slug, data?.nodes, textsScope);
+  // Texts that are wanted but not read, still or after a failure: a word
+  // only in a comment or result can't match, so the count says so. A failed
+  // read's old texts aren't searched; they stopped being current.
+  const textsState = !wantTexts ? undefined : textsRead.isError ? "failed" : textsRead.isPending ? "loading" : undefined;
+  const texts = wantTexts && !textsRead.isError ? textsRead.data : undefined;
+  const textsNoun = search.qComments && search.qResult ? "comments and results" : search.qResult ? "results" : "comments";
 
   const graph = useMemo(() => (data ? buildGraph(data.nodes, data.edges) : undefined), [data]);
   const byNumber = useMemo(() => {
@@ -209,14 +215,14 @@ function ProjectPage() {
   const lit = useMemo(
     () =>
       graph && filtering
-        ? filterHits(grouping?.ids ?? ids, filter, { graph, comments }, grouping?.boxes)
+        ? filterHits(grouping?.ids ?? ids, filter, { graph, texts }, grouping?.boxes)
         : undefined,
-    [graph, filtering, filter, grouping, ids, comments],
+    [graph, filtering, filter, grouping, ids, texts],
   );
   // The camera fits a settled filter's hits (console#65). The text reaches
   // the address only once typing pauses, so the key changes once per
   // settled query; it names the project too, so another project's same
-  // filter is a new one. While comments load the hits aren't settled yet.
+  // filter is a new one. While comments or results load the hits aren't settled yet.
   // Hits count as fitted only once the canvas has fitted them, and a
   // request still waiting for its layout is dropped when the next settled
   // filter asks for nothing.
@@ -236,19 +242,19 @@ function ProjectPage() {
     // A focus moves the camera as a focus does, search or none
     // (console#125): while a node is focused, the hits never steer it, and
     // the filter counts as settled, so refocusing within the same search
-    // (or the comments arriving) isn't a new filter to fit.
+    // (or the comments and results arriving) isn't a new filter to fit.
     if (focus) {
       hitsFitState.current = { ...hitsFitState.current, key: filterKey };
       setFitHits(undefined);
       return;
     }
-    if (commentsState === "loading") return;
+    if (textsState === "loading") return;
     const last = hitsFitState.current;
     const { state, fit } = nextHitsFit(last, filterKey, lit.hits);
     if (state === last) return;
     hitsFitState.current = { key: state.key, hits: last.hits };
     setFitHits(fit ? { key: filterKey, ids: fit } : undefined);
-  }, [lit, filterKey, commentsState, focus]);
+  }, [lit, filterKey, textsState, focus]);
   const onHitsFitted = (key: string) => {
     const asked = fitHitsRef.current;
     if (asked?.key === key) hitsFitState.current = { ...hitsFitState.current, hits: asked.ids.join(",") };
@@ -270,14 +276,14 @@ function ProjectPage() {
     const drawnNow = grouping?.ids ?? ids;
     const num = (id: string) => Number(graph.nodes.get(id)?.number ?? 0);
     return [...searchDrawn]
-      .filter((id) => !drawnNow.has(id) && matches(graph.nodes.get(id)!, filter, { graph, comments }))
+      .filter((id) => !drawnNow.has(id) && matches(graph.nodes.get(id)!, filter, { graph, texts }))
       .sort((a, b) => num(a) - num(b));
-  }, [graph, searchDrawn, grouping, ids, filter, comments]);
+  }, [graph, searchDrawn, grouping, ids, filter, texts]);
   const hidden = useMemo(() => {
     if (!graph || !open || !filtering) return undefined;
     const drawnNow = grouping?.ids ?? ids;
     const undrawn = [...graph.nodes.values()]
-      .filter((n) => !drawnNow.has(n.id) && !searchDrawn?.has(n.id) && matches(n, filter, { graph, comments }))
+      .filter((n) => !drawnNow.has(n.id) && !searchDrawn?.has(n.id) && matches(n, filter, { graph, texts }))
       .map((n) => n.id);
     if (undrawn.length === 0) return { done: [], unconnected: [], both: [] };
     // What turning on Show done alone would draw. Closed nodes a state
@@ -285,7 +291,7 @@ function ProjectPage() {
     const shown = visibleIds(graph, { up: 0, down: 0, showClosed: true, showIsolated: !!search.isolated });
     const withDone = search.flat ? shown : groupByParent(graph, shown).ids;
     return hiddenBy(undrawn, (id) => !closedWanted && isClosed(graph.nodes.get(id)), withDone);
-  }, [graph, open, filtering, grouping, ids, searchDrawn, search.flat, search.isolated, closedWanted, filter, comments]);
+  }, [graph, open, filtering, grouping, ids, searchDrawn, search.flat, search.isolated, closedWanted, filter, texts]);
   // The node the canvas was last centered on from the list. Camera position
   // isn't address state, so neither is this; it goes with filter mode.
   const [located, setLocated] = useState<{ id: string; key: number }>();
@@ -323,7 +329,7 @@ function ProjectPage() {
   }, [hitsOnly, lit, drawnNow, hovered, focusedRow]);
   const rowPreview = useMemo(() => ({ onHover: setHovered, onFocusRow: setFocusedRow }), []);
   // Locating takes the camera from the filter's hits, as a user's own move
-  // would: a hits fit still to come for this filter (waiting on comments,
+  // would: a hits fit still to come for this filter (waiting on comments or results,
   // or on a layout that draws every hit) is dropped, and the filter counts
   // as settled, so it doesn't pull the camera away once it would land.
   const locate = (id: string) => {
@@ -370,7 +376,7 @@ function ProjectPage() {
       navigate({
         search: (s) => {
           const target = n ? byNumber.get(n) : undefined;
-          const hit = !!graph && !!target && matches(target, filterFromSearch(s), { graph, comments });
+          const hit = !!graph && !!target && matches(target, filterFromSearch(s), { graph, texts });
           const out: Search = s.filter ? { ...s, focus: n } : { ...withoutFilter(s), focus: n };
           delete out.hlIn;
           delete out.hlSeen;
@@ -532,7 +538,7 @@ function ProjectPage() {
   const query = (search.q ?? "").trim() !== "" ? search.q : undefined;
   const panelSearch: PanelSearch | undefined =
     open && query && focus && lit?.hits.has(focus)
-      ? { query, body: filter.text.body, comments: filter.text.comments, in: search.hlIn, seen: !!search.hlSeen }
+      ? { query, body: filter.text.body, result: filter.text.result, comments: filter.text.comments, in: search.hlIn, seen: !!search.hlSeen }
       : undefined;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => keys.current?.(e);
@@ -577,9 +583,9 @@ function ProjectPage() {
           {filtering && lit && (
             <span data-testid="filter-chip" className={cn("flex items-center gap-1.5 rounded-md border border-accent/50 px-2 py-0.5 text-text", open && "md:hidden")}>
               Filtered ·{" "}
-              {commentsState === "loading"
-                ? "loading comments…"
-                : `${lit.hits.size} match${lit.hits.size === 1 ? "" : "es"}${commentsState === "failed" ? ", comments unread" : ""}`}{" "}
+              {textsState === "loading"
+                ? `loading ${textsNoun}…`
+                : `${lit.hits.size} match${lit.hits.size === 1 ? "" : "es"}${textsState === "failed" ? `, ${textsNoun} unread` : ""}`}{" "}
               ·
               <button onClick={closeFilter} className="text-accent hover:underline">
                 clear
@@ -662,7 +668,7 @@ function ProjectPage() {
                   graph={graph}
                   filter={filter}
                   hits={lit?.hits.size}
-                  comments={commentsState}
+                  texts={textsState}
                   drawn={(grouping?.ids ?? ids).size}
                   textFocus={textFocus}
                   takeTextFocus={takeText}
@@ -683,7 +689,7 @@ function ProjectPage() {
                       outside={outside}
                       focused={focusNode && `#${focusNode.number}`}
                       hidden={hidden}
-                      comments={comments}
+                      texts={texts}
                       current={drawnHit(located?.id)}
                       onLocate={locate}
                       onOpen={(id, at) => focusOn(id, at)}
@@ -1162,14 +1168,26 @@ function useNodeHead(nodeId: string, top: number) {
   return { name, rest, style, height, ...layout };
 }
 
+// Where a search result's line asked to open, as the match's field, and a
+// match's field as the tab that shows it; the text marked in each opening
+// tab (console#108, console#123).
+const matchField = { body: "body", result: "result", comments: "comment" } as const satisfies Record<MatchedIn, string>;
+const tabOf = { body: "body", result: "result", comment: "comments" } as const satisfies Record<string, PanelTab>;
+const openingIn: Partial<Record<PanelTab, string>> = {
+  body: '[data-testid="node-body"]',
+  result: '[data-testid="node-result"]',
+  comments: '[data-testid="comment-body"]',
+};
+
 // The live search, while the focused node is one of its hits, for its
 // panel to highlight (console#85, console#125): the text and its toggles.
 interface PanelSearch {
   query: string;
   body: boolean;
+  result: boolean;
   comments: boolean;
-  // Where to open at, when the reader said (a result's body or comment
-  // line); otherwise the first match outside the title.
+  // Where to open at, when the reader said (a search result's body, result
+  // or comment line); otherwise the first match outside the title.
   in?: MatchedIn;
   // The reader already picked a tab on this visit: open at nothing.
   seen?: boolean;
@@ -1284,20 +1302,33 @@ function FocusPanel({
   // Highlights only a hit, as everywhere (highlightsNode): the route passes
   // the live search only while the node is a hit of the whole filter
   // (console#125), and here a hit is a node its text still matches,
-  // searching its body and comments as the toggles say. The title, the
-  // description and the comments' bodies (not their authors or marks) are
+  // searching its body, result and comments as the toggles say. The title,
+  // the description, the result and the comments' bodies (not their authors
+  // or marks) are
   // marked per the same toggles; the reference whole when a term names the
   // node. One match serves the highlight and the opening below.
   const panel = useRef<HTMLDivElement>(null);
   const topRef = useRef(top);
   topRef.current = top;
   const match = useMemo(
-    () => (search ? textMatches(full, search.query, { body: search.body, comments: search.comments ? comments : undefined }) : undefined),
+    () =>
+      search
+        ? textMatches(full, search.query, {
+            body: search.body,
+            result: search.result ? result : undefined,
+            comments: search.comments ? comments : undefined,
+          })
+        : undefined,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [full, comments, search?.query, search?.body, search?.comments],
+    [full, result, comments, search?.query, search?.body, search?.result, search?.comments],
   );
   const marked = match?.hit ? search : undefined;
-  const markedIn = ['[data-testid="node-title"]', marked?.body && '[data-testid="node-body"]', marked?.comments && '[data-testid="comment-body"]']
+  const markedIn = [
+    '[data-testid="node-title"]',
+    marked?.body && '[data-testid="node-body"]',
+    marked?.result && '[data-testid="node-result"]',
+    marked?.comments && '[data-testid="comment-body"]',
+  ]
     .filter(Boolean)
     .join(", ");
   useMarkedText(
@@ -1330,8 +1361,8 @@ function FocusPanel({
   // Where the reader asked, if the text matches there; otherwise the first
   // match's field, which opens nothing when it is the title.
   const [first] = match?.fields ?? [];
-  const asked = search?.in && match?.fields.some((f) => f.field === (search.in === "body" ? "body" : "comment")) ? search.in : undefined;
-  const revealIn: PanelTab | undefined = asked ?? (first?.field === "body" ? "body" : first?.field === "comment" ? "comments" : undefined);
+  const asked = search?.in && match?.fields.some((f) => f.field === matchField[search.in!]) ? search.in : undefined;
+  const revealIn: PanelTab | undefined = asked ?? (first && first.field !== "title" ? tabOf[first.field] : undefined);
   const [settled, setSettled] = useState<string | undefined>();
   // The tab an opening settled on, until the address says so too.
   const [kept, setKept] = useState<{ visit: string; tab: PanelTab }>();
@@ -1398,7 +1429,7 @@ function FocusPanel({
     scrolledFor.current = scrollKey;
     // Opening a tab, the match looked for is that tab's first: a title hit
     // above it doesn't count, the reader asked for the body or a comment.
-    const where = opening === "body" ? '[data-testid="node-body"]' : opening === "comments" ? '[data-testid="comment-body"]' : markedIn;
+    const where = opening ? openingIn[opening] ?? markedIn : markedIn;
     const hit = firstMatch(root, where, marked.query);
     const at = hit?.startContainer.parentElement;
     // The visit settles once its details are drawn, whatever opened: a

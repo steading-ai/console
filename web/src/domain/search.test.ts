@@ -45,6 +45,24 @@ describe("matching", () => {
     expect(textMatches(popover, "safari", { body: false, comments: cs }).hit).toBe(true);
   });
 
+  it("searches a result only when it is given, and returns it with a snippet (console#123)", () => {
+    const result = "Merged in PR 42; the quince fix lives in HoverCard.tsx.";
+    expect(textMatches(popover, "quince", noBody).hit).toBe(false);
+    expect(textMatches(popover, "quince", { body: true, result: undefined }).hit).toBe(false);
+    const m = textMatches(popover, "quince", { body: false, result });
+    expect(m.hit).toBe(true);
+    expect(m.fields).toHaveLength(1);
+    const [f] = m.fields;
+    if (f.field !== "result") throw new Error(`expected a result match, got ${f.field}`);
+    expect(covered(result, f.ranges)).toEqual(["quince"]);
+    expect(covered(f.snippet.text, f.snippet.ranges)).toEqual(["quince"]);
+  });
+
+  it("lists a result after the body and before comments", () => {
+    const m = textMatches(popover, "the", { body: true, result: "the fix", comments: [comment("c1", "the same again")] });
+    expect(m.fields.map((f) => f.field)).toEqual(["title", "body", "result", "comment"]);
+  });
+
   it("treats an empty query as a hit with nothing marked", () => {
     expect(textMatches(popover, " ", noBody)).toEqual({ hit: true, reference: false, fields: [] });
   });

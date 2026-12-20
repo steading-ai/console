@@ -2,17 +2,18 @@ import type { Comment, Node } from "@/gen/skift/v1/skift_pb";
 
 // Text search over a project's nodes, in the browser (console#13). skift's
 // Search RPC can't target one field, and the graph has every title and body
-// loaded already; comments come with each node's GetNode(VIEW_FULL), fetched
-// only while "include comments" is on (services/skift/graph.ts).
+// loaded already; comments and a done node's result come with each node's
+// GetNode(VIEW_FULL), fetched only while Comments or Result is included
+// (services/skift/graph.ts).
 //
 // The query is split on whitespace into terms. A node is a hit when every
-// term is found, each on its own: anywhere in the title, the body (when its
-// toggle is on) or a comment (when its toggle is on), or naming the node
+// term is found, each on its own: anywhere in the title, the body, the
+// result or a comment (each when its toggle is on), or naming the node
 // itself ("#12", "12", "console#12"). Matching is case-insensitive.
 //
 // Like a browser's find-in-page, every occurrence of every term is reported,
 // as ranges into the field's text, for the canvas and the results list to
-// highlight. Body and comments aren't on the card, so each carries a short
+// highlight. Body, result and comments aren't on the card, so each carries a short
 // snippet around its first match.
 
 // [start, end) offsets into a string, in UTF-16 code units, as String#slice
@@ -27,6 +28,7 @@ export interface Snippet {
 export type FieldMatch =
   | { field: "title"; ranges: TextRange[] }
   | { field: "body"; ranges: TextRange[]; snippet: Snippet }
+  | { field: "result"; ranges: TextRange[]; snippet: Snippet }
   | { field: "comment"; commentId: string; ranges: TextRange[]; snippet: Snippet };
 
 export interface TextMatch {
@@ -35,13 +37,16 @@ export interface TextMatch {
   // A term named the node by its reference.
   reference: boolean;
   // The searched fields with at least one occurrence, title first, then
-  // body, then comments in their order. A field is listed for any term it
+  // body, then result, then comments in their order. A field is listed for any term it
   // holds, even when the node as a whole isn't a hit.
   fields: FieldMatch[];
 }
 
 export interface TextOptions {
   body: boolean;
+  // Searched only when present: the node's result body, loaded for "include
+  // result". Absent searches none.
+  result?: string;
   // Searched only when present: the node's comments, loaded for "include
   // comments". Absent or empty searches none.
   comments?: readonly Comment[];
@@ -161,6 +166,11 @@ export function textMatches(node: Node, query: string, options: TextOptions): Te
     searched.push(node.body);
     const r = findRanges(node.body, terms);
     if (r.length) fields.push({ field: "body", ranges: r, snippet: snippet(node.body, r) });
+  }
+  if (options.result !== undefined) {
+    searched.push(options.result);
+    const r = findRanges(options.result, terms);
+    if (r.length) fields.push({ field: "result", ranges: r, snippet: snippet(options.result, r) });
   }
   for (const c of options.comments ?? []) {
     searched.push(c.body);
