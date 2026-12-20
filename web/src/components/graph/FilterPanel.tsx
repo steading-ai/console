@@ -209,7 +209,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
       </div>
       <p data-testid="filter-count" data-comments={comments} className="px-4 text-[11px] text-faint">
         {hits === undefined
-          ? "Nothing is filtered: choose a value, or type to search titles and bodies."
+          ? `Nothing is filtered: choose a value, or type to search ${searched(filter)}.`
           : comments === "loading"
             ? `Loading comments… ${hits} of ${drawn} drawn match so far`
             : comments === "failed"
@@ -271,6 +271,10 @@ const includeSources = [
   { key: "body", label: "Body" },
   { key: "comments", label: "Comments" },
 ] as const satisfies readonly { key: keyof Omit<GraphFilter["text"], "query">; label: string }[];
+
+// What typing searches beyond references, for the placeholder and the empty
+// hint: titles always, bodies while Body is on (console#122).
+const searched = (f: GraphFilter) => (f.text.body ? "titles and bodies" : "titles");
 
 // The search text. It reaches the address after a pause in typing, and
 // replaces the current history entry, so typing doesn't flood Back. A
@@ -342,7 +346,7 @@ function TextBox({
         data-testid="filter-text"
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        placeholder="search titles and bodies…"
+        placeholder={`search ${searched(filter)}…`}
         className="w-full rounded-md border border-border bg-bg px-2 py-1 text-xs text-text placeholder:text-faint focus:border-accent focus:outline-none"
       />
       {/* What the text also searches (console#122): one "Include:" label,

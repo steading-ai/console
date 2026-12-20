@@ -2535,16 +2535,26 @@ test.describe("filter mode", () => {
     await page.getByTestId("filter-text-body").uncheck();
     await expect(page).toHaveURL(/[?&]qBody=false(&|$)/);
     await expectDims(page, [], all());
+    // The placeholder says what is searched now: titles alone.
+    await expect(page.getByTestId("filter-text")).toHaveAttribute("placeholder", "search titles…");
+    await page.getByTestId("filter-text").fill("");
+    await expect(page.getByTestId("filter-count")).toHaveText("Nothing is filtered: choose a value, or type to search titles.");
+    await page.getByTestId("filter-text").fill("quince");
+    await expect(page).toHaveURL(/[?&]q=quince(&|$)/);
     await page.reload();
     await expect(card(page, f.a)).toBeVisible();
     await expect(page.getByTestId("filter-text-body")).not.toBeChecked();
     await expect(page).toHaveURL(/[?&]qBody=false(&|$)/);
     await expectDims(page, [], all());
-    // An older link's qBody=true opens with body search on, the param gone.
+    // An older link's qBody=true opens with body search on.
     await visit(page, "?filter=1&q=quince&qBody=true");
     await expect(page.getByTestId("filter-text-body")).toBeChecked();
     await expectDims(page, [f.d], [f.epic, f.a, f.b, f.c]);
     // The address keeps the old param until the next edit rewrites it.
+    await expect(page).toHaveURL(/[?&]qBody=true(&|$)/);
+    await page.getByTestId("filter-text-comments").check();
+    await expect(page).toHaveURL(/[?&]qComments=true/);
+    await expect(page).not.toHaveURL(/qBody/);
   });
 
   test('"/" opens filter mode with the cursor in the text box, Escape closes it, and "/" typed in a field is just text', async ({ page }) => {
@@ -3202,7 +3212,7 @@ test.describe("filter mode", () => {
     // popover's excerpt shows where.
     await page.mouse.move(5, 5);
     await expect(page.getByTestId("node-popover")).toHaveCount(0);
-    await visit(page, "?filter=1&q=project-graph&qBody=true");
+    await visit(page, "?filter=1&q=project-graph");
     await card(page, f.c).hover();
     await expect(page.getByTestId("node-popover-excerpt")).toBeVisible();
     await expect.poll(() => marks(page, "popover-search")).toEqual([{ text: "project-graph", in: "node-popover-excerpt" }]);
@@ -3388,7 +3398,7 @@ test.describe("search stays open while following a hit", () => {
   });
 
   test("the canvas draws the focus's neighborhood, framed as a focus is: non-hits dimmed, hits marked, the hover popover's excerpt too", async ({ page }) => {
-    await search(page, "q=otter&qBody=1");
+    await search(page, "q=otter");
     await card(page, middle()).click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${middle().number}(&|$)`));
     await expect(card(page, far())).toHaveCount(0);
@@ -4844,7 +4854,7 @@ test.describe("filter results", () => {
 
   test("a long unbroken snippet or title wraps: the panel never scrolls sideways in filter mode", async ({ page }) => {
     // The hard-text fixture's body holds a long URL with no spaces.
-    await page.goto(`${state.baseURL}/projects/${layoutSlug}?filter=1&q=github&qBody=true`);
+    await page.goto(`${state.baseURL}/projects/${layoutSlug}?filter=1&q=github`);
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page).first().getByTestId("filter-result-where")).toContainText("github.com/steading-ai");
     await expectNoHorizontalOverflow(panel(page), "side panel listing a URL snippet");
@@ -5149,7 +5159,7 @@ test.describe("panel opens at the search's first match", () => {
   };
 
   test("a match deep in the description: the panel opens scrolled to it, just under the sticky parts, again on Back and Forward or a second click", async ({ page }) => {
-    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await focusFrom(page, "q=quetzal", n[0]);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     const first = await scrollTop(page);
     expect(first).toBeGreaterThan(300);
@@ -5201,7 +5211,7 @@ test.describe("panel opens at the search's first match", () => {
       };
       new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-tab"] });
     });
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     expect(await page.evaluate(() => (window as unknown as { __tabs: string[] }).__tabs), "only the match's tab was drawn").toEqual(["body"]);
@@ -5212,7 +5222,7 @@ test.describe("panel opens at the search's first match", () => {
   test("a title hit marks its body and comments only when they were searched, and never a comment's author or marks", async ({ page }) => {
     await focusFrom(page, "q=zephyr&qBody=false", n[3]);
     await expect.poll(() => panelMarks(page)).toEqual(["node-title"]);
-    await focusFrom(page, "q=zephyr&qBody=true", n[3]);
+    await focusFrom(page, "q=zephyr", n[3]);
     await expect.poll(() => panelMarks(page)).toEqual(["node-title", "node-body"]);
     // Comments are a tab of their own (console#108): marked once shown.
     await focusFrom(page, "q=zephyr&qBody=false&qComments=true", n[3]);
@@ -5232,12 +5242,12 @@ test.describe("panel opens at the search's first match", () => {
   test("the match's tab is kept, into the address, when the match is drawn in it; with nothing drawn, the reader's tab returns", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
     // The address names the reader's tab, Dependency; the match is in the body.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&nodeTab=dependency`);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     await expect(tab("body")).toHaveAttribute("aria-selected", "true");
     await expect(page).not.toHaveURL(/[?&]nodeTab=/);
     // A word only in a link's address: nothing drawn to open at.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[4].number}&filter=1&q=numbat&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[4].number}&filter=1&q=numbat&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
     await expect(page).toHaveURL(/[?&]nodeTab=dependency/);
@@ -5246,7 +5256,7 @@ test.describe("panel opens at the search's first match", () => {
 
   test("Back to a node focused from a search, after picking another tab and moving on, shows the tab picked; so does a reload", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
-    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await focusFrom(page, "q=quetzal", n[0]);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     // Picked on the search's visit: marked in the address.
     await tab("dependency").click();
@@ -5264,7 +5274,7 @@ test.describe("panel opens at the search's first match", () => {
   });
 
   test("a refresh keeps the reader's place, a failed one too: the panel doesn't go back to the match", async ({ page }) => {
-    await focusFrom(page, "q=quetzal&qBody=true", n[0]);
+    await focusFrom(page, "q=quetzal", n[0]);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     await panel(page).evaluate((el) => (el.scrollTop = 0));
     // The node's details fail to read, then come back.
@@ -5278,7 +5288,7 @@ test.describe("panel opens at the search's first match", () => {
   });
   test("details that fail to load: the reader's tab returns; while they are held, the reader can pick another tab", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
-    const link = `${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`;
+    const link = `${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&nodeTab=dependency`;
     await page.goto(`${state.baseURL}/projects/${project}`);
     // The node's own read in full fails; the graph's reads (refs) go through.
     const isFull = (body: Buffer | null) => !!body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL;
@@ -5323,7 +5333,7 @@ test.describe("panel opens at the search's first match", () => {
     const { project: p, n: m } = await cameraProject("live-move", ["a kiwi bird"], []);
     skift(["update", m[0].reference, "--body", "A kiwi in the body.", "-p", p]);
     // The first match is in the title: nothing opens; the reader's tab stays.
-    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&filter=1&q=kiwi&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&filter=1&q=kiwi&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
     await page.waitForTimeout(300);
@@ -5339,12 +5349,12 @@ test.describe("panel opens at the search's first match", () => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
     // Two carried-search addresses next to each other in history (a pasted
     // link), the second not a hit.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&nodeTab=dependency`);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     await page.evaluate((url) => {
       history.pushState(history.state, "", url);
       dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
-    }, `/projects/${project}?focus=${n[2].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
+    }, `/projects/${project}?focus=${n[2].number}&filter=1&q=quetzal&nodeTab=dependency`);
     await expect(page.getByTestId("node-title")).toHaveText("neighbor");
     await page.goBack();
     await expect(page.getByTestId("node-title")).toHaveText("long reader");
@@ -6995,7 +7005,7 @@ test.describe("panel tabs", () => {
     }, testId);
   const yakResult = (page: Page) => page.getByTestId("filter-result").filter({ hasText: "tabs yak" });
   const searchYak = async (page: Page, extra = "") => {
-    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=yak&qBody=true&qComments=true&isolated=1${extra}`);
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=yak&qComments=true&isolated=1${extra}`);
     await expect(yakResult(page).locator('[data-where="comments"]')).toBeVisible();
   };
 
