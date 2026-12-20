@@ -7,6 +7,7 @@ import {
   modeOf,
   priorityNames,
   priorityOf,
+  setMode,
   type Facet,
   type GateMode,
   type GraphFilter,
@@ -15,6 +16,7 @@ import {
 import { kindGlyph, namedKinds, shortPrincipal } from "./attributes";
 import { stateStyle } from "./state";
 import { CollapseToggle, useCollapsed, useFoldedBody } from "./collapse";
+import { FacetChips, FacetDropdown, type FacetNoun } from "./FacetDropdown";
 import { cn } from "@/components/ui/cn";
 import { readPref, usePref, writePref, type PrefValue } from "@/components/ui/prefs";
 
@@ -225,7 +227,19 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
         <TextBox filter={filter} input={textRef} pending={pendingText} cancel={cancelText} onEdit={onEdit} />
         {facets.map(
           ({ key, title, options: opts, icon }) =>
-            opts.length > 0 && (
+            opts.length > 0 &&
+            (key === "labels" ? (
+              <DropdownGroup
+                key={key}
+                id={key}
+                title={title}
+                noun={{ one: "label", many: "labels" }}
+                options={opts as Option<string>[]}
+                facet={filter.labels}
+                extra={<LabelsModePicker value={filter.labels.mode} onChange={(m) => onEdit((f) => (f.labels.mode = m))} />}
+                onSet={(v, mode) => onEdit((f) => setMode(f.labels, v, mode))}
+              />
+            ) : (
               <ChipGroup
                 key={key}
                 id={key}
@@ -233,10 +247,9 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
                 options={opts}
                 facet={filter[key] as Facet<string | number>}
                 icon={icon}
-                extra={key === "labels" && <LabelsModePicker value={filter.labels.mode} onChange={(m) => onEdit((f) => (f.labels.mode = m))} />}
                 onCycle={(v) => onEdit((f) => cycleValue(f[key] as Facet<string | number>, v))}
               />
-            ),
+            )),
         )}
         <GateGroup value={filter.gate} onChange={(g) => onEdit((f) => (f.gate = g))} />
       </div>
@@ -477,6 +490,49 @@ function ChipGroup({
   );
 }
 
+// A facet whose values are picked from a dropdown rather than shown as
+// chips (console#127): no cut, and it never starts folded, since the list
+// scrolls. Its chosen values show as chips below, folded or not, so a
+// folded group still shows what it filters on; they hide while the list is
+// open, which shows the same.
+function DropdownGroup<T extends string | number>({
+  id,
+  title,
+  noun,
+  options: opts,
+  facet,
+  extra,
+  onSet,
+}: {
+  id: string;
+  title: string;
+  noun: FacetNoun;
+  options: Option<T>[];
+  facet: Facet<T>;
+  extra?: ReactNode;
+  onSet: Parameters<typeof FacetDropdown<T>>[0]["onSet"];
+}) {
+  const view = useGroupView(id, false);
+  const [open, setOpen] = useState(false);
+  const included = facet.include.length;
+  const excluded = facet.exclude.length;
+  const summary = [String(opts.length), included > 0 && `${included} included`, excluded > 0 && `${excluded} excluded`].filter(Boolean).join(" · ");
+  return (
+    <Group
+      id={id}
+      view={view}
+      title={title}
+      summary={summary}
+      extra={extra}
+      after={!open && <FacetChips id={id} noun={noun} options={opts} facet={facet} onSet={onSet} />}
+    >
+      <div className="w-full min-w-0">
+        <FacetDropdown id={id} noun={noun} options={opts} facet={facet} onSet={onSet} onOpenChange={setOpen} />
+      </div>
+    </Group>
+  );
+}
+
 // One chip's place in its group: hidden until found while it is past the
 // cutoff; a find-in-page match inside fires beforematch, and the group
 // shows all.
@@ -518,6 +574,7 @@ function Group({
   title,
   summary,
   extra,
+  after,
   children,
 }: {
   id: string;
@@ -525,6 +582,8 @@ function Group({
   title: string;
   summary?: string;
   extra?: ReactNode;
+  // Shown below the body, folded or not.
+  after?: ReactNode;
   children: ReactNode;
 }) {
   const { folded, toggleFold, unfold } = view;
@@ -549,6 +608,7 @@ function Group({
       <div ref={body} id={bodyId} className="mt-1 flex flex-wrap gap-1">
         {children}
       </div>
+      {after}
     </section>
   );
 }

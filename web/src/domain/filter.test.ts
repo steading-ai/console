@@ -8,6 +8,7 @@ import {
   hiddenBy,
   orderHits,
   cycleValue,
+  setMode,
   modeOf,
   emptyFilter,
   filterHits,
@@ -468,6 +469,28 @@ describe("cycleValue", () => {
     }
     expect(seen).toEqual(["off", "include", "exclude", "off"]);
     expect(f).toEqual({ include: ["a"], exclude: ["b"] });
+  });
+});
+
+describe("setMode", () => {
+  it("includes, excludes and clears a value, leaving the others alone", () => {
+    const f = { include: ["a"], exclude: ["b"] };
+    setMode(f, "x", "include");
+    expect(f).toEqual({ include: ["a", "x"], exclude: ["b"] });
+    setMode(f, "x", "exclude");
+    expect(f).toEqual({ include: ["a"], exclude: ["b", "x"] });
+    setMode(f, "x", "exclude");
+    expect(f).toEqual({ include: ["a"], exclude: ["b", "x"] });
+    setMode(f, "x", "off");
+    expect(f).toEqual({ include: ["a"], exclude: ["b"] });
+    setMode(f, "y", "off");
+    expect(f).toEqual({ include: ["a"], exclude: ["b"] });
+  });
+
+  it("keeps a value that stays put where it is", () => {
+    const f = { include: ["a", "b", "c"], exclude: [] as string[] };
+    setMode(f, "b", "include");
+    expect(f.include).toEqual(["a", "b", "c"]);
   });
 });
 
