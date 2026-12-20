@@ -2414,15 +2414,18 @@ test.describe("filter mode", () => {
     await expect(card(page, f.d)).toBeVisible();
   });
 
-  test("Focusing a hit leaves filter mode", async ({ page }) => {
+  test("Focusing a hit keeps filter mode and its filter, applied inside the focus's neighborhood", async ({ page }) => {
     await visit(page, "?filter=1&labels=ui");
     await expectDims(page, [f.a, f.b], [f.c, f.d]);
     await card(page, f.b).click();
     await expect(page).toHaveURL(new RegExp(`focus=${f.b.number}`));
-    await expect(page).not.toHaveURL(/labels=|filter=/);
-    await expect(filterPanel(page)).toHaveCount(0);
+    await expect(page).toHaveURL(/[?&]filter=true/);
+    await expect(page).toHaveURL(/[?&]labels=ui(&|$)/);
+    await expect(filterPanel(page)).toBeVisible();
     await expect(page.getByTestId("node-detail")).toBeVisible();
-    await expect(page.locator('[data-dimmed="true"]')).toHaveCount(0);
+    // d is outside b's neighborhood; c, inside it, is no hit.
+    await expect(card(page, f.d)).toHaveCount(0);
+    await expectDims(page, [f.a, f.b, f.epic], [f.c]);
   });
 
   test("reset clears every control and un-dims everything", async ({ page }) => {
@@ -2513,13 +2516,12 @@ test.describe("filter mode", () => {
     await expect(page.getByTestId("filter-text")).toHaveValue("");
   });
 
-  for (const how of ["close", "Escape", "a card click"] as const) {
+  for (const how of ["close", "Escape"] as const) {
     test(`leaving filter mode by ${how} mid-typing keeps the text, for reopening and for Back`, async ({ page }) => {
       await visit(page, "?filter=1");
       await page.getByTestId("filter-text").fill("gamma");
       if (how === "close") await page.getByTestId("filter-close").click();
-      else if (how === "Escape") await page.keyboard.press("Escape");
-      else await card(page, f.a).click();
+      else await page.keyboard.press("Escape");
       await expect(filterPanel(page)).toHaveCount(0);
       await page.waitForTimeout(600);
       // The pending write never comes back to reopen filter mode.
@@ -2551,19 +2553,31 @@ test.describe("filter mode", () => {
     await expect(filterPanel(page)).toHaveCount(0);
   });
 
-  test("a link carrying both filter mode and a focus searches the whole project", async ({ page }) => {
+  test("focusing a card mid-typing writes the text first: the focus keeps it, and Back is the search with it", async ({ page }) => {
+    await visit(page, "?filter=1");
+    await page.getByTestId("filter-text").fill("gamma");
+    await card(page, f.a).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.a.number}(&|$)`));
+    await expect(page).toHaveURL(/[?&]q=gamma(&|$)/);
+    await page.goBack();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(page).toHaveURL(/[?&]q=gamma(&|$)/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("gamma");
+  });
+
+  test("a link carrying both filter mode and a focus draws the focus's neighborhood, filtered", async ({ page }) => {
     await visit(page, `?filter=1&focus=${f.c.number}&labels=ui`);
     await expect(filterPanel(page)).toBeVisible();
-    await expect(card(page, f.d)).toBeVisible();
-    await expect(page.getByText("waits on", { exact: true })).toHaveCount(0);
-    await expect(page.getByTestId("filter-count")).toHaveText("2 of 5 drawn match");
+    await expect(page.getByTestId("node-detail")).toContainText("gamma");
+    await expect(card(page, f.d)).toHaveCount(0);
+    await expect(page.getByText("waits on", { exact: true })).toBeVisible();
   });
 
   test("coming back to filter mode by Back doesn't take the cursor; an explicit open does", async ({ page }) => {
     await visit(page);
     await page.getByTestId("filter-toggle").click();
     await expect(page.getByTestId("filter-text")).toBeFocused();
-    await card(page, f.a).click();
+    await page.getByTestId("filter-close").click();
     await expect(filterPanel(page)).toHaveCount(0);
     await page.goBack();
     await expect(filterPanel(page)).toBeVisible();
@@ -2674,13 +2688,14 @@ test.describe("filter mode", () => {
     await expect(page.getByTestId("filter-text")).toHaveValue("");
   });
 
-  test("closing a link that carried filter mode and a focus returns to the whole project", async ({ page }) => {
+  test("closing a link that carried filter mode and a focus keeps the focus", async ({ page }) => {
     await visit(page, `?filter=1&focus=${f.c.number}&labels=ui`);
-    await expect(card(page, f.d)).toBeVisible();
+    await expect(card(page, f.d)).toHaveCount(0);
     await page.getByTestId("filter-close").click();
     await expect(filterPanel(page)).toHaveCount(0);
-    await expect(page).not.toHaveURL(/focus=|filter=|labels=/);
-    await expect(card(page, f.d)).toBeVisible();
+    await expect(page).not.toHaveURL(/filter=|labels=/);
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
+    await expect(page.getByTestId("node-detail")).toContainText("gamma");
   });
 
   test('"/" does nothing on a phone, where filter mode has no panel', async ({ page }) => {
@@ -3071,16 +3086,17 @@ test.describe("filter mode", () => {
     await visit(page, "?filter=1&q=project-graph&qBody=true");
     await card(page, f.c).click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
-    // The search is carried for the panel, not as a filter: nothing dims.
-    await expect(page).toHaveURL(/[?&]hl=project-graph/);
-    await expect(page).not.toHaveURL(/[?&]q=/);
+    // The search stays open (console#125), its text with it.
+    await expect(page).toHaveURL(/[?&]filter=true/);
+    await expect(page).toHaveURL(/[?&]q=project-graph/);
     await expect(card(page, f.c).locator("[data-dimmed]")).toHaveAttribute("data-dimmed", "false");
-    await expect(page.locator('[data-dimmed="true"]')).toHaveCount(0);
     await expect(page.getByTestId("node-body")).toBeVisible();
     await expect.poll(() => marks(page, "panel-search")).toEqual([{ text: "project-graph", in: "node-body" }]);
-    // Back returns to the filter.
+    // Back returns to the search, with no focus.
     await page.goBack();
     await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(page.getByTestId("node-detail")).toHaveCount(0);
+    await expect(page).not.toHaveURL(/[?&]focus=/);
     await expect(page).toHaveURL(/[?&]q=project-graph/);
 
     // The same word with bodies not searched: gamma isn't a hit, so its
@@ -3092,17 +3108,18 @@ test.describe("filter mode", () => {
     expect(await marks(page, "panel-search")).toEqual([]);
   });
 
-  test("a node focused from a search of comments highlights the word in its comment, only when comments were searched; another focus drops it", async ({ page }) => {
+  test("a node focused from a search of comments highlights the word in its comment, only when comments are searched; a non-hit focused next marks nothing", async ({ page }) => {
     await visit(page, "?filter=1&q=marmalade&qComments=true");
     await expect(dimFlag(page, f.c)).toHaveAttribute("data-dimmed", "false");
     await card(page, f.c).click();
     await expect(page.getByTestId("node-comments")).toBeVisible();
     await expect.poll(() => marks(page, "panel-search")).toEqual([{ text: "marmalade", in: "comment-body" }]);
-    // Focusing another node from the panel drops the carried search.
+    // Focusing another node from the panel keeps the search; beta is no
+    // hit, so its panel marks nothing.
     await openTab(page, "dependency");
     await panel(page).getByRole("button").filter({ hasText: "beta" }).first().click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.b.number}(&|$)`));
-    await expect(page).not.toHaveURL(/[?&]hl=/);
+    await expect(page).toHaveURL(/[?&]q=marmalade/);
     await expect.poll(() => marks(page, "panel-search")).toEqual([]);
 
     // Comments not searched: no highlight in them.
@@ -3124,41 +3141,278 @@ test.describe("filter mode", () => {
     await expect.poll(() => marks(page, "panel-search")).toEqual([{ text: `#${f.c.number}`, in: "node-reference" }]);
   });
 
-  test("the search is carried by every way of focusing a hit, and only a hit; a view toggle keeps it, clear focus drops it", async ({ page }) => {
+  test("the search stays through every way of focusing, and the panel marks only a hit; a view toggle keeps it, clear focus keeps the search", async ({ page }) => {
+    const titleMark = [{ text: "gamm", in: "node-title" }];
     // The popover's Open.
     await visit(page, "?filter=1&q=gamm");
     await card(page, f.c).hover();
     await page.getByTestId("node-popover-open").click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
-    await expect(page).toHaveURL(/[?&]hl=gamm/);
-    // One focus, one history entry: Back is the filter again.
+    await expect(page).toHaveURL(/[?&]q=gamm/);
+    await expect.poll(() => marks(page, "panel-search")).toEqual(titleMark);
+    // One focus, one history entry: Back is the search, with no focus.
     await page.goBack();
     await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
     // The "focus #" box, to a hit and to a node that isn't one.
     await visit(page, "?filter=1&q=gamm");
     await page.getByPlaceholder("focus #…").fill(String(f.c.number));
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/[?&]hl=gamm/);
+    await expect(page).toHaveURL(/[?&]q=gamm/);
+    await expect.poll(() => marks(page, "panel-search")).toEqual(titleMark);
     await visit(page, "?filter=1&q=gamm");
     await page.getByPlaceholder("focus #…").fill(String(f.a.number));
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.a.number}(&|$)`));
-    await expect(page).not.toHaveURL(/[?&]hl=/);
-    // A dimmed card, matching the text but not another facet: no carry.
+    await expect(page).toHaveURL(/[?&]q=gamm/);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.waitForTimeout(300);
+    expect(await marks(page, "panel-search")).toEqual([]);
+    // A dimmed card, matching the text but not another facet: no marks.
     await visit(page, "?filter=1&q=gamm&kind=-chore");
     await expect(dimFlag(page, f.c)).toHaveAttribute("data-dimmed", "true");
     await card(page, f.c).click();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.c.number}(&|$)`));
-    await expect(page).not.toHaveURL(/[?&]hl=/);
-    // A view toggle keeps it; clear focus drops it.
+    await expect(page).toHaveURL(/[?&]q=gamm/);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.waitForTimeout(300);
+    expect(await marks(page, "panel-search")).toEqual([]);
+    // A view toggle keeps it; clear focus keeps the search, with no focus.
     await visit(page, "?filter=1&q=gamm");
     await card(page, f.c).click();
-    await expect(page).toHaveURL(/[?&]hl=gamm/);
+    await expect.poll(() => marks(page, "panel-search")).toEqual(titleMark);
     await page.getByLabel("show done").check();
     await expect(page).toHaveURL(/[?&]closed=true/);
-    await expect(page).toHaveURL(/[?&]hl=gamm/);
+    await expect(page).toHaveURL(/[?&]q=gamm/);
+    await expect.poll(() => marks(page, "panel-search")).toEqual(titleMark);
     await panel(page).getByRole("button", { name: /clear focus/ }).click();
-    await expect(page).not.toHaveURL(/[?&](hl|focus)=/);
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(page).toHaveURL(/[?&]q=gamm/);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+  });
+});
+
+// console#125: following a hit keeps the search open. A chain long enough
+// that a focus in its middle leaves its far end undrawn:
+//   otter lead ─► badger ─► otter middle ─► ferret ─► heron ─► otter far
+// Focusing "otter middle" (two hops each way) draws all but "otter far".
+test.describe("search stays open while following a hit", () => {
+  let project = "";
+  let n: Filed[] = [];
+  test.beforeAll(async () => {
+    ({ project, n } = await cameraProject(
+      "search-open",
+      ["otter lead", "badger", "otter middle", "ferret", "heron", "otter far"],
+      [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]],
+    ));
+    // A body long enough for the panel to scroll well past its header.
+    const body = ["An otter in the body.", ...Array.from({ length: 40 }, (_, i) => `Filler paragraph ${i + 1}, nothing to find here.`)].join("\n\n");
+    skift(["update", n[2].reference, "--body", body, "-p", project]);
+  });
+  const [lead, badger, middle, , heron, far] = [0, 1, 2, 3, 4, 5].map((i) => () => n[i]);
+  const search = (page: Page, q = "q=otter") => page.goto(`${state.baseURL}/projects/${project}?filter=1&${q}`);
+  const filterPanel = (page: Page) => page.getByTestId("filter-panel");
+  const searchToggle = (page: Page) => filterPanel(page).getByRole("button", { name: "Search / filter" });
+  const dim = (page: Page, x: Filed) => card(page, x).locator("[data-dimmed]");
+  const panelMarks = (page: Page) =>
+    page.evaluate(() =>
+      [...(CSS.highlights.get("panel-search") ?? [])].map((r) => ({ text: r.toString(), in: (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid") })),
+    );
+  const painted = (page: Page) =>
+    page.evaluate(() =>
+      [...(CSS.highlights.get("graph-search") ?? [])].map((r) => ({ text: r.toString(), node: (r as Range).startContainer.parentElement?.closest(".react-flow__node")?.getAttribute("data-id") })),
+    );
+  // The search folded to its header, with its count, and the focused node's
+  // panel below it, the match marked.
+  async function expectFocusedInSearch(page: Page, x: Filed, title: string) {
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${x.number}(&|$)`));
+    await expect(page).toHaveURL(/[?&]filter=true/);
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("filter-text")).toBeHidden();
+    await expect(page.getByTestId("filter-count")).toHaveText("2 of 5 drawn match");
+    await expect(page.getByTestId("filter-results")).toHaveCount(0);
+    await expect(page.getByTestId("node-title")).toHaveText(title);
+    const [head, detail] = await Promise.all([page.getByTestId("filter-head").boundingBox(), page.getByTestId("node-detail").boundingBox()]);
+    expect(detail!.y).toBeGreaterThanOrEqual(head!.y + head!.height - 1);
+    await expect.poll(() => panelMarks(page)).toEqual([{ text: "otter", in: "node-title" }]);
+  }
+
+  test("double-clicking a result focuses it with the search kept: folded above, the node's panel below it, the match marked", async ({ page }) => {
+    await search(page);
+    await page.getByTestId("filter-result").filter({ hasText: "otter middle" }).dblclick();
+    await expectFocusedInSearch(page, middle(), "otter middle");
+  });
+
+  test("single-clicking a matching card does the same", async ({ page }) => {
+    await search(page);
+    await card(page, middle()).click();
+    await expectFocusedInSearch(page, middle(), "otter middle");
+  });
+
+  test("the canvas draws the focus's neighborhood, framed as a focus is: non-hits dimmed, hits marked, the hover popover's excerpt too", async ({ page }) => {
+    await search(page, "q=otter&qBody=1");
+    await card(page, middle()).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${middle().number}(&|$)`));
+    await expect(card(page, far())).toHaveCount(0);
+    await expect(dim(page, badger())).toHaveAttribute("data-dimmed", "true");
+    await expect(dim(page, heron())).toHaveAttribute("data-dimmed", "true");
+    await expect(dim(page, lead())).toHaveAttribute("data-dimmed", "false");
+    await expect.poll(() => painted(page)).toContainEqual({ text: "otter", node: lead().id });
+    // Framed as a focus is, the whole neighborhood, not the hits alone.
+    await settled(page);
+    expect(await within(card(page, heron()), page.locator(".react-flow"))).toBe(true);
+    // A hit's hover popover marks the term in its excerpt.
+    await card(page, lead()).hover();
+    await expect(page.getByTestId("node-popover-excerpt")).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => [...(CSS.highlights.get("popover-search") ?? [])].map((r) => (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid"))))
+      .toContain("node-popover-excerpt");
+  });
+
+  test("single-clicking a dimmed card focuses it, the search kept, and its panel marks nothing", async ({ page }) => {
+    await search(page);
+    await card(page, middle()).click();
+    await expect(dim(page, badger())).toHaveAttribute("data-dimmed", "true");
+    await card(page, badger()).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${badger().number}(&|$)`));
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.waitForTimeout(300);
+    expect(await panelMarks(page)).toEqual([]);
+  });
+
+  test("unfolding the search while focused shows both; a hit outside the neighborhood is listed apart and focuses on a double-click; clicking the focused card clears the focus and unfolds the search", async ({ page }) => {
+    await search(page);
+    const folds = () => page.evaluate(() => JSON.parse(localStorage.getItem("steading.graph.collapsedSections") ?? "[]") as string[]);
+    const stored = await folds();
+    await card(page, middle()).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    await searchToggle(page).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+    await expect(page.getByTestId("node-detail")).toBeVisible();
+    // The project-wide hits: the two drawn, then the one outside.
+    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more node matches but isn't drawn around #${middle().number}. Double-click one to focus it.`);
+    const outsideRow = page.locator('[data-testid="filter-result"][data-outside]');
+    await expect(outsideRow).toHaveCount(1);
+    await expect(outsideRow).toContainText("otter far");
+    // The fold is the focus's, not this device's stored one.
+    expect(await folds()).toEqual(stored);
+
+    // Clicking the focused card again: no focus, the search unfolded.
+    await card(page, middle()).click();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(page.getByTestId("node-detail")).toHaveCount(0);
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+
+    // A hit outside the neighborhood, double-clicked, is focused.
+    await card(page, middle()).click();
+    await searchToggle(page).click();
+    await page.locator('[data-testid="filter-result"][data-outside]').dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${far().number}(&|$)`));
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    // Another focus folds the search again.
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+  });
+
+  for (const how of ["the close button", "Escape"] as const) {
+    test(`closing the search by ${how} while focused leaves the focus and its panel, with no dimming, no highlights, and the camera where it was`, async ({ page }) => {
+      await search(page);
+      await card(page, middle()).click();
+      await expect(dim(page, badger())).toHaveAttribute("data-dimmed", "true");
+      await expect.poll(() => panelMarks(page)).not.toEqual([]);
+      await settled(page);
+      const before = await camera(page);
+      if (how === "Escape") await page.keyboard.press("Escape");
+      else await page.getByTestId("filter-close").click();
+      await expect(filterPanel(page)).toHaveCount(0);
+      await expect(page).not.toHaveURL(/filter=|q=/);
+      await expect(page).toHaveURL(new RegExp(`[?&]focus=${middle().number}(&|$)`));
+      await expect(page.getByTestId("node-title")).toHaveText("otter middle");
+      await expect(page.locator('[data-dimmed="true"]')).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => CSS.highlights.has("graph-search"))).toBe(false);
+      await expect.poll(() => panelMarks(page)).toEqual([]);
+      await page.waitForTimeout(500);
+      await settled(page);
+      expect(await camera(page)).toEqual(before);
+    });
+  }
+
+  test("Back from a focus made in search returns to the focus before, then to the search with none; Forward returns to the focus", async ({ page }) => {
+    await search(page);
+    await card(page, middle()).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${middle().number}(&|$)`));
+    await card(page, lead()).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${lead().number}(&|$)`));
+    await page.goBack();
+    await expect(page.getByTestId("node-title")).toHaveText("otter middle");
+    await page.goBack();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await expect(page.getByTestId("node-detail")).toHaveCount(0);
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+    await page.goForward();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${middle().number}(&|$)`));
+    await expect(page.getByTestId("node-title")).toHaveText("otter middle");
+    await expect(filterPanel(page)).toBeVisible();
+  });
+
+  test("the search's header sticks at the panel's top, the results heading and the focused node's header below it with no seam, a divider between search and node", async ({ page }) => {
+    await search(page);
+    await card(page, middle()).click();
+    await expect(page.getByTestId("search-focus-divider")).toBeVisible();
+    await searchToggle(page).click();
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+    // The results heading sticks just under the search's header.
+    const headHeight = Math.floor((await page.getByTestId("filter-head").boundingBox())!.height);
+    await expect(page.locator('[data-testid="section-heading"][data-section="results"]')).toHaveCSS("top", `${headHeight}px`);
+    // Scrolled deep into the body: the search's header at the panel's top,
+    // the node's name right under it, the rest of its header right under that.
+    await panel(page).evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+    await expect.poll(() => panel(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(300);
+    const [p, head, divider, name, more] = await Promise.all(
+      ["graph-panel", "filter-head", "search-focus-divider", "node-detail", "node-detail-more"].map(async (id) => (await page.getByTestId(id).boundingBox())!),
+    );
+    expect(Math.abs(head.y - p.y)).toBeLessThan(1);
+    // The divider keeps its height, stuck under the search's header, and
+    // the node's name sticks under it.
+    expect(divider.height).toBe(8);
+    expect(divider.y).toBeLessThanOrEqual(head.y + head.height);
+    expect(divider.y).toBeGreaterThanOrEqual(head.y + head.height - 1);
+    expect(Math.abs(name.y - (divider.y + divider.height))).toBeLessThan(1);
+    expect(more.y).toBeLessThanOrEqual(name.y + name.height);
+    expect(more.y).toBeGreaterThan(name.y);
+  });
+
+  test("unfolding the search with the panel scrolled down shows its controls, right under its header", async ({ page }) => {
+    await search(page);
+    await card(page, middle()).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("node-body")).toBeVisible();
+    await panel(page).evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+    await expect.poll(() => panel(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(300);
+    // The divider keeps its height while scrolled.
+    expect((await page.getByTestId("search-focus-divider").boundingBox())!.height).toBe(8);
+    await searchToggle(page).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    const [head, text] = await Promise.all([page.getByTestId("filter-head").boundingBox(), page.getByTestId("filter-text").boundingBox()]);
+    expect(text!.y).toBeGreaterThanOrEqual(head!.y + head!.height);
+    expect(text!.y).toBeLessThan(head!.y + head!.height + 40);
+  });
+
+  test('"/" while a node is focused in search unfolds the search with the cursor in its text box', async ({ page }) => {
+    await search(page);
+    await card(page, middle()).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 } });
+    await page.keyboard.press("/");
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${middle().number}(&|$)`));
   });
 });
 
@@ -4294,7 +4548,7 @@ test.describe("filter results", () => {
     await expect(rows(page).nth(1)).toContainText(r.berry.reference);
   });
 
-  test("Focus a hit from the list: double-clicking the second row focuses its node and closes filter mode; Back reopens the filter", async ({ page }) => {
+  test("Focus a hit from the list: double-clicking the second row focuses its node, the search kept; Back returns to the search", async ({ page }) => {
     await visit(page, "?filter=1&labels=fruit");
     const filtered = page.url();
     const second = rows(page).nth(1);
@@ -4303,8 +4557,9 @@ test.describe("filter results", () => {
 
     await second.dblclick();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${r.berry.number}(&|$)`));
-    await expect(page).not.toHaveURL(/[?&]filter=/);
-    await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+    await expect(page).toHaveURL(/[?&]filter=true/);
+    await expect(page).toHaveURL(/[?&]labels=fruit/);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
     await expect(page.getByTestId("node-detail")).toContainText(r.berry.reference);
 
     await page.goBack();
@@ -4782,7 +5037,7 @@ test.describe("panel opens at the search's first match", () => {
     const { project: p, n: m } = await cameraProject("late-comment", ["chatty"], []);
     const words = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
     for (let i = 1; i <= 8; i++) skift(["comment", m[0].reference, i === 7 ? `Comment 7: ${words} ocelot ${words}` : `Comment ${i}: ${words}`, "-p", p]);
-    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&hl=ocelot&hlComments=true`);
+    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&filter=1&q=ocelot&qComments=1`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect(page.locator('[role="tab"][data-tab="comments"]')).toHaveAttribute("aria-selected", "true");
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
@@ -4806,7 +5061,7 @@ test.describe("panel opens at the search's first match", () => {
       };
       new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-tab"] });
     });
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=quetzal&hlBody=true&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     expect(await page.evaluate(() => (window as unknown as { __tabs: string[] }).__tabs), "only the match's tab was drawn").toEqual(["body"]);
@@ -4837,12 +5092,12 @@ test.describe("panel opens at the search's first match", () => {
   test("the match's tab is kept, into the address, when the match is drawn in it; with nothing drawn, the reader's tab returns", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
     // The address names the reader's tab, Dependency; the match is in the body.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=quetzal&hlBody=true&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     await expect(tab("body")).toHaveAttribute("aria-selected", "true");
     await expect(page).not.toHaveURL(/[?&]nodeTab=/);
     // A word only in a link's address: nothing drawn to open at.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[4].number}&hl=numbat&hlBody=true&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[4].number}&filter=1&q=numbat&qBody=1&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
     await expect(page).toHaveURL(/[?&]nodeTab=dependency/);
@@ -4883,7 +5138,7 @@ test.describe("panel opens at the search's first match", () => {
   });
   test("details that fail to load: the reader's tab returns; while they are held, the reader can pick another tab", async ({ page }) => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
-    const link = `${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=quetzal&hlBody=true&nodeTab=dependency`;
+    const link = `${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`;
     await page.goto(`${state.baseURL}/projects/${project}`);
     // The node's own read in full fails; the graph's reads (refs) go through.
     const isFull = (body: Buffer | null) => !!body && fromBinary(GetNodeRequestSchema, new Uint8Array(body)).view === View.FULL;
@@ -4910,7 +5165,7 @@ test.describe("panel opens at the search's first match", () => {
     await page.route("**/skift.v1.GraphService/GetNode", (route) => (holding && isFull(route.request().postDataBuffer()) ? void held.push(route) : route.continue()));
     // "zephyr" is only in a comment of the long reader: unknown until its
     // details arrive.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=zephyr&hlComments=true`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=zephyr&qComments=1`);
     await expect(page.getByTestId("node-title")).toHaveText("long reader");
     await expect.poll(() => held.length).toBeGreaterThan(0);
     await tab("dependency").click();
@@ -4928,7 +5183,7 @@ test.describe("panel opens at the search's first match", () => {
     const { project: p, n: m } = await cameraProject("live-move", ["a kiwi bird"], []);
     skift(["update", m[0].reference, "--body", "A kiwi in the body.", "-p", p]);
     // The first match is in the title: nothing opens; the reader's tab stays.
-    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&hl=kiwi&hlBody=true&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${p}?focus=${m[0].number}&filter=1&q=kiwi&qBody=1&nodeTab=dependency`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await expect(tab("dependency")).toHaveAttribute("aria-selected", "true");
     await page.waitForTimeout(300);
@@ -4944,12 +5199,12 @@ test.describe("panel opens at the search's first match", () => {
     const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
     // Two carried-search addresses next to each other in history (a pasted
     // link), the second not a hit.
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&hl=quetzal&hlBody=true&nodeTab=dependency`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
     await expect.poll(() => firstMarkOnView(page)).toBe("on view");
     await page.evaluate((url) => {
       history.pushState(history.state, "", url);
       dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
-    }, `/projects/${project}?focus=${n[2].number}&hl=quetzal&hlBody=true&nodeTab=dependency`);
+    }, `/projects/${project}?focus=${n[2].number}&filter=1&q=quetzal&qBody=1&nodeTab=dependency`);
     await expect(page.getByTestId("node-title")).toHaveText("neighbor");
     await page.goBack();
     await expect(page.getByTestId("node-title")).toHaveText("long reader");
@@ -6364,11 +6619,17 @@ test.describe("panel tabs", () => {
     await expect(page).not.toHaveURL(/nodeTab=/);
   });
 
-  test("closing filter mode drops a tab its address carried", async ({ page }) => {
-    // An address from before opening filter mode dropped the tab.
+  test("closing filter mode keeps a focused node's tab, and drops a tab with no focus", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}?filter=1&focus=${n.leaf.number}&nodeTab=comments`);
     await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(tab(page, "comments")).toHaveAttribute("aria-selected", "true");
+    await page.getByTestId("filter-close").click();
+    await expect(page.getByTestId("filter-panel")).toHaveCount(0);
     await expect(page).toHaveURL(/nodeTab=comments/);
+    await expect(tab(page, "comments")).toHaveAttribute("aria-selected", "true");
+    // An address carrying a tab into filter mode with no focus.
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&nodeTab=comments`);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
     await page.getByTestId("filter-close").click();
     await expect(page.getByTestId("filter-panel")).toHaveCount(0);
     await expect(page).not.toHaveURL(/nodeTab=/);
@@ -7240,7 +7501,7 @@ test.describe("comment dates and folds", () => {
     await page.goto(`${state.baseURL}/projects/${project}`);
     const [c] = commentsOf(n.found);
     await page.evaluate((id) => localStorage.setItem("steading.graph.foldedComments", JSON.stringify([id])), c.id);
-    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.found.number}&hl=kestrel&hlComments=true&isolated=1`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.found.number}&filter=1&q=kestrel&qComments=1&isolated=1`);
     await expect(page.locator('[role="tab"][data-tab="comments"]')).toHaveAttribute("aria-selected", "true");
     await expect(items(page).first()).toHaveAttribute("data-folded", "false");
     await expect(items(page).first().getByTestId("comment-body")).toBeVisible();

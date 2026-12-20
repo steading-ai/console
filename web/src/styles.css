@@ -167,6 +167,11 @@ body { background: var(--color-bg); color: var(--color-text); font-family: var(-
 .panel-section-body * {
   scroll-margin-top: calc(var(--panel-head, 0px) + var(--section-head, 0px));
 }
+/* The search's controls keep clear of its sticky header (console#125),
+   whose height --panel-head counts there. */
+.filter-controls * {
+  scroll-margin-top: var(--panel-head, 0px);
+}
 .panel-head-rest * {
   scroll-margin-top: var(--head-name, 0px);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { X } from "lucide-react";
 import { nodeState, nodeStates, type NodeState, type ProjectGraph } from "@/domain/graph";
 import {
@@ -82,18 +82,41 @@ export interface FilterPanelProps {
   onEdit: (edit: (f: GraphFilter) => void, replace?: boolean) => void;
   onReset: () => void;
   onClose: () => void;
+  // The fold, when the page decides it over the stored one: a node focused
+  // in search folds the search to its header for that focus (console#125),
+  // leaving this device's stored fold as it was.
+  fold?: [boolean, () => void];
+  // The sticky header (title, reset, close, count), for the page to measure:
+  // what sticks below it in the panel sticks that much lower (console#125).
+  headRef?: Ref<HTMLDivElement>;
 }
 
 // The side panel in filter mode (console#12): the filter's controls, every
 // one of them a view of the address. The results list goes below them.
 export function FilterPanel(props: FilterPanelProps) {
-  const [collapsed, toggle] = useCollapsed("filter");
+  const stored = useCollapsed("filter");
+  const [collapsed, toggle] = props.fold ?? stored;
   const text = useRef<HTMLInputElement>(null);
   // An explicit open ("/" or the button) puts the cursor in the text box,
   // at once so no keystroke is lost; folded, it unfolds first and the
   // cursor follows a frame later. Coming back by Back does neither.
   const { textFocus, takeTextFocus } = props;
   const focusWhenOpen = useRef(false);
+  // Unfolding always shows the controls (console#125): with a focused node
+  // below, the panel may be scrolled far past where they open, so it comes
+  // back until they start right under the sticky header.
+  const wasCollapsed = useRef(collapsed);
+  useLayoutEffect(() => {
+    const was = wasCollapsed.current;
+    wasCollapsed.current = collapsed;
+    if (collapsed || !was) return;
+    const controls = document.getElementById("panel-section-filter");
+    const panel = controls?.closest<HTMLElement>("[data-graph-panel]");
+    const head = panel?.querySelector<HTMLElement>('[data-testid="filter-head"]');
+    if (!controls || !panel || !head) return;
+    const hidden = head.getBoundingClientRect().bottom - controls.getBoundingClientRect().top;
+    if (hidden > 0) panel.scrollTop -= hidden;
+  }, [collapsed]);
   useEffect(() => {
     if (!takeTextFocus()) return;
     if (!collapsed) return text.current?.focus();
@@ -110,7 +133,7 @@ export function FilterPanel(props: FilterPanelProps) {
   return <FilterPanelBody {...props} collapsed={collapsed} toggle={toggle} textRef={text} />;
 }
 
-function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose, collapsed, toggle, textRef }: FilterPanelProps & {
+function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose, headRef, collapsed, toggle, textRef }: FilterPanelProps & {
   collapsed: boolean;
   toggle: () => void;
   textRef: RefObject<HTMLInputElement | null>;
@@ -165,7 +188,12 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
   ];
 
   return (
-    <div data-testid="filter-panel">
+    // No box of its own (display: contents), so the header sticks against
+    // the panel's whole content, not just this panel's part of it.
+    <div data-testid="filter-panel" className="contents">
+      {/* The header sticks at the panel's top while the controls, the
+          results and a focused node's panel scroll under it (console#125). */}
+      <div ref={headRef} data-testid="filter-head" className="sticky top-0 z-30 border-b border-border bg-surface pb-2">
       <div className="flex items-center gap-2 px-4 pt-3 pb-1">
         {/* Folds the controls away (console#52); the filter stays on and its
             count stays in view. */}
@@ -190,9 +218,10 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
               ? `Comments couldn't be read: ${hits} of ${drawn} drawn match without them`
               : `${hits} of ${drawn} drawn match`}
       </p>
+      </div>
       {/* Hidden, not unmounted, so text still waiting to reach the address
           isn't lost. */}
-      <div id="panel-section-filter" hidden={collapsed} className="flex flex-col gap-3 px-4 pt-2 pb-3">
+      <div id="panel-section-filter" hidden={collapsed} className="filter-controls flex flex-col gap-3 px-4 pt-2 pb-3">
         <TextBox filter={filter} input={textRef} pending={pendingText} cancel={cancelText} onEdit={onEdit} />
         {facets.map(
           ({ key, title, options: opts, icon }) =>
