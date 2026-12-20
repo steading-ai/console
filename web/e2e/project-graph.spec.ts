@@ -6016,8 +6016,8 @@ test.describe("labels dropdown", () => {
     await expect.poll(focused).toBe("filter-labels-chip-cherry");
     await toggle.click();
     await expect(page.getByTestId("filter-group-labels")).toHaveAttribute("data-folded", "false");
-    await page.goto(`${state.baseURL}/projects/${lp}?filter=1&labels=banana,cherry`);
-    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    // Banana back, with the group unfolded, for the rest.
+    await visit(page, "&labels=banana,cherry");
     // The last chip's X: focus goes back to the one before.
     await page.getByRole("button", { name: "Remove label cherry" }).focus();
     await page.keyboard.press("Enter");
