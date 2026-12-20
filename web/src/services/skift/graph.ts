@@ -1,11 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createClient, type Transport } from "@connectrpc/connect";
 import { createQueryOptions } from "@connectrpc/connect-query";
 import { GraphService, View } from "@/gen/skift/v1/service_pb";
-import type { Comment, Edge, Node } from "@/gen/skift/v1/skift_pb";
+import { Status, type Comment, type Edge, type Node } from "@/gen/skift/v1/skift_pb";
 import { useTransports } from "@/routes/__root";
-import { COMMENTS_KEY, GRAPH_KEY, useSkiftWatchEngine, type ChangeLog, type ChangePosition } from "./watch";
+import { GRAPH_KEY, NODE_TEXTS_KEY, useSkiftWatchEngine, type ChangeLog, type ChangePosition } from "./watch";
 
 // Nothing here polls. skift's WatchEvents stream (watch.ts) invalidates
 // these reads when an event names their project, and each refetch reads
@@ -93,15 +93,15 @@ export function edgesToRead(since: Since<Pick<ProjectGraphData, "nodes" | "edges
   return { read, kept: since.prev.edges.filter((e) => !gone(e.from) && !gone(e.to)) };
 }
 
-// commentsToRead is the incremental comment read's merge step: of the given
+// textsToRead is the incremental per-node read's merge step: of the given
 // nodes, which to read again (changed since the last read, or not in it),
-// and the last read's comments of the rest. A node no longer given is left
+// and what the last read kept of the rest. A node no longer given is left
 // out.
-export function commentsToRead<N extends Pick<Node, "id">>(
-  since: Since<ProjectComments> | undefined,
+export function textsToRead<N extends Pick<Node, "id">>(
+  since: Since<NodeTexts> | undefined,
   nodes: readonly N[],
-): { read: N[]; kept: ProjectComments } {
-  const kept: ProjectComments = new Map();
+): { read: N[]; kept: NodeTexts } {
+  const kept: NodeTexts = new Map();
   if (!since) return { read: [...nodes], kept };
   for (const n of nodes) {
     const last = since.prev.get(n.id);
@@ -139,23 +139,28 @@ export function useProjectGraph(project: string) {
   });
 }
 
-// Each node's comments, by node id.
-export type ProjectComments = Map<string, Comment[]>;
+// What the per-node read keeps of each node, by node id: its comments,
+// and its result body once it is done (domain/filter.ts's NodeText).
+export interface NodeText {
+  comments: Comment[];
+  result?: string;
+}
+export type NodeTexts = Map<string, NodeText>;
 
-// fetchProjectComments reads every given node in full (GetNode, VIEW_FULL)
-// and keeps only its comments, for a text search that includes them
-// (console#13). skift has no bulk read of a project's comments; one is the
-// fact to file against skift if this proves slow. Given `since`, it reads
-// only the nodes that changed or are new, and keeps the last read's
-// comments of the rest.
-export async function fetchProjectComments(
+// fetchNodeTexts reads every given node in full (GetNode, VIEW_FULL) and
+// keeps its comments and result, for a text search that includes them
+// (console#13, console#123). skift has no bulk read of a project's
+// comments or results; one is the fact to file against skift if this
+// proves slow. Given `since`, it reads only the nodes that changed or are
+// new, and keeps the last read's texts of the rest.
+export async function fetchNodeTexts(
   transport: Transport,
   nodes: readonly Pick<Node, "id" | "reference">[],
   signal?: AbortSignal,
-  since?: Since<ProjectComments>,
-): Promise<ProjectComments> {
+  since?: Since<NodeTexts>,
+): Promise<NodeTexts> {
   const client = createClient(GraphService, transport);
-  const { read, kept: comments } = commentsToRead(since, nodes);
+  const { read, kept: texts } = textsToRead(since, nodes);
   nodes = read;
   // The first failure stops every other worker: the attempt has failed, and
   // each read still going is a node read in full for nothing (a retry reads
@@ -169,7 +174,7 @@ export async function fetchProjectComments(
     while (next < nodes.length && !stop.signal.aborted) {
       const n = nodes[next++];
       const res = await client.getNode({ node: n.reference, view: View.FULL }, { signal: stop.signal });
-      comments.set(n.id, res.comments);
+      texts.set(n.id, { comments: res.comments, result: res.result?.body });
     }
   };
   try {
@@ -184,44 +189,57 @@ export async function fetchProjectComments(
   } finally {
     signal?.removeEventListener("abort", onAbort);
   }
-  return comments;
+  return texts;
 }
 
-// Whether the read is on is part of the key. Disabling a query keeps its
-// watcher, and so its cached data; a key of its own for "off" leaves the
-// "on" read truly unwatched, so gcTime drops it.
-export const projectCommentsKey = (project: string, on: boolean) => [...COMMENTS_KEY, project, on ? "on" : "off"] as const;
+// Which nodes the per-node read covers: every node while the search
+// includes comments, only the done ones (only a done node has a result)
+// for Result alone, none while it includes neither or has no text.
+export type NodeTextsScope = "all" | "done" | "off";
 
-interface CommentsRead {
-  byNode: ProjectComments;
+export const nodeTextsScope = (want: { comments: boolean; result: boolean }): NodeTextsScope =>
+  want.comments ? "all" : want.result ? "done" : "off";
+
+// The scope is part of the key. Disabling a query keeps its watcher, and so
+// its cached data; a key of its own for "off" leaves the read that was on
+// truly unwatched, so gcTime drops it. Moving between "done" and "all"
+// reads afresh under the other key, for the same reason.
+export const nodeTextsKey = (project: string, scope: NodeTextsScope) => [...NODE_TEXTS_KEY, project, scope] as const;
+
+interface TextsRead {
+  byNode: NodeTexts;
   asOf: ChangePosition;
 }
 
-// useProjectComments reads the comments of the graph's nodes, kept current
-// by the stream like the graph, only while `enabled` (the search includes
-// comments and has text to search for). It is a query of its own, beside
-// the graph's: the graph keeps its edges-only read whatever the search
-// does, so a slow or failing comment read never touches the canvas, and
-// turning comments off leaves the read unwatched.
+// useNodeTexts reads the comments and results of the graph's nodes in
+// `scope`, kept current by the stream like the graph. It is a query of its
+// own, beside the graph's: the graph keeps its edges-only read whatever the
+// search does, so a slow or failing read here never touches the canvas, and
+// turning Comments and Result off leaves the read unwatched.
 //
-// An unwatched comment read is dropped at once (gcTime 0) rather than
-// cached, so the next toggle reads every node afresh rather than trust a
-// read the console stopped keeping current (principle 10). One retry, not
-// three: the first attempt reads every node.
-export function useProjectComments(project: string, nodes: readonly Node[] | undefined, enabled: boolean) {
+// An unwatched read is dropped at once (gcTime 0) rather than cached, so the
+// next toggle reads every node afresh rather than trust a read the console
+// stopped keeping current (principle 10). One retry, not three: the first
+// attempt reads every node in scope.
+export function useNodeTexts(project: string, graphNodes: readonly Node[] | undefined, scope: NodeTextsScope) {
   const { skift } = useTransports();
   const queryClient = useQueryClient();
   const { changes } = useSkiftWatchEngine();
-  const queryKey = projectCommentsKey(project, enabled);
+  const enabled = scope !== "off";
+  const queryKey = nodeTextsKey(project, scope);
+  const nodes = useMemo(
+    () => (scope === "done" ? graphNodes?.filter((n) => n.status === Status.DONE) : graphNodes),
+    [graphNodes, scope],
+  );
   const query = useQuery({
     queryKey,
-    // The graph's latest nodes, so a node filed since the last read is read
-    // at the next one.
-    queryFn: async ({ signal }): Promise<CommentsRead> => {
+    // The graph's latest nodes, so a node filed (or done) since the last
+    // read is read at the next one.
+    queryFn: async ({ signal }): Promise<TextsRead> => {
       const asOf = changes.position();
-      const last = queryClient.getQueryData<CommentsRead>(queryKey);
+      const last = queryClient.getQueryData<TextsRead>(queryKey);
       const since = sinceLast(last, changes);
-      const byNode = await fetchProjectComments(skift, nodes ?? [], signal, since && { prev: since.prev.byNode, changed: since.changed });
+      const byNode = await fetchNodeTexts(skift, nodes ?? [], signal, since && { prev: since.prev.byNode, changed: since.changed });
       return { byNode, asOf };
     },
     select: (read) => read.byNode,
@@ -229,10 +247,10 @@ export function useProjectComments(project: string, nodes: readonly Node[] | und
     gcTime: 0,
     retry: 1,
   });
-  // One write can file a node and comment on it: its event invalidates
-  // this read and the graph's together, and this one runs with the graph's
-  // nodes from before it. So once the graph has a node this read didn't
-  // cover, it reads again (only that node; commentsToRead).
+  // One write can file a node and comment on it (or complete it): its event
+  // invalidates this read and the graph's together, and this one runs with
+  // the graph's nodes from before it. So once the graph has a node in scope
+  // this read didn't cover, it reads again (only that node; textsToRead).
   // Only after a read that succeeded: a failed one keeps the last data,
   // which never covers the node, and is retried by the query's own retry
   // and by the stream's reconnect (watch.ts), not here in a loop.
@@ -241,9 +259,9 @@ export function useProjectComments(project: string, nodes: readonly Node[] | und
   useEffect(() => {
     if (!enabled || !nodes || !covered || !settled) return;
     if (nodes.some((n) => !covered.has(n.id))) void queryClient.invalidateQueries({ queryKey, exact: true });
-    // queryKey is rebuilt every render; project and enabled are what it holds.
+    // queryKey is rebuilt every render; project and scope are what it holds.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes, covered, settled, enabled, project, queryClient]);
+  }, [nodes, covered, settled, enabled, project, scope, queryClient]);
   return query;
 }
 

@@ -98,7 +98,7 @@ export class ChangeLog {
 
 // The graph's own queries, keyed by project slug (services/skift/graph.ts).
 export const GRAPH_KEY = ["skift", "project-graph"] as const;
-export const COMMENTS_KEY = ["skift", "project-comments"] as const;
+export const NODE_TEXTS_KEY = ["skift", "node-texts"] as const;
 
 export interface SkiftWatchEngine {
   readonly changes: ChangeLog;
@@ -183,8 +183,9 @@ function holdsAny(data: Cached | undefined, nodes: ReadonlySet<string>): boolean
 //   rarely on screen.
 // - The project graph: those in the event's project, or whose project is
 //   unknown (no data yet, or an empty project). Its read refetches only
-//   the nodes the ChangeLog names (graph.ts). Its comments: all of them
-//   (their data names no project), which read only those nodes too.
+//   the nodes the ChangeLog names (graph.ts). Its per-node texts (comments
+//   and results): all of them (their data names no project), which read
+//   only those nodes too.
 // - The inbox: it has no skift read yet (routes/inbox.tsx is fixtures).
 // A GetNode or graph read that holds a node the events name, or an edge to
 // one, is invalidated whatever its project.
@@ -198,7 +199,7 @@ function invalidateFor(projects: ReadonlySet<string>, nodes: ReadonlySet<string>
       const project = projectOf(data);
       return project === undefined || projects.has(project) || holdsAny(data, nodes);
     }
-    if (isGraphQuery(query, COMMENTS_KEY)) return true;
+    if (isGraphQuery(query, NODE_TEXTS_KEY)) return true;
     return false;
   };
 }

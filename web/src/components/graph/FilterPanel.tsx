@@ -64,10 +64,10 @@ export interface FilterPanelProps {
   // Drawn hits, and how many nodes are drawn. Undefined hits: nothing filters.
   hits?: number;
   drawn: number;
-  // The search includes comments that aren't read: still loading, or the
-  // read failed. Either way a word only in a comment can't match yet, so
-  // the count says so (console#13).
-  comments?: "loading" | "failed";
+  // The search includes comments or results that aren't read: still
+  // loading, or the read failed. Either way a word only in one can't match
+  // yet, so the count says so (console#13, console#123).
+  texts?: "loading" | "failed";
   // Bumped when the cursor is wanted in the text box; takeTextFocus says
   // whether it still is (an explicit open asked), once.
   textFocus: number;
@@ -132,7 +132,7 @@ export function FilterPanel(props: FilterPanelProps) {
   return <FilterPanelBody {...props} collapsed={collapsed} toggle={toggle} textRef={text} />;
 }
 
-function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose, headRef, collapsed, toggle, textRef }: FilterPanelProps & {
+function FilterPanelBody({ graph, filter, hits, drawn, texts, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose, headRef, collapsed, toggle, textRef }: FilterPanelProps & {
   collapsed: boolean;
   toggle: () => void;
   textRef: RefObject<HTMLInputElement | null>;
@@ -208,13 +208,13 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
           <X className="size-4" />
         </button>
       </div>
-      <p data-testid="filter-count" data-comments={comments} className="px-4 text-[11px] text-faint">
+      <p data-testid="filter-count" data-texts={texts} className="px-4 text-[11px] text-faint">
         {hits === undefined
           ? `Nothing is filtered: choose a value, or type to search ${searched(filter)}.`
-          : comments === "loading"
-            ? `Loading comments… ${hits} of ${drawn} drawn match so far`
-            : comments === "failed"
-              ? `Comments couldn't be read: ${hits} of ${drawn} drawn match without them`
+          : texts === "loading"
+            ? `Loading ${readNoun(filter)}… ${hits} of ${drawn} drawn match so far`
+            : texts === "failed"
+              ? `${capitalize(readNoun(filter))} couldn't be read: ${hits} of ${drawn} drawn match without them`
               : `${hits} of ${drawn} drawn match`}
       </p>
       </div>
@@ -302,12 +302,19 @@ function FiltersSection({ filter, children }: { filter: GraphFilter; children: R
 // shows them. Each names its GraphFilter.text toggle and its label.
 const includeSources = [
   { key: "body", label: "Body" },
+  { key: "result", label: "Result" },
   { key: "comments", label: "Comments" },
 ] as const satisfies readonly { key: keyof Omit<GraphFilter["text"], "query">; label: string }[];
 
 // What typing searches beyond references, for the placeholder and the empty
 // hint: titles always, bodies while Body is on (console#122).
 const searched = (f: GraphFilter) => (f.text.body ? "titles and bodies" : "titles");
+
+// What the per-node read brings, for the count line while it loads or
+// after it fails: the comments and results the search includes.
+const readNoun = (f: GraphFilter) =>
+  f.text.comments && f.text.result ? "comments and results" : f.text.result ? "results" : "comments";
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // The search text. It reaches the address after a pause in typing, and
 // replaces the current history entry, so typing doesn't flood Back. A

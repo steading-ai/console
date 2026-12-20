@@ -1,6 +1,6 @@
 import { Priority, type Comment, type Node } from "@/gen/skift/v1/skift_pb";
 import { isGate, kindOf, nodeState, nodeStates, type NodeState, type ProjectGraph } from "./graph";
-import { textMatches } from "./search";
+import { textMatches, type TextOptions } from "./search";
 
 export { kindOf };
 
@@ -32,9 +32,9 @@ export const priorityNames: PriorityName[] = ["p0", "p1", "p2", "p3", "p4"];
 
 export interface GraphFilter {
   // The search text, and whether it also searches bodies (on by default,
-  // console#122) and comments (off by default). Matching is
-  // domain/search.ts's textMatches.
-  text: { query: string; body: boolean; comments: boolean };
+  // console#122), done nodes' results and comments (both off by default,
+  // console#123). Matching is domain/search.ts's textMatches.
+  text: { query: string; body: boolean; result: boolean; comments: boolean };
   labels: Facet<string> & { mode: LabelsMode };
   // skift's free-form kind; unset counts as "task", skift's default.
   kind: Facet<string>;
@@ -55,7 +55,7 @@ const facet = <T>(): Facet<T> => ({ include: [], exclude: [] });
 
 export function emptyFilter(): GraphFilter {
   return {
-    text: { query: "", body: true, comments: false },
+    text: { query: "", body: true, result: false, comments: false },
     labels: { ...facet<string>(), mode: "any" },
     kind: facet(),
     state: facet(),
@@ -68,7 +68,7 @@ export function emptyFilter(): GraphFilter {
 
 const facetEmpty = (f: Facet<unknown>) => f.include.length === 0 && f.exclude.length === 0;
 
-// True when the filter narrows nothing. The body and comments toggles say how
+// True when the filter narrows nothing. The body, result and comments toggles say how
 // to search, not what to keep, so they alone leave a filter empty.
 export function isEmpty(f: GraphFilter): boolean {
   return (
@@ -94,18 +94,35 @@ export function activeFacets(f: GraphFilter): number {
 export interface MatchContext {
   // The node's project graph, to walk a node's ancestors for the epic facet.
   graph: ProjectGraph;
-  // Each node's comments by node id, loaded only while "include comments"
-  // is on (useProjectComments). Bodies come with every read.
-  comments?: ReadonlyMap<string, readonly Comment[]>;
+  // Each node's comments and result by node id, loaded only while Comments
+  // or Result is included (useNodeTexts). Bodies come with every read.
+  texts?: NodeTexts;
   // Overrides the text matcher, given the trimmed query and the toggles.
   // The default is searchText.
   text?: (node: Node, text: GraphFilter["text"]) => boolean;
 }
 
+// What a per-node read (useNodeTexts) holds of a node beyond the graph's
+// own read: its comments, and its result once it is done. Either may be
+// absent: a read for Result alone reads only done nodes.
+export interface NodeText {
+  comments?: readonly Comment[];
+  result?: string;
+}
+export type NodeTexts = ReadonlyMap<string, NodeText>;
+
+// The fields a search reads beside the title, as its toggles say: the body,
+// and the result and comments of the node, when read.
+export function textOptions(node: Node, text: GraphFilter["text"], texts?: NodeTexts): TextOptions {
+  const t = texts?.get(node.id);
+  return { body: text.body, result: text.result ? t?.result : undefined, comments: text.comments ? t?.comments : undefined };
+}
+
 // Whether a node matches the search text: textMatches over the title, the
-// body and comments when their toggles are on, and the node's reference.
-export function searchText(node: Node, text: GraphFilter["text"], comments?: MatchContext["comments"]): boolean {
-  return textMatches(node, text.query, { body: text.body, comments: text.comments ? comments?.get(node.id) : undefined }).hit;
+// body, result and comments when their toggles are on, and the node's
+// reference.
+export function searchText(node: Node, text: GraphFilter["text"], texts?: NodeTexts): boolean {
+  return textMatches(node, text.query, textOptions(node, text, texts)).hit;
 }
 
 // A single-valued facet: an excluded value fails, then any included value
@@ -152,7 +169,7 @@ export function matches(node: Node, f: GraphFilter, ctx: MatchContext): boolean 
   if (!multi(f.labels, node.labels, f.labels.mode)) return false;
   const query = f.text.query.trim();
   const search = { ...f.text, query };
-  if (query !== "" && !(ctx.text ? ctx.text(node, search) : searchText(node, search, ctx.comments))) return false;
+  if (query !== "" && !(ctx.text ? ctx.text(node, search) : searchText(node, search, ctx.texts))) return false;
   return true;
 }
 
@@ -245,6 +262,7 @@ export function nextHitsFit(last: HitsFitState, key: string, hits: Iterable<stri
 // Defaults are left out, so the empty filter adds nothing to the address.
 // Body search is on by default (console#122), so qBody is written only to
 // turn it off, qBody=false; an older link's qBody=true opens with it on.
+// qResult and qComments are written only when on.
 // Unknown values are dropped rather than erroring, so an old or hand-edited
 // link still opens.
 //
@@ -259,6 +277,7 @@ export function nextHitsFit(last: HitsFitState, key: string, hits: Iterable<stri
 export const filterParams = [
   "q",
   "qBody",
+  "qResult",
   "qComments",
   "labels",
   "labelsMode",
@@ -274,6 +293,7 @@ export const filterParams = [
 export type FilterSearch = {
   q?: string;
   qBody?: false;
+  qResult?: true;
   qComments?: true;
   labels?: string;
   labelsMode?: "all";
@@ -332,6 +352,7 @@ export function filterToSearch(f: GraphFilter): FilterSearch {
   const s: FilterSearch = {
     q: text(f.text.query),
     qBody: f.text.body ? undefined : false,
+    qResult: f.text.result || undefined,
     qComments: f.text.comments || undefined,
     labels: encodeFacet(f.labels),
     labelsMode: f.labels.mode === "all" ? "all" : undefined,
@@ -352,6 +373,7 @@ export function filterFromSearch(s: Record<string, unknown>): GraphFilter {
     text: {
       query: ["string", "number", "boolean"].includes(typeof s.q) ? String(s.q) : "",
       body: off(s.qBody) ?? true,
+      result: on(s.qResult) ?? false,
       comments: on(s.qComments) ?? false,
     },
     labels: { ...decodeFacet(s.labels, text), mode: s.labelsMode === "all" ? "all" : "any" },
