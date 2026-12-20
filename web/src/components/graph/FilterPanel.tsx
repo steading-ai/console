@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { X } from "lucide-react";
 import { nodeState, nodeStates, type NodeState, type ProjectGraph } from "@/domain/graph";
 import {
+  activeFacets,
   cycleValue,
   kindOf,
   modeOf,
@@ -221,47 +222,79 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
           isn't lost. */}
       <div id="panel-section-filter" hidden={collapsed} className="filter-controls flex flex-col gap-3 px-4 pt-2 pb-3">
         <TextBox filter={filter} input={textRef} pending={pendingText} cancel={cancelText} onEdit={onEdit} />
-        {facets.map(
-          ({ key, title, options: opts, icon }) =>
-            opts.length > 0 &&
-            (key === "epic" ? (
-              // Epics pick from the Labels dropdown (console#128): an epic
-              // reads "#10 its title", and typing either part finds it.
-              <DropdownGroup
-                key={key}
-                id={key}
-                title={title}
-                noun={{ one: "epic", many: "epics" }}
-                options={opts as Option<number>[]}
-                facet={filter.epic}
-                onSet={(v, mode) => onEdit((f) => setMode(f.epic, v, mode))}
-              />
-            ) : key === "labels" ? (
-              <DropdownGroup
-                key={key}
-                id={key}
-                title={title}
-                noun={{ one: "label", many: "labels" }}
-                options={opts as Option<string>[]}
-                facet={filter.labels}
-                extra={<LabelsModePicker value={filter.labels.mode} onChange={(m) => onEdit((f) => (f.labels.mode = m))} />}
-                onSet={(v, mode) => onEdit((f) => setMode(f.labels, v, mode))}
-              />
-            ) : (
-              <ChipGroup
-                key={key}
-                id={key}
-                title={title}
-                options={opts}
-                facet={filter[key] as Facet<string | number>}
-                icon={icon}
-                onCycle={(v) => onEdit((f) => cycleValue(f[key] as Facet<string | number>, v))}
-              />
-            )),
-        )}
-        <GateGroup value={filter.gate} onChange={(g) => onEdit((f) => (f.gate = g))} />
+        <FiltersSection filter={filter}>
+          {facets.map(
+            ({ key, title, options: opts, icon }) =>
+              opts.length > 0 &&
+              (key === "epic" ? (
+                // Epics pick from the Labels dropdown (console#128): an epic
+                // reads "#10 its title", and typing either part finds it.
+                <DropdownGroup
+                  key={key}
+                  id={key}
+                  title={title}
+                  noun={{ one: "epic", many: "epics" }}
+                  options={opts as Option<number>[]}
+                  facet={filter.epic}
+                  onSet={(v, mode) => onEdit((f) => setMode(f.epic, v, mode))}
+                />
+              ) : key === "labels" ? (
+                <DropdownGroup
+                  key={key}
+                  id={key}
+                  title={title}
+                  noun={{ one: "label", many: "labels" }}
+                  options={opts as Option<string>[]}
+                  facet={filter.labels}
+                  extra={<LabelsModePicker value={filter.labels.mode} onChange={(m) => onEdit((f) => (f.labels.mode = m))} />}
+                  onSet={(v, mode) => onEdit((f) => setMode(f.labels, v, mode))}
+                />
+              ) : (
+                <ChipGroup
+                  key={key}
+                  id={key}
+                  title={title}
+                  options={opts}
+                  facet={filter[key] as Facet<string | number>}
+                  icon={icon}
+                  onCycle={(v) => onEdit((f) => cycleValue(f[key] as Facet<string | number>, v))}
+                />
+              )),
+          )}
+          <GateGroup value={filter.gate} onChange={(g) => onEdit((f) => (f.gate = g))} />
+        </FiltersSection>
       </div>
     </div>
+  );
+}
+
+// Every facet group, under one Filters heading that folds them as a whole
+// (console#124), so a text-only search can put them out of the way. The
+// fold is this device's, like the panel's other sections (ADR-005), and
+// starts open; each group inside keeps its own. Folded, the heading counts
+// the active groups, so it never hides a filter, and the body stays
+// findable by find-in-page, which unfolds it.
+function FiltersSection({ filter, children }: { filter: GraphFilter; children: ReactNode }) {
+  const [folded, toggle] = useCollapsed("filters");
+  const body = useRef<HTMLDivElement>(null);
+  useFoldedBody(body, folded, () => folded && toggle());
+  const active = activeFacets(filter);
+  return (
+    <section data-testid="filter-facets" data-folded={folded} className="border-t border-border pt-2">
+      <h3 className="text-xs font-semibold text-muted">
+        <CollapseToggle collapsed={folded} onToggle={toggle} controls="filter-facets-body" testId="filter-facets-toggle">
+          <span>Filters</span>
+          {folded && active > 0 && (
+            <span data-testid="filter-facets-summary" className="truncate font-normal text-faint">
+              · {active} active
+            </span>
+          )}
+        </CollapseToggle>
+      </h3>
+      <div ref={body} id="filter-facets-body" className="mt-2 flex flex-col gap-3">
+        {children}
+      </div>
+    </section>
   );
 }
 
@@ -624,7 +657,7 @@ function Group({
   return (
     <section data-testid={`filter-group-${id}`} data-folded={folded}>
       <div className="flex items-center gap-2">
-        <h3 className="min-w-0 flex-1 text-[11px] font-semibold tracking-wide text-muted uppercase">
+        <h4 className="min-w-0 flex-1 text-[11px] font-semibold tracking-wide text-muted uppercase">
           <CollapseToggle collapsed={folded} onToggle={toggleFold} controls={bodyId} testId="filter-group-toggle">
             <span>{title}</span>
             {summary && (
@@ -633,7 +666,7 @@ function Group({
               </span>
             )}
           </CollapseToggle>
-        </h3>
+        </h4>
         {extra && <span className="shrink-0">{extra}</span>}
       </div>
       <div ref={body} id={bodyId} className="mt-1 flex flex-wrap gap-1">

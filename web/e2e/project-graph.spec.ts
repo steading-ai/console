@@ -5907,6 +5907,109 @@ test.describe("filter groups", () => {
   });
 });
 
+// console#124: every facet group sits under one Filters heading below the
+// text search, which folds them as a whole and, folded, counts the active
+// ones. The fold is this device's (a collapsed section, console#52).
+test.describe("Filters section", () => {
+  const fp = `${slug}-filters-section`;
+  // A bug labeled apple, and a task.
+  test.beforeAll(() => {
+    skift(["project", "create", fp, "--slug", fp]);
+    const a = create("a bug", undefined, fp);
+    const b = create("a task", undefined, fp);
+    skift(["link", a.reference, b.reference, "-p", fp]);
+    skift(["update", a.reference, "--kind", "bug", "--label", "apple", "-p", fp]);
+  });
+
+  const visit = async (page: Page, query = "") => {
+    await page.goto(`${state.baseURL}/projects/${fp}?filter=1${query}`);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+  };
+  const section = (page: Page) => page.getByTestId("filter-facets");
+  const toggle = (page: Page) => section(page).getByTestId("filter-facets-toggle");
+  const summary = (page: Page) => section(page).getByTestId("filter-facets-summary");
+
+  test("folding Filters hides the groups but not the text box; folded, it counts the active facets, and a reload keeps it folded", async ({ page }) => {
+    await visit(page, "&kind=bug");
+    await expect(section(page)).toHaveAttribute("data-folded", "false");
+    await expect(toggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-group-kind")).toBeVisible();
+    // Open, each group says what it holds; the heading adds nothing.
+    await expect(summary(page)).toHaveCount(0);
+
+    await toggle(page).click();
+    await expect(section(page)).toHaveAttribute("data-folded", "true");
+    await expect(toggle(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("#filter-facets-body")).toHaveAttribute("hidden", "until-found");
+    for (const id of ["labels", "kind", "state", "priority", "gates"]) await expect(page.getByTestId(`filter-group-${id}`)).toBeHidden();
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+    await expect(page.getByTestId("filter-text-body")).toBeVisible();
+    await expect(summary(page)).toHaveText("· 1 active");
+
+    await page.reload();
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await expect(section(page)).toHaveAttribute("data-folded", "true");
+    await expect(page.getByTestId("filter-group-kind")).toBeHidden();
+    await expect(summary(page)).toHaveText("· 1 active");
+    // Not in the address: the fold is this device's, not the filter's.
+    await expect(page).not.toHaveURL(/fold|collapse/);
+  });
+
+  test("the folded count takes in the dropdown groups and Gates, a group once however many values it holds", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["filters"])));
+    await visit(page, "&kind=bug,-task&labels=apple&gate=none");
+    await expect(section(page)).toHaveAttribute("data-folded", "true");
+    await expect(summary(page)).toHaveText("· 3 active");
+    // Nothing active, nothing to say.
+    await visit(page);
+    await expect(section(page)).toHaveAttribute("data-folded", "true");
+    await expect(summary(page)).toHaveCount(0);
+  });
+
+  test("folded, reset and close stay in the header, and reset still clears everything, text included", async ({ page }) => {
+    await visit(page, "&kind=bug&q=bug");
+    await toggle(page).click();
+    await expect(section(page)).toHaveAttribute("data-folded", "true");
+    await expect(page.getByTestId("filter-reset")).toBeVisible();
+    await expect(page.getByTestId("filter-close")).toBeVisible();
+    await page.getByTestId("filter-reset").click();
+    await expect(page).not.toHaveURL(/kind=|q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+    await expect(summary(page)).toHaveCount(0);
+  });
+
+  test("find-in-page on a chip's name unfolds the section, and the folded group it is in", async ({ page }) => {
+    // Filters folded, and Priority inside it, so the match is under two folds.
+    await page.addInitScript(() => {
+      localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["filters"]));
+      localStorage.setItem("steading.graph.filterGroup.priority", JSON.stringify({ fold: "closed" }));
+    });
+    await visit(page);
+    await expect(section(page)).toHaveAttribute("data-folded", "true");
+    await expect(page.getByTestId("filter-group-priority")).toHaveAttribute("data-folded", "true");
+    const chip = page.getByTestId("filter-priority-p2");
+    await expect(chip).toHaveText(/P2/);
+    await expect(chip).toBeHidden();
+
+    // What the browser does on a match in the chip, in one task: from the
+    // innermost hidden ancestor out, it fires a bubbling beforematch at
+    // each, then removes its attribute.
+    await chip.evaluate((el) => {
+      for (let at: Element | null = el; at; at = at.parentElement) {
+        if (at.getAttribute("hidden") !== "until-found") continue;
+        at.dispatchEvent(new Event("beforematch", { bubbles: true }));
+        at.removeAttribute("hidden");
+      }
+    });
+    await expect(section(page)).toHaveAttribute("data-folded", "false");
+    await expect(page.getByTestId("filter-group-priority")).toHaveAttribute("data-folded", "false");
+    await expect(chip).toBeVisible();
+    // Both kept, as this device's folds.
+    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.collapsedSections")))!)).not.toContain("filters");
+    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.filterGroup.priority")))!)).toEqual({ fold: "open" });
+  });
+});
+
 // console#127: Labels pick from a type-to-filter, multi-select dropdown
 // with counts and include/exclude per option; what is chosen shows as
 // chips, folded or not, each toggling on a click and removed by its X.
