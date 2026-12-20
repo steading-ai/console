@@ -2623,6 +2623,36 @@ test.describe("filter mode", () => {
     await expect(bug).toHaveAttribute("title", "bug (excluded: click to clear)");
   });
 
+  // console#121: no node here is claimed or p0, and none is a spike.
+  test("State and Priority offer every value, a 0 count dimmed yet clickable", async ({ page }) => {
+    await visit(page, "?filter=1");
+    const claimed = page.getByTestId("filter-state-claimed");
+    const p0 = page.getByTestId("filter-priority-p0");
+    for (const chip of [claimed, p0]) {
+      await expect(chip).toBeVisible();
+      await expect(chip).toHaveText(/0$/);
+      await expect(chip).toHaveAttribute("data-empty", "true");
+    }
+    await expect(page.getByTestId(/^filter-state-/)).toHaveCount(7);
+    await expect(page.getByTestId(/^filter-priority-/)).toHaveCount(5);
+    // A carried value reads as it did.
+    await expect(page.getByTestId("filter-state-ready")).not.toHaveAttribute("data-empty");
+
+    await claimed.click();
+    await expect(page).toHaveURL(/[?&]state=claimed(&|$)/);
+    await expect(claimed).toHaveAttribute("data-mode", "include");
+    await expect(page.getByTestId("filter-count")).toHaveText(/^0 of \d+ drawn match/);
+    await expectDims(page, [], all());
+  });
+
+  test("Kind offers task, bug, spike and chore even with no node of that kind", async ({ page }) => {
+    await visit(page, "?filter=1");
+    for (const k of ["task", "bug", "spike", "chore"]) await expect(page.getByTestId(`filter-kind-${k}`)).toBeVisible();
+    await expect(page.getByTestId("filter-kind-spike")).toHaveAccessibleName(/^spike, 0 nodes, /);
+    await expect(page.getByTestId("filter-kind-spike")).toHaveAttribute("data-empty", "true");
+    await expect(page.getByTestId("filter-kind-bug")).toHaveAccessibleName(/^bug, 2 nodes, /);
+  });
+
   test("each chip names its state to assistive technology", async ({ page }) => {
     await visit(page, "?filter=1");
     const bug = page.getByTestId("filter-kind-bug");
@@ -5312,11 +5342,11 @@ test.describe("filter groups", () => {
     await visit(page, "&kind=bug");
     await expect(group(page, "kind")).toHaveAttribute("data-folded", "false");
     await expect(group(page, "kind").getByTestId("filter-kind-bug")).toBeVisible();
-    await expect(summary(page, "kind")).toHaveText("· 2 · 1 included");
+    await expect(summary(page, "kind")).toHaveText("· 4 · 1 included");
 
     await toggle(page, "kind").click();
     await expect(group(page, "kind").getByTestId("filter-kind-bug")).toBeHidden();
-    await expect(summary(page, "kind")).toHaveText("· 2 · 1 included");
+    await expect(summary(page, "kind")).toHaveText("· 4 · 1 included");
     await toggle(page, "labels").click();
     await expect(chips(page, "labels").first()).toBeVisible();
 
