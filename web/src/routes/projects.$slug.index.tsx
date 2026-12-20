@@ -361,6 +361,26 @@ function ProjectPage() {
   const view = [slug, focus, search.up, search.down, search.closed, search.isolated, search.flat].join("|");
 
   const set = (patch: Partial<Search>) => void navigate({ search: (s) => ({ ...s, ...patch }) });
+  // The focused node's panel opens at its first match only for a focus
+  // that arrived in search (following a hit, a link or a reload of one,
+  // Back to one): a search opened over a focus (console#132), or a focus
+  // that turns into a hit as the reader types, is marked but scrolls
+  // nothing, so the panel stays at the text box being typed in. A result's
+  // match line double-clicked asks for the opening, on the focused node
+  // too.
+  const arrivalKey = `${slug}#${focus ?? ""}`;
+  const [arrivedAt, setArrivedAt] = useState(arrivalKey);
+  const [arrivedInSearch, setArrivedInSearch] = useState(open);
+  if (arrivedAt !== arrivalKey) {
+    setArrivedAt(arrivalKey);
+    setArrivedInSearch(open);
+  }
+  // The reader's first change to the search (an explicit open, typing, a
+  // toggle, a facet, reset) spends the arrival's opening: editing never
+  // scrolls the panel, whether or not the node was a hit before. Back to a
+  // search on the same focus then opens nothing either; another focus, or
+  // a reload, arrives again.
+  const spendArrival = () => setArrivedInSearch(false);
   // Focusing a node in filter mode keeps the search open, filter and all
   // (console#125): the canvas draws the focus's neighborhood with the
   // filter applied inside it, and the panel shows the search folded above
@@ -371,7 +391,8 @@ function ProjectPage() {
   // Where the reader asked the match to open (a result's body or comment
   // line) is kept only for a hit of the whole filter: a highlight marks a
   // hit (console#84).
-  const focusNumber = (n: number | undefined, at?: MatchedIn) =>
+  const focusNumber = (n: number | undefined, at?: MatchedIn) => {
+    if (at) setArrivedInSearch(true);
     void flushText().then(() =>
       navigate({
         search: (s) => {
@@ -390,6 +411,7 @@ function ProjectPage() {
         },
       }),
     );
+  };
   const focusOn = (id: string | undefined, at?: MatchedIn) => {
     const n = id ? graph?.nodes.get(id) : undefined;
     focusNumber(n ? Number(n.number) : undefined, at);
@@ -451,6 +473,7 @@ function ProjectPage() {
       if (edit) editFilter(edit);
       return;
     }
+    spendArrival();
     // A filter the address already applies (a shared link) is kept; with
     // none, the search starts empty: closing cleared the last one
     // (console#126), and Back is the way to it.
@@ -488,7 +511,8 @@ function ProjectPage() {
   };
   // Changes the filter from the address as it stands when the navigation
   // runs, so a debounced text change never undoes a click made meanwhile.
-  const editFilter = (edit: (f: GraphFilter) => void, replace = false) =>
+  const editFilter = (edit: (f: GraphFilter) => void, replace = false) => {
+    spendArrival();
     void navigate({
       replace,
       search: (s) => {
@@ -497,6 +521,7 @@ function ProjectPage() {
         return { ...withoutFilterParams(s), filter: true, ...filterToSearch(f) };
       },
     });
+  };
   // "/" opens filter mode and puts the cursor in its text box (not while
   // typing elsewhere); Escape closes it. Cmd/Ctrl+F stays the browser's.
   const keys = useRef<(e: KeyboardEvent) => void>(undefined);
@@ -516,14 +541,20 @@ function ProjectPage() {
   // A focus in search folds the search to its header (console#125), over
   // the stored fold, which it leaves alone: the reader may unfold it for
   // this focus, and another focus folds it again. Without a focus, the
-  // stored fold applies.
+  // stored fold applies, except that a focus cleared while its search was
+  // unfolded leaves it unfolded (console#132): the reader may be typing in
+  // it. That lasts until the search closes, another node is focused, or
+  // the reader folds it, and the stored fold is never written.
   const foldKey = `${slug}#${search.focus ?? ""}`;
   const [unfolded, setUnfolded] = useState(false);
   const [unfoldedAt, setUnfoldedAt] = useState(foldKey);
+  const [carried, setCarried] = useState(false);
   if (unfoldedAt !== foldKey) {
     setUnfoldedAt(foldKey);
+    setCarried(open && !search.focus && unfoldedAt.startsWith(`${slug}#`) && (unfolded || carried));
     setUnfolded(false);
   }
+  if (carried && !open) setCarried(false);
   const searchFold: [boolean, () => void] | undefined = open && focusNode ? [!unfolded, () => setUnfolded((u) => !u)] : undefined;
   // The search's sticky header, measured: the results' headings and a
   // focused node's sticky parts stick below it (console#125). Rounded down,
@@ -544,18 +575,6 @@ function ProjectPage() {
   }, []);
   // The focused node's panel highlights the live search (console#125), and
   // only on a hit of the whole filter, as everywhere (console#84).
-  // It opens at the first match only for a focus that arrived in search
-  // (following a hit, a link or a reload of one, Back to one): a search
-  // opened over a focus (console#132), or a focus that turns into a hit as
-  // the reader types, is marked but scrolls nothing, so the panel stays at
-  // the text box being typed in.
-  const arrivalKey = `${slug}#${focus ?? ""}`;
-  const [arrivedAt, setArrivedAt] = useState(arrivalKey);
-  const [arrivedInSearch, setArrivedInSearch] = useState(open);
-  if (arrivedAt !== arrivalKey) {
-    setArrivedAt(arrivalKey);
-    setArrivedInSearch(open);
-  }
   const query = (search.q ?? "").trim() !== "" ? search.q : undefined;
   const panelSearch: PanelSearch | undefined =
     open && query && focus && lit?.hits.has(focus)
@@ -685,22 +704,26 @@ function ProjectPage() {
               // No box (display: contents), so the search's header sticks
               // past it, over the focused node's panel too.
               <div className="contents" style={{ "--panel-head": `${searchHead}px` } as CSSProperties}>
-                <FilterPanel
-                  graph={graph}
-                  filter={filter}
-                  hits={lit?.hits.size}
-                  texts={textsState}
-                  drawn={(grouping?.ids ?? ids).size}
-                  textFocus={textFocus}
-                  takeTextFocus={takeText}
-                  pendingText={pendingText}
-                  onEdit={editFilter}
-                  cancelText={cancelText}
-                  onReset={resetFilter}
-                  onClose={closeFilter}
-                  fold={searchFold}
-                  headRef={searchHeadRef}
-                />
+                <CarriedUnfold carried={carried && !searchFold} onEnd={() => setCarried(false)}>
+                  {(carriedFold) => (
+                    <FilterPanel
+                      graph={graph}
+                      filter={filter}
+                      hits={lit?.hits.size}
+                      texts={textsState}
+                      drawn={(grouping?.ids ?? ids).size}
+                      textFocus={textFocus}
+                      takeTextFocus={takeText}
+                      pendingText={pendingText}
+                      onEdit={editFilter}
+                      cancelText={cancelText}
+                      onReset={resetFilter}
+                      onClose={closeFilter}
+                      fold={searchFold ?? carriedFold}
+                      headRef={searchHeadRef}
+                    />
+                  )}
+                </CarriedUnfold>
                 {lit && hidden && !searchFold?.[0] && (
                   <Section id="results" title={matchesTitle(lit.hits.size + hidden.done.length + hidden.unconnected.length + hidden.both.length)}>
                     <FilterResults
@@ -1199,6 +1222,15 @@ const openingIn: Partial<Record<PanelTab, string>> = {
   result: '[data-testid="node-result"]',
   comments: '[data-testid="comment-body"]',
 };
+
+// The search unfolded past its focus (console#132), read inside
+// CollapsedSections, where the stored fold lives: shown unfolded while the
+// stored fold is folded, and folding it ends the carry, leaving the stored
+// fold to show. With the stored fold unfolded, there is nothing to carry.
+function CarriedUnfold({ carried, onEnd, children }: { carried: boolean; onEnd: () => void; children: (fold?: [boolean, () => void]) => ReactNode }) {
+  const [folded] = useCollapsed("filter");
+  return children(carried && folded ? [false, onEnd] : undefined);
+}
 
 // The live search, while the focused node is one of its hits, for its
 // panel to highlight (console#85, console#125): the text and its toggles.

@@ -3562,10 +3562,6 @@ test.describe("search stays open while following a hit", () => {
   });
 });
 
-// The filter's camera (console#65), in a project of its own: a chain long
-// enough that zooming into one end hides the other.
-//   alpha ─► beta s ─► gamma si ─► delta ─► epsilon ─► zeta six ─► omega (dropped)
-// alpha is labeled left, zeta six right.
 test.describe("opening search keeps the focus (console#132)", () => {
   let project = "";
   const p = {} as Record<"epic" | "k1" | "k2" | "far" | "heron", Filed>;
@@ -3590,6 +3586,16 @@ test.describe("opening search keeps the focus (console#132)", () => {
   const drawn = (page: Page) => page.locator(".react-flow__node").evaluateAll((els) => els.map((e) => e.getAttribute("data-id")).sort());
   const viewport = (page: Page) => page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
   const dim = (page: Page, x: Filed) => card(page, x).locator("[data-dimmed]").first();
+  const scrollTop = (page: Page) => page.getByTestId("graph-panel").evaluate((el) => el.scrollTop);
+  const marks = (page: Page) =>
+    page.evaluate(() => [...(CSS.highlights.get("panel-search") ?? [])].map((r) => (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid")));
+  // The panel stayed at the text box: nothing scrolled, given time to.
+  const stayedAtText = async (page: Page) => {
+    await page.waitForTimeout(500);
+    expect(await scrollTop(page)).toBe(0);
+    await expect(page.getByTestId("filter-text")).toBeInViewport();
+  };
+  const childTwo = (page: Page) => page.getByTestId("filter-result").filter({ hasText: "child two" });
   const focusEpic = async (page: Page) => {
     await page.goto(`${state.baseURL}/projects/${project}?focus=${p.epic.number}`);
     await expect(card(page, p.k1)).toBeVisible();
@@ -3646,9 +3652,17 @@ test.describe("opening search keeps the focus (console#132)", () => {
   });
 
   test("The unfold is this focus's: the stored fold is left alone, and following a hit to another node folds the search again", async ({ page }) => {
+    // This device's stored fold: folded, so writing it would show.
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem("seeded")) {
+        localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["filter"]));
+        sessionStorage.setItem("seeded", "1");
+      }
+    });
     await focusEpic(page);
     const folds = () => page.evaluate(() => JSON.parse(localStorage.getItem("steading.graph.collapsedSections") ?? "[]") as string[]);
     const stored = await folds();
+    expect(stored).toContain("filter");
     await page.keyboard.press("/");
     await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
     expect(await folds()).toEqual(stored);
@@ -3676,6 +3690,67 @@ test.describe("opening search keeps the focus (console#132)", () => {
     await expect(page.getByTestId("filter-text")).toBeFocused();
   });
 
+  test("Reopening search over a focus that arrived in search doesn't scroll the panel either", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=child`);
+    await childTwo(page).dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.k2.number}(&|$)`));
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.type("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect.poll(() => marks(page)).toEqual(["node-body"]);
+    await stayedAtText(page);
+  });
+
+  test("A focus that arrived in search stops being a hit and turns into one again as the reader types: the panel doesn't scroll", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=child`);
+    await childTwo(page).dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.k2.number}(&|$)`));
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await searchToggle(page).click();
+    await page.getByTestId("filter-text").fill("heron");
+    await expect(page).toHaveURL(/[?&]q=heron/);
+    await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "true");
+    await page.getByTestId("filter-text").fill("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect.poll(() => marks(page)).toEqual(["node-body"]);
+    await stayedAtText(page);
+  });
+
+  test("Turning Body on in a search a focus arrived in, so the focused node turns into a hit, doesn't scroll the panel", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}&filter=1&q=quince&qBody=false`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "true");
+    await searchToggle(page).click();
+    await page.getByTestId("filter-text-body").check();
+    await expect(page).not.toHaveURL(/qBody=/);
+    await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "false");
+    await expect.poll(() => marks(page)).toEqual(["node-body"]);
+    await page.waitForTimeout(500);
+    expect(await scrollTop(page)).toBe(0);
+  });
+
+  test("Double-clicking the focused node's own body line in the results opens the panel at that match", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("/");
+    await page.keyboard.type("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect(page).toHaveURL(/[?&]hlIn=body/);
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+    const inView = await page.evaluate(() => {
+      const r = [...(CSS.highlights.get("panel-search") ?? [])][0] as Range | undefined;
+      const panel = document.querySelector('[data-testid="graph-panel"]')!.getBoundingClientRect();
+      const box = r?.getBoundingClientRect();
+      return box ? box.top >= panel.top && box.bottom <= panel.bottom : false;
+    });
+    expect(inView).toBe(true);
+  });
+
   test("Without a focus, opening shows the search over the whole project, as before", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}`);
     await expect(card(page, p.far)).toBeVisible();
@@ -3699,8 +3774,50 @@ test.describe("opening search keeps the focus (console#132)", () => {
     await expect(dim(page, p.far)).toHaveAttribute("data-dimmed", "false");
     await expect(dim(page, p.heron)).toHaveAttribute("data-dimmed", "true");
   });
+
+  test("With this device's stored fold folded, clearing the focus leaves the search unfolded until the reader folds it, and writes nothing", async ({ page }) => {
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem("seeded")) {
+        localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["filter"]));
+        sessionStorage.setItem("seeded", "1");
+      }
+    });
+    const folds = () => page.evaluate(() => JSON.parse(localStorage.getItem("steading.graph.collapsedSections") ?? "[]") as string[]);
+    await focusEpic(page);
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await page.getByTestId("graph-panel").getByRole("button", { name: /clear focus/ }).click();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+    await expect(page.getByTestId("filter-text")).toHaveValue("otter");
+    expect(await folds()).toContain("filter");
+    // Folding it ends the carry: the stored fold shows, still unwritten.
+    await searchToggle(page).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    expect(await folds()).toContain("filter");
+  });
+
+  test("Clicking the focused card while searching clears the focus and shows the search over the whole project", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k1.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await card(page, p.k1).click();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await expect(card(page, p.far)).toBeVisible();
+    await expect(dim(page, p.far)).toHaveAttribute("data-dimmed", "false");
+    await expect(dim(page, p.heron)).toHaveAttribute("data-dimmed", "true");
+  });
 });
 
+// The filter's camera (console#65), in a project of its own: a chain long
+// enough that zooming into one end hides the other.
+//   alpha ─► beta s ─► gamma si ─► delta ─► epsilon ─► zeta six ─► omega (dropped)
+// alpha is labeled left, zeta six right.
 test.describe("fit to hits", () => {
   const titles = ["alpha", "beta s", "gamma si", "delta", "epsilon", "zeta six", "omega, dropped"];
   let project = "";
