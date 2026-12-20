@@ -3205,6 +3205,9 @@ test.describe("search stays open while following a hit", () => {
       ["otter lead", "badger", "otter middle", "ferret", "heron", "otter far"],
       [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]],
     ));
+    // A body long enough for the panel to scroll well past its header.
+    const body = ["An otter in the body.", ...Array.from({ length: 40 }, (_, i) => `Filler paragraph ${i + 1}, nothing to find here.`)].join("\n\n");
+    skift(["update", n[2].reference, "--body", body, "-p", project]);
   });
   const [lead, badger, middle, , heron, far] = [0, 1, 2, 3, 4, 5].map((i) => () => n[i]);
   const search = (page: Page, q = "q=otter") => page.goto(`${state.baseURL}/projects/${project}?filter=1&${q}`);
@@ -3231,7 +3234,7 @@ test.describe("search stays open while following a hit", () => {
     await expect(page.getByTestId("filter-count")).toHaveText("2 of 5 drawn match");
     await expect(page.getByTestId("filter-results")).toHaveCount(0);
     await expect(page.getByTestId("node-title")).toHaveText(title);
-    const [head, detail] = await Promise.all([filterPanel(page).boundingBox(), page.getByTestId("node-detail").boundingBox()]);
+    const [head, detail] = await Promise.all([page.getByTestId("filter-head").boundingBox(), page.getByTestId("node-detail").boundingBox()]);
     expect(detail!.y).toBeGreaterThanOrEqual(head!.y + head!.height - 1);
     await expect.poll(() => panelMarks(page)).toEqual([{ text: "otter", in: "node-title" }]);
   }
@@ -3356,6 +3359,27 @@ test.describe("search stays open while following a hit", () => {
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${middle().number}(&|$)`));
     await expect(page.getByTestId("node-title")).toHaveText("otter middle");
     await expect(filterPanel(page)).toBeVisible();
+  });
+
+  test("the search's header sticks at the panel's top, the results heading and the focused node's header below it with no seam, a divider between search and node", async ({ page }) => {
+    await search(page);
+    await card(page, middle()).click();
+    await expect(page.getByTestId("search-focus-divider")).toBeVisible();
+    await searchToggle(page).click();
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+    // The results heading sticks just under the search's header.
+    const headHeight = Math.floor((await page.getByTestId("filter-head").boundingBox())!.height);
+    await expect(page.locator('[data-testid="section-heading"][data-section="results"]')).toHaveCSS("top", `${headHeight}px`);
+    // Scrolled deep into the body: the search's header at the panel's top,
+    // the node's name right under it, the rest of its header right under that.
+    await panel(page).evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+    await expect.poll(() => panel(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(300);
+    const [p, head, name, more] = await Promise.all(["graph-panel", "filter-head", "node-detail", "node-detail-more"].map(async (id) => (await page.getByTestId(id).boundingBox())!));
+    expect(Math.abs(head.y - p.y)).toBeLessThan(1);
+    expect(name.y).toBeLessThanOrEqual(head.y + head.height);
+    expect(name.y).toBeGreaterThanOrEqual(head.y + head.height - 1);
+    expect(more.y).toBeLessThanOrEqual(name.y + name.height);
+    expect(more.y).toBeGreaterThan(name.y);
   });
 
   test('"/" while a node is focused in search unfolds the search with the cursor in its text box', async ({ page }) => {

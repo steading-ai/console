@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
 import { Search as SearchIcon } from "lucide-react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Switcher, type SwitcherItem } from "@/components/ui/Switcher";
@@ -514,6 +514,23 @@ function ProjectPage() {
     setUnfolded(false);
   }
   const searchFold: [boolean, () => void] | undefined = open && focusNode ? [!unfolded, () => setUnfolded((u) => !u)] : undefined;
+  // The search's sticky header, measured: the results' headings and a
+  // focused node's sticky parts stick below it (console#125). Rounded down,
+  // as every sticky offset in the panel is, so the next sticky part tucks
+  // under a fraction of a pixel rather than leaving a seam that what
+  // scrolls beneath shows through.
+  const [searchHead, setSearchHead] = useState(0);
+  const searchHeadRef = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const measure = () => setSearchHead(Math.floor(el.getBoundingClientRect().height));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el, { box: "border-box" });
+    return () => {
+      ro.disconnect();
+      setSearchHead(0);
+    };
+  }, []);
   // The focused node's panel highlights the live search (console#125), and
   // only on a hit of the whole filter, as everywhere (console#84).
   const query = (search.q ?? "").trim() !== "" ? search.q : undefined;
@@ -642,7 +659,9 @@ function ProjectPage() {
             <CollapsedSections>
             <RowPreview.Provider value={rowPreview}>
             {open && (
-              <>
+              // No box (display: contents), so the search's header sticks
+              // past it, over the focused node's panel too.
+              <div className="contents" style={{ "--panel-head": `${searchHead}px` } as CSSProperties}>
                 <FilterPanel
                   graph={graph}
                   filter={filter}
@@ -657,6 +676,7 @@ function ProjectPage() {
                   onReset={resetFilter}
                   onClose={closeFilter}
                   fold={searchFold}
+                  headRef={searchHeadRef}
                 />
                 {lit && hidden && !searchFold?.[0] && (
                   <Section id="results" title={matchesTitle(lit.hits.size + hidden.done.length + hidden.unconnected.length + hidden.both.length)}>
@@ -678,7 +698,9 @@ function ProjectPage() {
                     />
                   </Section>
                 )}
-              </>
+                {/* Where the search ends and the focused node begins. */}
+                {focusNode && <div data-testid="search-focus-divider" className="h-2 border-b border-border bg-surface-3" />}
+              </div>
             )}
             {focusNode ? (
               <FocusPanel
@@ -689,6 +711,7 @@ function ProjectPage() {
                 search={panelSearch}
                 tab={search.nodeTab}
                 onTab={setTab}
+                top={open ? searchHead : 0}
               />
             ) : (
               !open && <SummaryPanel graph={graph} shown={(grouping?.ids ?? ids).size} onFocus={focusOn} />
@@ -1084,7 +1107,14 @@ function HeldList({
 // headLayout (stickyHead.ts): clamped when tall, and only the name sticking
 // when compact. Measured afresh for each node, since the panel stays
 // mounted as the focus moves.
-function useNodeHead(nodeId: string) {
+// `top`: where the header sticks, below the search's sticky header when a
+// search is open (console#125). The rest of the header sticks at the
+// name's height rounded down, so it tucks under the name's clear bottom
+// border by a fraction of a pixel instead of leaving a seam the scrolling
+// body shows through.
+function useNodeHead(nodeId: string, top: number) {
+  const topRef = useRef(top);
+  topRef.current = top;
   const name = useRef<HTMLDivElement>(null);
   const rest = useRef<HTMLDivElement>(null);
   const [sizes, setSizes] = useState({ name: 0, rest: 0 });
@@ -1102,7 +1132,7 @@ function useNodeHead(nodeId: string) {
       }
       setSizes((prev) => (prev.name === now.name && prev.rest === now.rest ? prev : now));
       setLayout((prev) => {
-        const next = headLayout(prev, { ...now, hidden, panel: panel.clientHeight });
+        const next = headLayout(prev, { ...now, hidden, panel: panel.clientHeight - topRef.current });
         return next.tall === prev.tall && next.compact === prev.compact ? prev : next;
       });
     };
@@ -1114,10 +1144,12 @@ function useNodeHead(nodeId: string) {
     ro.observe(panel, { box: "border-box" });
     return () => ro.disconnect();
   }, [nodeId]);
-  // What sticks at the top: the name, and the rest unless compact.
-  const height = layout.compact ? sizes.name : sizes.name + sizes.rest;
+  // What sticks at the top, from the panel's top: anything above (`top`),
+  // the name, and the rest unless compact.
+  const height = top + (layout.compact ? sizes.name : Math.floor(sizes.name) + sizes.rest);
   const style = {
-    "--head-name": `${sizes.name}px`,
+    "--head-top": `${top}px`,
+    "--head-name": `${top + Math.floor(sizes.name)}px`,
     "--panel-head": `${height}px`,
   } as CSSProperties;
   return { name, rest, style, height, ...layout };
@@ -1189,6 +1221,7 @@ function FocusPanel({
   search,
   tab,
   onTab,
+  top = 0,
 }: {
   graph: ProjectGraph;
   node: Node;
@@ -1197,6 +1230,8 @@ function FocusPanel({
   search?: PanelSearch;
   tab?: PanelTab;
   onTab: (tab: PanelTab, picked?: boolean) => void;
+  // The height of what sticks above it: the search's header (console#125).
+  top?: number;
 }) {
   const state = nodeState(node);
   const parent = node.parentId ? graph.nodes.get(node.parentId) : undefined;
@@ -1237,7 +1272,7 @@ function FocusPanel({
     "comments",
   ];
   const comments = detail.data?.comments ?? [];
-  const head = useNodeHead(node.id);
+  const head = useNodeHead(node.id, top);
   const { tall, compact } = head;
   // Highlights only a hit, as everywhere (highlightsNode): the route passes
   // the live search only while the node is a hit of the whole filter
@@ -1247,6 +1282,8 @@ function FocusPanel({
   // marked per the same toggles; the reference whole when a term names the
   // node. One match serves the highlight and the opening below.
   const panel = useRef<HTMLDivElement>(null);
+  const topRef = useRef(top);
+  topRef.current = top;
   const match = useMemo(
     () => (search ? textMatches(full, search.query, { body: search.body, comments: search.comments ? comments : undefined }) : undefined),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1319,7 +1356,7 @@ function FocusPanel({
   useLayoutEffect(() => {
     const el = strip.current;
     if (!el) return;
-    const measure = () => setStripHeight(el.getBoundingClientRect().height);
+    const measure = () => setStripHeight(Math.floor(el.getBoundingClientRect().height));
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el, { box: "border-box" });
@@ -1373,7 +1410,7 @@ function FocusPanel({
     }
     if (!hit || !at || at.closest('[data-testid="node-detail"]')) return;
     const go = () => {
-      let margin = 0;
+      let margin = topRef.current;
       for (const el of root.querySelectorAll<HTMLElement>('[data-testid="node-detail"], [data-testid="node-detail-more"], [data-testid="panel-tab-strip"]'))
         if (getComputedStyle(el).position === "sticky") margin += el.getBoundingClientRect().height;
       margin += at.closest("section")?.querySelector("header")?.getBoundingClientRect().height ?? 0;
@@ -1403,7 +1440,10 @@ function FocusPanel({
         ref={head.name}
         // The same size in both modes, so going compact moves nothing: only
         // the line under it shows, once it is pinned on its own.
-        className={cn("sticky top-0 z-20 border-b bg-surface px-4 pt-3 pb-2", compact ? "border-border" : "border-transparent")}
+        // Unless compact, a line of the panel's color just under it covers
+        // any seam the compositor's rounding opens above the rest.
+        className={cn("sticky z-20 border-b bg-surface px-4 pt-3 pb-2", compact ? "border-border" : "border-transparent shadow-[0_1px_0_var(--color-surface)]")}
+        style={{ top: "var(--head-top)" }}
         data-testid="node-detail"
         data-loaded={detail.isSuccess ? "true" : "false"}
         data-tall={tall}
