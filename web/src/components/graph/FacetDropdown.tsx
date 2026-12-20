@@ -386,7 +386,8 @@ export function FacetChips<T extends string | number>({
               data-chip-toggle
               data-mode={mode}
               onClick={() => onSet(o.value, mode === "include" ? "exclude" : "include")}
-              title={mode === "include" ? "included: click to exclude" : "excluded: click to include"}
+              // The whole name too, as a long one (an epic's title) is cut.
+              title={`${o.label} (${mode === "include" ? "included: click to exclude" : "excluded: click to include"})`}
               aria-label={`${o.label}, ${nodes(o.count)}, ${modeName[mode]}`}
               aria-pressed={mode === "include" ? true : "mixed"}
               className="flex min-w-0 items-center gap-1 py-0.5 pl-1.5"

@@ -2452,6 +2452,45 @@ test.describe("filter mode", () => {
     expect(params).toEqual(["filter"]);
   });
 
+  // console#128: Epic picks from the Labels dropdown, by number or title.
+  const epicInput = (page: Page) => page.getByTestId("filter-epic-input");
+  const epicOption = (page: Page) => page.getByTestId("filter-epic-list").locator(`[data-value="${f.epic.number}"]`);
+  const epicOptions = (page: Page) => page.getByTestId("filter-epic-list").getByRole("option").evaluateAll((els) => els.map((e) => e.getAttribute("data-value")));
+
+  test("Epic: typing its title or number lists it; picking it writes epic=N and shows its chip, whose X clears it", async ({ page }) => {
+    await visit(page, "?filter=1");
+    const name = `#${f.epic.number} filter epic`;
+    await epicInput(page).click();
+    await epicInput(page).fill("filter");
+    await expect.poll(() => epicOptions(page)).toEqual([String(f.epic.number)]);
+    await expect(epicOption(page)).toHaveAttribute("aria-label", `${name}, 2 nodes, not filtered`);
+    await expect(epicOption(page)).toContainText(name);
+    await epicInput(page).fill(`#${f.epic.number}`);
+    await expect.poll(() => epicOptions(page)).toEqual([String(f.epic.number)]);
+    await epicOption(page).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]epic=${f.epic.number}(&|$)`));
+    await epicInput(page).press("Escape");
+    const chip = page.getByTestId("filter-epic-chips").getByTestId(`filter-epic-chip-${f.epic.number}`);
+    await expect(chip).toContainText(name);
+    await expect(chip).toHaveAttribute("data-mode", "include");
+    await expectDims(page, [f.epic, f.b, f.c], [f.a, f.d]);
+    await page.getByRole("button", { name: `Remove epic ${name}` }).click();
+    await expect(page).not.toHaveURL(/[?&]epic=/);
+    await expect(page.getByTestId("filter-epic-chips")).toHaveCount(0);
+    await expectDims(page, all(), []);
+  });
+
+  test("Epic: an option's exclude control writes epic=-N, and the epic and everything under it dim", async ({ page }) => {
+    await visit(page, "?filter=1");
+    await epicInput(page).click();
+    await epicOption(page).getByTestId("filter-epic-exclude").click();
+    await expect(page).toHaveURL(new RegExp(`[?&]epic=-${f.epic.number}(&|$)`));
+    await expect(epicOption(page)).toHaveAttribute("data-mode", "exclude");
+    await epicInput(page).press("Escape");
+    await expect(page.getByTestId(`filter-epic-chip-${f.epic.number}`)).toHaveAttribute("data-mode", "exclude");
+    await expectDims(page, [f.a, f.d], [f.epic, f.b, f.c]);
+  });
+
   test("typing searches titles, reaching the URL without adding history", async ({ page }) => {
     await visit(page, "?filter=1");
     const length = await page.evaluate(() => history.length);
@@ -5631,37 +5670,32 @@ test.describe("filter groups", () => {
     await expect(page).not.toHaveURL(/fold|collapse/);
   });
 
-  test("epics, a line each, show their three most used, by number, then +N more, from four epics up, without starting folded", async ({ page }) => {
-    // Its own project: five epics with 1, 3, 1, 2 and 1 children.
+  test("epics are all listed, no cut, and a long title is cut short in its option and chip, whole in the tooltip", async ({ page }) => {
+    // Its own project: five epics, the last with a long title.
     const ep = `${slug}-groups-epics`;
     skift(["project", "create", ep, "--slug", ep]);
     const epics = [1, 3, 1, 2, 1].map((kids, i) => {
-      const epic = create(`epic ${i + 1}`, undefined, ep);
+      const epic = create(i === 4 ? longTitle("epic 5") : `epic ${i + 1}`, undefined, ep);
       for (let k = 0; k < kids; k++) create(`child ${k + 1} of epic ${i + 1}`, epic, ep);
       return epic;
     });
-    const chip = (e: Filed) => group(page, "epic").getByTestId(`filter-epic-${e.number}`);
-    const shownEpics = () => group(page, "epic").locator('[data-testid^="filter-epic-"]:not([data-testid$="--all"]):not([hidden] *)');
-
-    await page.goto(`${state.baseURL}/projects/${ep}?filter=1&closed=1&isolated=1`);
-    await expect(group(page, "epic")).toHaveAttribute("data-folded", "false");
-    await expect(summary(page, "epic")).toHaveText("· 5");
-    // The three most used: epic 2 (3), epic 4 (2), then epic 1, the first
-    // of the ones. They read by number, as all five do once shown.
-    const shownIds = () => shownEpics().evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
-    await expect(shownEpics()).toHaveCount(3);
-    expect(await shownIds()).toEqual([epics[0], epics[1], epics[3]].map((e) => `filter-epic-${e.number}`));
-    await expect(group(page, "epic").getByTestId("filter-epic--all")).toHaveText("+2 more");
-    await group(page, "epic").getByTestId("filter-epic--all").click();
-    await expect(shownEpics()).toHaveCount(5);
-    expect(await shownIds()).toEqual(epics.map((e) => `filter-epic-${e.number}`));
-
-    // A chosen epic past the three still shows.
+    const long = `#${epics[4].number} ${longTitle("epic 5")}`;
     await page.goto(`${state.baseURL}/projects/${ep}?filter=1&closed=1&isolated=1&epic=${epics[4].number}`);
-    await group(page, "epic").getByTestId("filter-epic--all").click();
-    await expect(shownEpics()).toHaveCount(4);
-    await expect(chip(epics[4])).toHaveAttribute("data-mode", "include");
-    await expect(group(page, "epic").getByTestId("filter-epic--all")).toHaveText("+1 more");
+    await expect(group(page, "epic")).toHaveAttribute("data-folded", "false");
+    await expect(summary(page, "epic")).toHaveText("· 5 · 1 included");
+    await expect(group(page, "epic").getByTestId("filter-epic--all")).toHaveCount(0);
+    // The chip: cut short inside the panel, the whole title on hover.
+    const chip = group(page, "epic").getByTestId(`filter-epic-chip-${epics[4].number}`);
+    await expect(chip).toHaveAttribute("title", `${long} (included: click to exclude)`);
+    expect(await chip.locator(".truncate").evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    await expectWithin(chip, '[data-testid="filter-group-epic"]', "epic chip");
+    // The list: every epic, by number, the long one cut short as well.
+    await page.getByTestId("filter-epic-input").click();
+    const opts = page.getByTestId("filter-epic-list").getByRole("option");
+    expect(await opts.evaluateAll((els) => els.map((e) => e.getAttribute("data-value")))).toEqual(epics.map((e) => String(e.number)));
+    const option = opts.filter({ has: page.locator(`[title="${long}"]`) });
+    await expect(option).toHaveAttribute("data-value", String(epics[4].number));
+    expect(await option.locator(".truncate").evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
   });
 
   test("a folded group's chips, and those past its cutoff, are still found by find-in-page, which shows them in place", async ({ page }) => {
@@ -5697,31 +5731,6 @@ test.describe("filter groups", () => {
     // The match is still the element the browser found, where it was.
     expect(await k10.evaluate((chip) => chip === (window as unknown as { __found: Element }).__found)).toBe(true);
     await expect(k10).toBeVisible();
-  });
-
-  test("a match past the cutoff of a group that is open shows it all, and doesn't record a fold the reader never chose", async ({ page }) => {
-    // Five epics: open (it folds only past 12), but cut at three.
-    const fp2 = `${slug}-groups-epic-find`;
-    skift(["project", "create", fp2, "--slug", fp2]);
-    const epics = [3, 2, 1, 1, 1].map((kids, i) => {
-      const epic = create(`found epic ${i + 1}`, undefined, fp2);
-      for (let k = 0; k < kids; k++) create(`child ${k + 1} of found epic ${i + 1}`, epic, fp2);
-      return epic;
-    });
-    await page.goto(`${state.baseURL}/projects/${fp2}?filter=1&closed=1&isolated=1`);
-    const last = group(page, "epic").getByTestId(`filter-epic-${epics[4].number}`);
-    await expect(group(page, "epic")).toHaveAttribute("data-folded", "false");
-    await expect(last).toBeHidden();
-    await last.evaluate((chip) => {
-      for (let el: Element | null = chip; el; el = el.parentElement) {
-        if (el.getAttribute("hidden") !== "until-found") continue;
-        el.dispatchEvent(new Event("beforematch", { bubbles: true }));
-        el.removeAttribute("hidden");
-      }
-    });
-    await expect(last).toBeVisible();
-    await expect(group(page, "epic").getByTestId("filter-epic--all")).toHaveText("fewer");
-    expect(JSON.parse((await page.evaluate(() => localStorage.getItem("steading.graph.filterGroup.epic")))!)).toEqual({ all: true });
   });
 
   test("the +N more control keeps keyboard focus and says whether it has shown all", async ({ page }) => {

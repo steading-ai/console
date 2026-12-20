@@ -27,10 +27,6 @@ const TEXT_DEBOUNCE_MS = 300;
 // collapsed until this device's user opens it, and open, it shows this
 // many chips, the most used first, plus a "+N more" that shows the rest.
 export const LONG_GROUP = 12;
-// Epic chips name the epic's title, so each takes a line of its own: the
-// group shows its three most used, then "+N more", from four epics up.
-// It still starts folded only past LONG_GROUP.
-const SHOWN_EPICS = 3;
 
 interface Option<T> {
   value: T;
@@ -228,7 +224,19 @@ function FilterPanelBody({ graph, filter, hits, drawn, comments, textFocus, take
         {facets.map(
           ({ key, title, options: opts, icon }) =>
             opts.length > 0 &&
-            (key === "labels" ? (
+            (key === "epic" ? (
+              // Epics pick from the Labels dropdown (console#128): an epic
+              // reads "#10 its title", and typing either part finds it.
+              <DropdownGroup
+                key={key}
+                id={key}
+                title={title}
+                noun={{ one: "epic", many: "epics" }}
+                options={opts as Option<number>[]}
+                facet={filter.epic}
+                onSet={(v, mode) => onEdit((f) => setMode(f.epic, v, mode))}
+              />
+            ) : key === "labels" ? (
               <DropdownGroup
                 key={key}
                 id={key}
@@ -408,8 +416,7 @@ function useGroupView(id: string, long: boolean) {
 }
 
 // One facet's chips, in the facet's order. Long, it starts folded. Past its
-// cutoff (LONG_GROUP, or SHOWN_EPICS for epics), it shows that many of its
-// most used values, and every chosen one wherever it ranks, then "+N more".
+// cutoff, LONG_GROUP, it shows that many of its most used values, and every chosen one wherever it ranks, then "+N more".
 // Its heading counts the values, and how many are included and excluded,
 // so a folded group never hides an active filter.
 function ChipGroup({
@@ -432,21 +439,19 @@ function ChipGroup({
   const long = opts.length > LONG_GROUP;
   const view = useGroupView(id, long);
   const { all, showAll } = view;
-  // How many chips it shows before "+N more".
-  const cutoff = id === "epic" ? SHOWN_EPICS : LONG_GROUP;
-  const cut = opts.length > cutoff;
+  const cut = long;
   const included = facet.include.length;
   const excluded = facet.exclude.length;
   const summary = [String(opts.length), included > 0 && `${included} included`, excluded > 0 && `${excluded} excluded`].filter(Boolean).join(" · ");
   // Past its cutoff, use picks which values show: the most used (the
   // facet's own order breaks ties), and every chosen one. They show in the
-  // facet's order (labels by name, epics by number), as all of them do
+  // facet's order (kinds and assignees by name), as all of them do
   // once shown, so a value is found where it reads.
   const chosen = (v: string | number) => facet.include.includes(v) || facet.exclude.includes(v);
   const top = new Set(
     [...opts]
       .sort((a, b) => b.count - a.count)
-      .slice(0, cutoff)
+      .slice(0, LONG_GROUP)
       .map((o) => o.value),
   );
   const inCut = (o: Option<string | number>) => top.has(o.value) || chosen(o.value);
