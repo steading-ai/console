@@ -82,12 +82,17 @@ export interface FilterPanelProps {
   onEdit: (edit: (f: GraphFilter) => void, replace?: boolean) => void;
   onReset: () => void;
   onClose: () => void;
+  // The fold, when the page decides it over the stored one: a node focused
+  // in search folds the search to its header for that focus (console#125),
+  // leaving this device's stored fold as it was.
+  fold?: [boolean, () => void];
 }
 
 // The side panel in filter mode (console#12): the filter's controls, every
 // one of them a view of the address. The results list goes below them.
 export function FilterPanel(props: FilterPanelProps) {
-  const [collapsed, toggle] = useCollapsed("filter");
+  const stored = useCollapsed("filter");
+  const [collapsed, toggle] = props.fold ?? stored;
   const text = useRef<HTMLInputElement>(null);
   // An explicit open ("/" or the button) puts the cursor in the text box,
   // at once so no keystroke is lost; folded, it unfolds first and the

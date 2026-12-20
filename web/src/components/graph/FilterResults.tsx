@@ -25,6 +25,12 @@ export interface FilterResultsProps {
   filter: GraphFilter;
   // The drawn hits, in the canvas's reading order.
   hits: string[];
+  // With a node focused in search (console#125), the hits the search draws
+  // that the focus's neighborhood doesn't: they can't be located, only
+  // focused. `focused` is the focused node's reference, for the line
+  // naming them.
+  outside?: string[];
+  focused?: string;
   // Hits not drawn, by the toggle that keeps each off the canvas.
   hidden: Record<HiddenBy, string[]>;
   // Comments as the route has them: only those read and current (console#13).
@@ -47,13 +53,13 @@ export interface FilterResultsProps {
 // The filter's results (console#64): one row per drawn hit, saying where the
 // text matched. A click centers the canvas on the node without focusing it;
 // a double-click focuses it (console#83), as clicking the card itself does,
-// which leaves filter mode. The double-click's two clicks locate it first,
+// the search kept open (console#125). The double-click's two clicks locate it first,
 // and the focus's own fit takes the camera from there.
-export function FilterResults({ graph, filter, hits, hidden, comments, current, onLocate, onOpen, onHover, onFocusRow, onShow, onReset }: FilterResultsProps) {
+export function FilterResults({ graph, filter, hits, outside = [], focused, hidden, comments, current, onLocate, onOpen, onHover, onFocusRow, onShow, onReset }: FilterResultsProps) {
   return (
     <div data-testid="filter-results" className="flex flex-col">
       {/* With nothing drawn but matches hidden, the hidden lines say it all. */}
-      {hits.length === 0 && hiddenLines.every(({ by }) => hidden[by].length === 0) && (
+      {hits.length === 0 && outside.length === 0 && hiddenLines.every(({ by }) => hidden[by].length === 0) && (
         <p data-testid="filter-results-empty" className="flex items-center gap-2 px-1.5 py-1 text-xs text-faint">
           No matches
           <button data-testid="filter-results-reset" onClick={onReset} className="text-accent hover:underline">
@@ -69,6 +75,21 @@ export function FilterResults({ graph, filter, hits, hidden, comments, current, 
             </div>
           ))}
         </div>
+      )}
+      {outside.length > 0 && (
+        <>
+          <p data-testid="filter-outside" className="mt-1 px-1.5 text-[11px] text-faint">
+            {outside.length} {hits.length > 0 && "more "}
+            {outside.length === 1 ? "node matches but isn't" : "nodes match but aren't"} drawn around {focused ?? "the focus"}. Double-click one to focus it.
+          </p>
+          <div role="list" aria-label="Matches not drawn around the focus" className="flex flex-col">
+            {outside.map((id) => (
+              <div key={id} role="listitem">
+                <Row graph={graph} id={id} filter={filter} comments={comments} current={false} outside onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />
+              </div>
+            ))}
+          </div>
+        </>
       )}
       {hiddenLines.map(({ by, toggle }) => {
         const n = hidden[by].length;
@@ -94,6 +115,7 @@ function Row({
   filter,
   comments,
   current,
+  outside = false,
   onLocate,
   onOpen,
   onHover,
@@ -104,6 +126,8 @@ function Row({
   filter: GraphFilter;
   comments?: ReadonlyMap<string, readonly Comment[]>;
   current: boolean;
+  // Not drawn: a click has nothing to center on.
+  outside?: boolean;
   onLocate: (id: string) => void;
   onOpen: (id: string, where?: MatchedIn) => void;
   onHover: (id: string | undefined) => void;
@@ -119,9 +143,10 @@ function Row({
     <button
       data-testid="filter-result"
       data-reference={n.reference}
+      data-outside={outside || undefined}
       aria-current={current ? "true" : undefined}
-      title="Click to center the canvas on it; double-click to focus it"
-      onClick={() => onLocate(id)}
+      title={outside ? "Not drawn around the focus; double-click to focus it" : "Click to center the canvas on it; double-click to focus it"}
+      onClick={() => !outside && onLocate(id)}
       onDoubleClick={(e) => onOpen(id, (e.target as HTMLElement).closest<HTMLElement>("[data-where]")?.dataset.where as MatchedIn | undefined)}
       onMouseEnter={() => onHover(id)}
       onMouseLeave={() => onHover(undefined)}
@@ -130,7 +155,7 @@ function Row({
       // with the pointer, wherever it goes.
       onFocus={(e) => e.currentTarget.matches(":focus-visible") && onFocusRow(id)}
       onBlur={() => onFocusRow(undefined)}
-      className={cn("flex w-full items-start gap-2 rounded px-1.5 py-1 text-left hover:bg-surface-2", current && "bg-surface-3 hover:bg-surface-3")}
+      className={cn("flex w-full items-start gap-2 rounded px-1.5 py-1 text-left hover:bg-surface-2", current && "bg-surface-3 hover:bg-surface-3", outside && "opacity-60")}
     >
       <StateIcon state={nodeState(n)} className="mt-1" />
       <span className="min-w-0 flex-1">

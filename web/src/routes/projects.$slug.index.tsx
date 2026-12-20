@@ -86,18 +86,12 @@ interface Search extends FilterSearch {
   isolated?: true;
   // Draw nodes loose instead of inside the epics they belong to.
   flat?: true;
-  // The search a node was focused from (console#85): filter mode's text and
-  // its toggles, carried over when a click focuses a node, for the side
-  // panel to highlight. Not a filter: it dims nothing and draws nothing.
-  // Any other focus change, and filter mode, drop it; Back returns to the
-  // filter itself.
-  hl?: string;
-  hlBody?: true;
-  hlComments?: true;
-  // Where the reader asked to open the carried search's match: the body or
+  // A node focused in filter mode keeps the search open (console#125): its
+  // panel highlights the live search's text, and these two say how its
+  // visit opens. Where the reader asked to open at the match: the body or
   // a comment line of a search result, double-clicked (console#108).
   hlIn?: MatchedIn;
-  // The reader picked a tab on this search's visit: the address's tab wins,
+  // The reader picked a tab on this focus's visit: the address's tab wins,
   // and Back or a reload doesn't open at the match again.
   hlSeen?: true;
   // The focused node's panel tab (console#108); Body when left out. Kept
@@ -120,10 +114,6 @@ export const Route = createFileRoute("/projects/$slug/")({
     isolated: flag(s.isolated),
     flat: flag(s.flat),
     filter: flag(s.filter),
-    // Parsed as q is: a numeric or boolean-looking search arrives typed.
-    hl: ["string", "number", "boolean"].includes(typeof s.hl) && String(s.hl).trim() !== "" ? String(s.hl) : undefined,
-    hlBody: flag(s.hlBody),
-    hlComments: flag(s.hlComments),
     hlIn: s.hlIn === "body" || s.hlIn === "comments" ? s.hlIn : undefined,
     hlSeen: flag(s.hlSeen),
     nodeTab: parsePanelTab(s.nodeTab),
@@ -134,23 +124,23 @@ export const Route = createFileRoute("/projects/$slug/")({
 
 const hops = (d: Depth | undefined) => (d === "all" ? Infinity : (d ?? 2));
 
-// The search without filter mode, any filter param, or a carried search.
-function withoutFilter(s: Search): Search {
+// The search without its filter params, and so without the visit marks
+// that only mean something beside a search.
+function withoutFilterParams(s: Search): Search {
   const out = { ...s };
-  delete out.filter;
   for (const k of filterParams) delete out[k];
-  delete out.hl;
-  delete out.hlBody;
-  delete out.hlComments;
+  return out;
+}
+
+// The search without filter mode, any filter param, or a search visit's
+// marks.
+function withoutFilter(s: Search): Search {
+  const out = withoutFilterParams(s);
+  delete out.filter;
   delete out.hlIn;
   delete out.hlSeen;
   return out;
 }
-
-// The filter's text, carried into a focus for the side panel to highlight
-// (console#85); nothing when there is none.
-const carriedSearch = (s: Search): Pick<Search, "hl" | "hlBody" | "hlComments"> =>
-  (s.q ?? "").trim() !== "" ? { hl: s.q, hlBody: s.qBody, hlComments: s.qComments } : {};
 
 // The last filter used in each project, for this page load only: closing
 // filter mode takes the filter out of the address, and reopening brings it
@@ -195,9 +185,9 @@ function ProjectPage() {
   const filter = useMemo(() => filterFromSearch(search), [search]);
   const filtering = !isEmpty(filter);
   const open = !!search.filter;
-  // Filter mode searches the whole project, so it sets any focus aside,
-  // even one a hand-made link carries alongside it.
-  const focusNode = search.focus && !open ? byNumber.get(search.focus) : undefined;
+  // A focus in filter mode keeps the search (console#125): the canvas draws
+  // the focus's neighborhood, and the filter dims and highlights inside it.
+  const focusNode = search.focus ? byNumber.get(search.focus) : undefined;
   const focus = focusNode?.id;
   const closedWanted = !!search.closed || (filtering && showsClosed(filter));
 
@@ -249,13 +239,22 @@ function ProjectPage() {
       setFitHits(undefined);
       return;
     }
+    // A focus moves the camera as a focus does, search or none
+    // (console#125): while a node is focused, the hits never steer it, and
+    // the filter counts as settled, so refocusing within the same search
+    // (or the comments arriving) isn't a new filter to fit.
+    if (focus) {
+      hitsFitState.current = { ...hitsFitState.current, key: filterKey };
+      setFitHits(undefined);
+      return;
+    }
     if (commentsState === "loading") return;
     const last = hitsFitState.current;
     const { state, fit } = nextHitsFit(last, filterKey, lit.hits);
     if (state === last) return;
     hitsFitState.current = { key: state.key, hits: last.hits };
     setFitHits(fit ? { key: filterKey, ids: fit } : undefined);
-  }, [lit, filterKey, commentsState]);
+  }, [lit, filterKey, commentsState, focus]);
   const onHitsFitted = (key: string) => {
     const asked = fitHitsRef.current;
     if (asked?.key === key) hitsFitState.current = { ...hitsFitState.current, hits: asked.ids.join(",") };
@@ -264,17 +263,35 @@ function ProjectPage() {
   // order, and the hits a view toggle keeps off the canvas, by toggle.
   const [order, setOrder] = useState<string[]>([]);
   const results = useMemo(() => (graph && lit ? orderHits(lit.hits, order, graph) : []), [graph, lit, order]);
+  // With a node focused in search, the list still names the project-wide
+  // hits (console#125): what the search draws without the focus. Those
+  // outside the focus's neighborhood can't be located; they're listed apart.
+  const searchDrawn = useMemo(() => {
+    if (!graph || !open || !filtering || !focus) return undefined;
+    const shown = visibleIds(graph, { up: 0, down: 0, showClosed: closedWanted, showIsolated: !!search.isolated });
+    return search.flat ? shown : groupByParent(graph, shown).ids;
+  }, [graph, open, filtering, focus, closedWanted, search.isolated, search.flat]);
+  const outside = useMemo(() => {
+    if (!graph || !searchDrawn) return [];
+    const drawnNow = grouping?.ids ?? ids;
+    const num = (id: string) => Number(graph.nodes.get(id)?.number ?? 0);
+    return [...searchDrawn]
+      .filter((id) => !drawnNow.has(id) && matches(graph.nodes.get(id)!, filter, { graph, comments }))
+      .sort((a, b) => num(a) - num(b));
+  }, [graph, searchDrawn, grouping, ids, filter, comments]);
   const hidden = useMemo(() => {
     if (!graph || !open || !filtering) return undefined;
     const drawnNow = grouping?.ids ?? ids;
-    const undrawn = [...graph.nodes.values()].filter((n) => !drawnNow.has(n.id) && matches(n, filter, { graph, comments })).map((n) => n.id);
+    const undrawn = [...graph.nodes.values()]
+      .filter((n) => !drawnNow.has(n.id) && !searchDrawn?.has(n.id) && matches(n, filter, { graph, comments }))
+      .map((n) => n.id);
     if (undrawn.length === 0) return { done: [], unconnected: [], both: [] };
     // What turning on Show done alone would draw. Closed nodes a state
     // filter already draws aren't kept off by Show done.
     const shown = visibleIds(graph, { up: 0, down: 0, showClosed: true, showIsolated: !!search.isolated });
     const withDone = search.flat ? shown : groupByParent(graph, shown).ids;
     return hiddenBy(undrawn, (id) => !closedWanted && isClosed(graph.nodes.get(id)), withDone);
-  }, [graph, open, filtering, grouping, ids, search.flat, search.isolated, closedWanted, filter, comments]);
+  }, [graph, open, filtering, grouping, ids, searchDrawn, search.flat, search.isolated, closedWanted, filter, comments]);
   // The node the canvas was last centered on from the list. Camera position
   // isn't address state, so neither is this; it goes with filter mode.
   const [located, setLocated] = useState<{ id: string; key: number }>();
@@ -297,16 +314,19 @@ function ProjectPage() {
   // changes, a refresh drops it, a view toggle hides it), and then no leave
   // or blur event comes: so each counts only while its node still is.
   const drawnNow = grouping?.ids ?? ids;
-  const previewable = (id: string | undefined) => (open ? drawnHit(id) : id && drawnNow.has(id) ? id : undefined);
+  // With a node focused, its panel's rows preview any drawn card, as
+  // without a search.
+  const hitsOnly = open && !focus;
+  const previewable = (id: string | undefined) => (hitsOnly ? drawnHit(id) : id && drawnNow.has(id) ? id : undefined);
   const previewed = previewable(hovered) ?? previewable(focusedRow);
   // And once gone, they're forgotten: the row coming back later (typed back,
   // matching again, drawn again) mustn't bring a preview with it the pointer
   // or the keyboard has long since left.
   useEffect(() => {
-    const still = (id: string) => (open ? !!lit?.hits.has(id) : drawnNow.has(id));
+    const still = (id: string) => (hitsOnly ? !!lit?.hits.has(id) : drawnNow.has(id));
     if (hovered && !still(hovered)) setHovered(undefined);
     if (focusedRow && !still(focusedRow)) setFocusedRow(undefined);
-  }, [open, lit, drawnNow, hovered, focusedRow]);
+  }, [hitsOnly, lit, drawnNow, hovered, focusedRow]);
   const rowPreview = useMemo(() => ({ onHover: setHovered, onFocusRow: setFocusedRow }), []);
   // Locating takes the camera from the filter's hits, as a user's own move
   // would: a hits fit still to come for this filter (waiting on comments,
@@ -341,25 +361,31 @@ function ProjectPage() {
   const view = [slug, focus, search.up, search.down, search.closed, search.isolated, search.flat].join("|");
 
   const set = (patch: Partial<Search>) => void navigate({ search: (s) => ({ ...s, ...patch }) });
-  // Focusing a node leaves filter mode, as closing it does: the filter
-  // searches the whole project, and a focus narrows it to one node's
-  // neighborhood. Each is a history entry, so Back returns to the filter.
-  // A focus made while the filter searches text carries that text along for
-  // the panel to highlight; any other focus drops it.
-  // Only from a hit of the whole filter, as it stands when the focus is made
-  // (pending text written first): a highlight marks a hit (console#84).
+  // Focusing a node in filter mode keeps the search open, filter and all
+  // (console#125): the canvas draws the focus's neighborhood with the
+  // filter applied inside it, and the panel shows the search folded above
+  // the node. Each focus is a history entry, so Back returns to the one
+  // before, or to the search with none. Pending text is written first.
+  // Outside filter mode (below md, a shared link's filter) a focus leaves
+  // the filter, as it always has.
+  // Where the reader asked the match to open (a result's body or comment
+  // line) is kept only for a hit of the whole filter: a highlight marks a
+  // hit (console#84).
   const focusNumber = (n: number | undefined, at?: MatchedIn) =>
     void flushText().then(() =>
       navigate({
         search: (s) => {
           const target = n ? byNumber.get(n) : undefined;
           const hit = !!graph && !!target && matches(target, filterFromSearch(s), { graph, comments });
-          const carried = hit ? carriedSearch(s) : {};
-          const out: Search = { ...withoutFilter(s), focus: n, ...carried, ...(at && carried.hl ? { hlIn: at } : {}) };
-          // The whole project has no tabs, and filter mode searches it: so
-          // clearing the focus drops the tab, and a node focused from filter
-          // mode starts on Body unless a match opens another.
-          if (!n || s.filter) delete out.nodeTab;
+          const out: Search = s.filter ? { ...s, focus: n } : { ...withoutFilter(s), focus: n };
+          delete out.hlIn;
+          delete out.hlSeen;
+          if (s.filter && at && hit && (s.q ?? "").trim() !== "") out.hlIn = at;
+          // The whole project has no tabs, so clearing the focus drops the
+          // tab, and a node focused from the search alone starts on Body
+          // unless a match opens another. A walk from one focus to the next
+          // keeps the tab, as it does without a search.
+          if (!n || (s.filter && !s.focus)) delete out.nodeTab;
           return out;
         },
       }),
@@ -372,11 +398,14 @@ function ProjectPage() {
   // switching tabs replaces the history entry rather than adding one: Back
   // goes to the node before, on the tab last left there, not through every
   // tab looked at on this one.
-  // A pick on a search's visit is marked (hlSeen), so Back or a reload of
-  // this entry shows the reader's tab, not the match's again.
+  // A pick while the search is open is marked (hlSeen), so Back or a reload
+  // of this entry shows the reader's tab, not the match's again. Whether
+  // the node is a hit yet doesn't matter: a match only in a comment is
+  // known once the project's comments are read, and a tab picked before
+  // that is still the reader's.
   const setTab = (tab: PanelTab, picked = false) =>
     void navigate({
-      search: (s) => ({ ...s, nodeTab: tab === "body" ? undefined : tab, hlSeen: s.hl && (picked || s.hlSeen) ? true : undefined }),
+      search: (s) => ({ ...s, nodeTab: tab === "body" ? undefined : tab, hlSeen: s.filter && (s.q ?? "").trim() !== "" && (picked || s.hlSeen) ? true : undefined }),
       replace: true,
     });
   // Asking for the cursor in the filter's text box: set by an explicit open
@@ -403,7 +432,7 @@ function ProjectPage() {
       search: (s) => {
         const f = filterFromSearch(s);
         f.text.query = text;
-        return { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
+        return { ...withoutFilterParams(s), ...filterToSearch(f) };
       },
     });
   };
@@ -423,13 +452,14 @@ function ProjectPage() {
       },
     });
   };
-  // Closing returns to the whole project: a focus a hand-made link carried
-  // alongside filter mode was set aside, not chosen.
+  // Closing keeps the focus, if there is one (console#125): what is left is
+  // exactly a focus without a search, its panel and the camera where they
+  // were. Without one, the whole project.
   const closeFilter = () =>
     void flushText().then(() =>
       navigate({
         search: (s) => {
-          const out: Search = { ...withoutFilter(s), focus: open ? undefined : s.focus };
+          const out: Search = withoutFilter(s);
           if (!out.focus) delete out.nodeTab;
           return out;
         },
@@ -450,7 +480,7 @@ function ProjectPage() {
       search: (s) => {
         const f = filterFromSearch(s);
         edit(f);
-        return { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
+        return { ...withoutFilterParams(s), filter: true, ...filterToSearch(f) };
       },
     });
   useEffect(() => {
@@ -472,6 +502,25 @@ function ProjectPage() {
       closeFilter();
     }
   };
+  // A focus in search folds the search to its header (console#125), over
+  // the stored fold, which it leaves alone: the reader may unfold it for
+  // this focus, and another focus folds it again. Without a focus, the
+  // stored fold applies.
+  const foldKey = `${slug}#${search.focus ?? ""}`;
+  const [unfolded, setUnfolded] = useState(false);
+  const [unfoldedAt, setUnfoldedAt] = useState(foldKey);
+  if (unfoldedAt !== foldKey) {
+    setUnfoldedAt(foldKey);
+    setUnfolded(false);
+  }
+  const searchFold: [boolean, () => void] | undefined = open && focusNode ? [!unfolded, () => setUnfolded((u) => !u)] : undefined;
+  // The focused node's panel highlights the live search (console#125), and
+  // only on a hit of the whole filter, as everywhere (console#84).
+  const query = (search.q ?? "").trim() !== "" ? search.q : undefined;
+  const panelSearch: PanelSearch | undefined =
+    open && query && focus && lit?.hits.has(focus)
+      ? { query, body: !!search.qBody, comments: !!search.qComments, in: search.hlIn, seen: !!search.hlSeen }
+      : undefined;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => keys.current?.(e);
     window.addEventListener("keydown", onKey);
@@ -564,6 +613,7 @@ function ProjectPage() {
               hits={lit?.hits}
               fitHits={fitHits}
               onHitsFitted={onHitsFitted}
+              steer={!focus}
               highlight={search.q}
               highlightBody={!!search.qBody}
               locate={located}
@@ -591,7 +641,7 @@ function ProjectPage() {
             <div className="shrink-0">
             <CollapsedSections>
             <RowPreview.Provider value={rowPreview}>
-            {open ? (
+            {open && (
               <>
                 <FilterPanel
                   graph={graph}
@@ -606,13 +656,16 @@ function ProjectPage() {
                   cancelText={cancelText}
                   onReset={resetFilter}
                   onClose={closeFilter}
+                  fold={searchFold}
                 />
-                {lit && hidden && (
+                {lit && hidden && !searchFold?.[0] && (
                   <Section id="results" title={matchesTitle(lit.hits.size + hidden.done.length + hidden.unconnected.length + hidden.both.length)}>
                     <FilterResults
                       graph={graph}
                       filter={filter}
                       hits={results}
+                      outside={outside}
+                      focused={focusNode && `#${focusNode.number}`}
                       hidden={hidden}
                       comments={comments}
                       current={drawnHit(located?.id)}
@@ -626,18 +679,19 @@ function ProjectPage() {
                   </Section>
                 )}
               </>
-            ) : focusNode ? (
+            )}
+            {focusNode ? (
               <FocusPanel
                 graph={graph}
                 node={focusNode}
                 chain={chain}
                 onFocus={focusOn}
-                search={search.hl ? { query: search.hl, body: !!search.hlBody, comments: !!search.hlComments, in: search.hlIn, seen: !!search.hlSeen } : undefined}
+                search={panelSearch}
                 tab={search.nodeTab}
                 onTab={setTab}
               />
             ) : (
-              <SummaryPanel graph={graph} shown={(grouping?.ids ?? ids).size} onFocus={focusOn} />
+              !open && <SummaryPanel graph={graph} shown={(grouping?.ids ?? ids).size} onFocus={focusOn} />
             )}
             </RowPreview.Provider>
             </CollapsedSections>
@@ -1069,8 +1123,8 @@ function useNodeHead(nodeId: string) {
   return { name, rest, style, height, ...layout };
 }
 
-// The search a focused node was reached from, for its panel to highlight
-// (console#85): the text and the toggles it searched with.
+// The live search, while the focused node is one of its hits, for its
+// panel to highlight (console#85, console#125): the text and its toggles.
 interface PanelSearch {
   query: string;
   body: boolean;
@@ -1185,10 +1239,10 @@ function FocusPanel({
   const comments = detail.data?.comments ?? [];
   const head = useNodeHead(node.id);
   const { tall, compact } = head;
-  // Highlights only a hit, as everywhere (highlightsNode): the search is
-  // carried in only from a hit of the whole filter (focusNumber), and here
-  // is all the filter there is, so a hit is a node it still matches,
-  // searching its body and comments as the toggles said. The title, the
+  // Highlights only a hit, as everywhere (highlightsNode): the route passes
+  // the live search only while the node is a hit of the whole filter
+  // (console#125), and here a hit is a node its text still matches,
+  // searching its body and comments as the toggles say. The title, the
   // description and the comments' bodies (not their authors or marks) are
   // marked per the same toggles; the reference whole when a term names the
   // node. One match serves the highlight and the opening below.
@@ -1218,7 +1272,11 @@ function FocusPanel({
   // then Forward, scrolls on its first render, before those are set), so a
   // resized panel is fine. Refreshes leave the reader's place alone, failed
   // ones included: only another node or another search opens it again.
-  const visit = search ? `${node.id}|${search.query}|${search.body}|${search.comments}|${search.in ?? ""}` : "";
+  // The search is live (console#125): editing it while the node is focused
+  // re-marks the panel but opens nothing again, so the panel doesn't scroll
+  // away from the text box being typed in. Another node, or the search
+  // coming or going, is another visit.
+  const visit = search ? `${node.id}|${search.in ?? ""}` : "";
   // The tab the source says holds the first match outside the title shows
   // from its first render (console#108; before, its section unfolded).
   // Once drawn, the match is looked for in the rendered text, which is what
@@ -1249,7 +1307,7 @@ function FocusPanel({
   const pickTab = (t: PanelTab) => {
     if (search) setSettled(visit);
     setKept(undefined);
-    onTab(t, !!search);
+    onTab(t, true);
   };
   const loaded = detail.data !== undefined;
   const scrolledFor = useRef("");

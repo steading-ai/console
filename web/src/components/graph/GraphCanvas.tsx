@@ -459,6 +459,10 @@ export interface GraphCanvasProps {
   // they exist they steer the camera (console#65): a view change frames
   // them rather than the whole graph. Only they carry search highlights.
   hits?: ReadonlySet<string>;
+  // Whether the hits steer the camera on a view change (default yes). Not
+  // while a node is focused in search (console#125): a focus moves the
+  // camera as a focus does, search or none.
+  steer?: boolean;
   // Hits for the camera to fit (console#65): fitted once per key, as soon as
   // a layout drawing all of them has rendered. The caller changes the key
   // only when a settled filter's hits differ from the last ones fitted.
@@ -489,7 +493,7 @@ export interface GraphCanvasProps {
   preview?: string;
 }
 
-function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", hits, fitHits, onHitsFitted, dimmed, highlight, highlightBody, locate, onOrder, preview }: GraphCanvasProps) {
+function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view = "", project = "", hits, steer = true, fitHits, onHitsFitted, dimmed, highlight, highlightBody, locate, onOrder, preview }: GraphCanvasProps) {
   // The latest layout and the view it was computed for. ReactFlow stays
   // mounted across layouts, so its viewport, wherever the user (or a filter
   // camera) left it, survives a relayout.
@@ -611,6 +615,8 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
   // the hits.
   const hitsRef = useRef(hits);
   hitsRef.current = hits;
+  const steerRef = useRef(steer);
+  steerRef.current = steer;
   const fittedHits = useRef<string | undefined>(undefined);
   // The ids a fit is on its way to, while it is; the latest fit's token, so
   // an earlier, interrupted one settling doesn't end the latest.
@@ -833,8 +839,8 @@ function Canvas({ graph, ids, grouping, focus, chain, onSelect, overlays, view =
       pendingLocate.current = undefined;
       // The filter's hits steer the camera (console#65): a relayout mid-fit
       // fits the same hits again; a view change frames the current hits.
-      const hitsNow = hitsRef.current;
-      if (hitsInFlight.current) {
+      const hitsNow = steerRef.current ? hitsRef.current : undefined;
+      if (hitsInFlight.current && steerRef.current) {
         refitHits.current = hitsInFlight.current;
         setLaid(next);
         return;
