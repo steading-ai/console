@@ -493,8 +493,8 @@ function ChipGroup({
 // A facet whose values are picked from a dropdown rather than shown as
 // chips (console#127): no cut, and it never starts folded, since the list
 // scrolls. Its chosen values show as chips below, folded or not, so a
-// folded group still shows what it filters on; they hide while the list is
-// open, which shows the same.
+// folded group still shows what it filters on, and open, so they stay in
+// view when the list has scrolled them away; Tab reaches them from the box.
 function DropdownGroup<T extends string | number>({
   id,
   title,
@@ -513,7 +513,7 @@ function DropdownGroup<T extends string | number>({
   onSet: Parameters<typeof FacetDropdown<T>>[0]["onSet"];
 }) {
   const view = useGroupView(id, false);
-  const [open, setOpen] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
   const included = facet.include.length;
   const excluded = facet.exclude.length;
   const summary = [String(opts.length), included > 0 && `${included} included`, excluded > 0 && `${excluded} excluded`].filter(Boolean).join(" · ");
@@ -524,10 +524,10 @@ function DropdownGroup<T extends string | number>({
       title={title}
       summary={summary}
       extra={extra}
-      after={!open && <FacetChips id={id} noun={noun} options={opts} facet={facet} onSet={onSet} />}
+      after={<FacetChips id={id} noun={noun} options={opts} facet={facet} onSet={onSet} fallback={input} />}
     >
       <div className="w-full min-w-0">
-        <FacetDropdown id={id} noun={noun} options={opts} facet={facet} onSet={onSet} onOpenChange={setOpen} />
+        <FacetDropdown id={id} noun={noun} options={opts} facet={facet} onSet={onSet} inputRef={input} />
       </div>
     </Group>
   );

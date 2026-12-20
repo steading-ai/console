@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Check, Minus, X } from "lucide-react";
 import { modeOf, type Facet, type ValueMode } from "@/domain/filter";
 import { filterItems } from "@/components/ui/Switcher";
@@ -28,7 +28,7 @@ const LIST_HEIGHT = 240;
 
 // A facet's values as a type-to-filter, multi-select list (console#127):
 // an ARIA combobox whose listbox stays open across picks, until Escape, a
-// click outside or Tab. Picking an option includes it, or clears it if it
+// click outside or Tab (a press outside closes it once the click is done). Picking an option includes it, or clears it if it
 // is chosen already; each option's own control excludes it, and back. From
 // the keyboard: the arrows move, Enter picks, Shift+Enter excludes.
 // Escape is marked as used, so the page's own Escape (closing filter mode)
@@ -43,6 +43,7 @@ export function FacetDropdown<T extends string | number>({
   facet,
   onSet,
   onOpenChange,
+  inputRef,
 }: {
   // The facet's key, for test ids: "labels".
   id: string;
@@ -50,14 +51,18 @@ export function FacetDropdown<T extends string | number>({
   options: readonly FacetOption<T>[];
   facet: Facet<T>;
   onSet: (value: T, mode: ValueMode) => void;
-  // Told when the list opens and closes: the chips hide while it is open.
+  // Told when the list opens and closes.
   onOpenChange?: (open: boolean) => void;
+  // The text box, for a caller to put the cursor in (FacetChips, when the
+  // last chip goes).
+  inputRef?: RefObject<HTMLInputElement | null>;
 }) {
   const uid = useId();
   const listId = `${uid}-list`;
   const hintId = `${uid}-hint`;
   const optionId = (i: number) => `${uid}-opt-${i}`;
-  const input = useRef<HTMLInputElement>(null);
+  const ownInput = useRef<HTMLInputElement>(null);
+  const input = inputRef ?? ownInput;
   const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -73,6 +78,25 @@ export function FacetDropdown<T extends string | number>({
   const activeId = open && active >= 0 ? optionId(active) : undefined;
 
   useEffect(() => onOpenChange?.(open), [open, onOpenChange]);
+  // Whether a pointer is pressed, while the list is open. A press outside
+  // blurs the box at once, but the list, in the panel's flow, mustn't go
+  // until the press ends: closing it moves what lies below it up, and the
+  // release would land on something else, losing the click.
+  const pressed = useRef(false);
+  useEffect(() => {
+    if (!open) return;
+    const down = () => void (pressed.current = true);
+    const up = () => void (pressed.current = false);
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    return () => {
+      pressed.current = false;
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+    };
+  }, [open]);
   // The window coming back while the list is open puts the cursor back in
   // the box: the blur that came with leaving kept it open (see onBlur), and
   // a browser that doesn't restore focus would leave it open with nothing
@@ -107,6 +131,21 @@ export function FacetDropdown<T extends string | number>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, query]);
 
+  // Blurred: closes the list, after the click if a press caused it, unless
+  // the cursor is back in the box by then.
+  const onBlur = () => {
+    // The window losing focus (another app) blurs it too; that keeps it
+    // open, as the project switcher does.
+    if (!document.hasFocus()) return;
+    if (!pressed.current) return close();
+    const later = () => {
+      window.removeEventListener("pointerup", later, true);
+      window.removeEventListener("pointercancel", later, true);
+      window.setTimeout(() => document.activeElement !== input.current && close());
+    };
+    window.addEventListener("pointerup", later, true);
+    window.addEventListener("pointercancel", later, true);
+  };
   const close = () => {
     setOpen(false);
     setQuery("");
@@ -166,9 +205,7 @@ export function FacetDropdown<T extends string | number>({
           setOpen(true);
         }}
         onKeyDown={onKey}
-        // The window losing focus (another app) blurs it too; that keeps it
-        // open, as the project switcher does.
-        onBlur={() => document.hasFocus() && close()}
+        onBlur={onBlur}
         className="w-full rounded-md border border-border bg-bg px-2 py-1 text-xs text-text placeholder:text-faint focus:border-accent focus:outline-none"
       />
       <span id={hintId} className="sr-only">
@@ -215,7 +252,13 @@ export function FacetDropdown<T extends string | number>({
                       pointed.current = { value: o.value };
                       setChosen(o.value);
                     }}
-                    onClick={() => pick(o)}
+                    onClick={() => {
+                      // The pointer's, even with no move first (the wheel
+                      // brought it under a resting pointer): picked, it
+                      // stays where it is.
+                      pointed.current = { value: o.value };
+                      pick(o);
+                    }}
                     className={cn("flex cursor-pointer items-center gap-1.5 px-2 py-1", i === active && "bg-surface-3")}
                   >
                     <span aria-hidden className={cn("flex size-3.5 shrink-0 items-center justify-center rounded-sm border", mode === "include" && "border-accent bg-accent/30", mode === "exclude" && "border-state-blocked/60 bg-state-blocked/10", mode === "off" && "border-border")}>
@@ -265,24 +308,39 @@ export function FacetDropdown<T extends string | number>({
 // The values a facet has chosen, each a chip with its count, in the order
 // the options give: a click toggles include ↔ exclude, its X removes it.
 // An excluded one is red, with a minus, struck through, as the chip groups'.
+// A chip's X takes focus with it, so focus moves on to the chip that takes
+// its place, else the one before, else `fallback` (the dropdown's box).
 export function FacetChips<T extends string | number>({
   id,
   noun,
   options,
   facet,
   onSet,
+  fallback,
 }: {
   id: string;
   noun: FacetNoun;
   options: readonly FacetOption<T>[];
   facet: Facet<T>;
   onSet: (value: T, mode: ValueMode) => void;
+  fallback?: RefObject<HTMLElement | null>;
 }) {
   const chosen = options.filter((o) => modeOf(facet, o.value) !== "off");
+  const box = useRef<HTMLDivElement>(null);
+  // Where the removed chip was, until the address has removed it.
+  const refocus = useRef<number>(undefined);
+  const values = chosen.map((o) => String(o.value)).join("\u0000");
+  useLayoutEffect(() => {
+    const at = refocus.current;
+    if (at === undefined) return;
+    refocus.current = undefined;
+    const toggles = box.current?.querySelectorAll<HTMLElement>("[data-chip-toggle]") ?? [];
+    (toggles[Math.min(at, toggles.length - 1)] ?? fallback?.current)?.focus();
+  }, [values, fallback]);
   if (chosen.length === 0) return null;
   return (
-    <div data-testid={`filter-${id}-chips`} className="mt-1 -mb-1 flex min-w-0 flex-wrap">
-      {chosen.map((o) => {
+    <div ref={box} data-testid={`filter-${id}-chips`} className="mt-1 -mb-1 flex min-w-0 flex-wrap">
+      {chosen.map((o, i) => {
         const mode = modeOf(facet, o.value);
         return (
           <span
@@ -296,6 +354,7 @@ export function FacetChips<T extends string | number>({
             <button
               type="button"
               data-testid={`filter-${id}-chip-${o.value}`}
+              data-chip-toggle
               data-mode={mode}
               onClick={() => onSet(o.value, mode === "include" ? "exclude" : "include")}
               title={mode === "include" ? "included: click to exclude" : "excluded: click to include"}
@@ -311,7 +370,10 @@ export function FacetChips<T extends string | number>({
               type="button"
               aria-label={`Remove ${noun.one} ${o.label}`}
               title="remove"
-              onClick={() => onSet(o.value, "off")}
+              onClick={() => {
+                refocus.current = i;
+                onSet(o.value, "off");
+              }}
               className="flex self-stretch items-center px-1 text-faint hover:text-text"
             >
               <X aria-hidden className="size-3" />

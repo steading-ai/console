@@ -5850,8 +5850,12 @@ test.describe("labels dropdown", () => {
     await expect.poll(() => shownOptions(page)).toEqual(["apple"]);
     await option(page, "apple").click();
     await expect(page).toHaveURL(/[?&]labels=banana%2Capple(&|$)/);
-    // Open, the list shows what is chosen; the chips wait for it to close.
-    await expect(page.getByTestId("filter-labels-chips")).toHaveCount(0);
+    // The chips show while the list is open too, below it, so they stay in
+    // view when a long list has scrolled its chosen options away.
+    await expect(chip(page, "apple")).toHaveText("apple2");
+    await expect(chip(page, "apple")).toBeVisible();
+    const listBox = (await list(page).boundingBox())!;
+    expect((await chip(page, "apple").boundingBox())!.y).toBeGreaterThan(listBox.y + listBox.height);
     await page.getByTestId("filter-count").click();
     await expect(list(page)).toHaveCount(0);
     await expect(chip(page, "apple")).toHaveText("apple2");
@@ -5932,6 +5936,17 @@ test.describe("labels dropdown", () => {
     // A click picks what is under the pointer.
     await page.mouse.click(x, target.y + 2);
     await expect(page).toHaveURL(new RegExp(`[?&]labels=${many[cut]}(&|$)`));
+    // The wheel brings another option under the resting pointer, with no
+    // move; a click picks it, and the list stays where the wheel left it.
+    await page.mouse.wheel(0, 40);
+    await expect.poll(scrollTop).toBeGreaterThan(0);
+    await page.waitForTimeout(300);
+    const wheeled = await scrollTop();
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(page).toHaveURL(/[?&]labels=l\d\d%2Cl\d\d(&|$)/);
+    await page.waitForTimeout(300);
+    expect(await scrollTop()).toBe(wheeled);
     // The arrows still bring the option they move to into view: Up from
     // the top wraps to the last.
     await input(page).fill("l");
@@ -5956,10 +5971,40 @@ test.describe("labels dropdown", () => {
     await expect.poll(activeShows).toEqual({ value: "l01", shows: false });
     await page.keyboard.press("l");
     await expect.poll(activeShows).toEqual({ value: "l01", shows: true });
-    // The list scrolls, but is no tab stop: Tab goes on to the next control.
+    // The list scrolls, but is no tab stop: Tab goes on to the next control,
+    // the first chosen chip, below the list.
     await page.keyboard.press("Tab");
     await expect(list(page)).toHaveCount(0);
-    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("filter-group-toggle");
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toMatch(/^filter-labels-chip-l\d\d$/);
+  });
+
+  test("with the list open, a click on a control below it lands, though the list closes", async ({ page }) => {
+    await visit(page);
+    await input(page).click();
+    await expect(list(page)).toBeVisible();
+    await page.getByTestId("filter-kind-bug").click();
+    await expect(page).toHaveURL(/[?&]kind=bug(&|$)/);
+    await expect(list(page)).toHaveCount(0);
+  });
+
+  test("removing a chip by its X from the keyboard moves focus to the chip in its place, then the one before, then the box", async ({ page }) => {
+    await visit(page, "&labels=apple,banana,cherry");
+    const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+    await page.getByRole("button", { name: "Remove label apple" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/[?&]labels=banana%2Ccherry(&|$)/);
+    await expect.poll(focused).toBe("filter-labels-chip-banana");
+    // The last chip's X: focus goes back to the one before.
+    await page.getByRole("button", { name: "Remove label cherry" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/[?&]labels=banana(&|$)/);
+    await expect.poll(focused).toBe("filter-labels-chip-banana");
+    // The only one: focus goes to the box, which stays closed.
+    await page.getByRole("button", { name: "Remove label banana" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).not.toHaveURL(/labels=/);
+    await expect(input(page)).toBeFocused();
+    await expect(list(page)).toHaveCount(0);
   });
 
   test("from the keyboard alone: the arrows move, Enter includes and clears, Shift+Enter excludes, and Escape closes the list but not filter mode", async ({ page }) => {
