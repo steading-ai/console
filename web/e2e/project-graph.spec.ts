@@ -3338,6 +3338,72 @@ test.describe("filter mode", () => {
   });
 });
 
+// console#133: the text box's debounce timer firing after closing has
+// pushed its entry, before the text box unmounts and clears the timer. On
+// a real clock that gap is too narrow to hit, so the page holds the timer
+// and fires it from inside the close's pushState: exactly in the gap.
+test.describe("a debounced text write landing during close (console#133)", () => {
+  let project = "";
+  test.beforeAll(() => {
+    project = `${slug}-close-race`;
+    skift(["project", "create", project, "--slug", project]);
+    create("otter", undefined, project);
+  });
+
+  test("closing mid-typing, with the text box's timer firing after the close is pushed, stays closed and clean", async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { holdText: boolean; heldFired: number };
+      w.holdText = false;
+      w.heldFired = 0;
+      // While holdText is set, a 300 ms timer (the text box's debounce,
+      // TEXT_DEBOUNCE_MS) is held rather than scheduled.
+      const held = new Map<number, () => void>();
+      let nextId = -1;
+      const setTimeout = window.setTimeout.bind(window);
+      const clearTimeout = window.clearTimeout.bind(window);
+      window.setTimeout = ((cb: () => void, ms?: number, ...args: unknown[]) => {
+        if (!w.holdText || ms !== 300) return setTimeout(cb, ms, ...args);
+        const id = nextId--;
+        held.set(id, cb);
+        return id;
+      }) as typeof window.setTimeout;
+      window.clearTimeout = ((id?: number) => {
+        if (id !== undefined && held.delete(id)) return;
+        clearTimeout(id);
+      }) as typeof window.clearTimeout;
+      // The close's entry is pushed: fire what is held right after it (once
+      // the router's history write is done), before React commits the
+      // unmount that would clear it.
+      const pushState = history.pushState.bind(history);
+      history.pushState = (...a: Parameters<History["pushState"]>) => {
+        pushState(...a);
+        if (!w.holdText || /[?&]filter=/.test(String(a[2]))) return;
+        w.holdText = false;
+        queueMicrotask(() => {
+          for (const cb of held.values()) {
+            w.heldFired++;
+            cb();
+          }
+          held.clear();
+        });
+      };
+    });
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1`);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await page.evaluate(() => ((window as unknown as { holdText: boolean }).holdText = true));
+    await page.getByTestId("filter-text").fill("otter");
+    await page.keyboard.press("Escape");
+    // The race ran: the timer fired once, after the close was pushed.
+    await expect.poll(() => page.evaluate(() => (window as unknown as { heldFired: number }).heldFired)).toBe(1);
+    await page.waitForTimeout(300);
+    await expect(page).not.toHaveURL(/[?&](filter|q)=/);
+    await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+    // The text was flushed into the entry the close left.
+    await page.goBack();
+    await expect(page).toHaveURL(/[?&]q=otter(&|$)/);
+  });
+});
+
 // console#125: following a hit keeps the search open. A chain long enough
 // that a focus in its middle leaves its far end undrawn:
 //   otter lead ─► badger ─► otter middle ─► ferret ─► heron ─► otter far
