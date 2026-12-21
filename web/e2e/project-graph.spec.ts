@@ -6955,7 +6955,7 @@ test.describe("label tags in the side panel (console#131)", () => {
   test("label tags are buttons with a pointer, a name and a tooltip; priority and kind tags are not; the keyboard works them", async ({ page }) => {
     await visit(page, "");
     const settings = tag(page, "settings");
-    await expect(settings).toHaveAttribute("title", "Filter by label settings\nShift+click to add it to the filter");
+    await expect(settings).toHaveAttribute("title", "Filter by label settings\nShift+click to add it to the current filter");
     expect(await settings.evaluate((el) => getComputedStyle(el).cursor)).toBe("pointer");
     // Only the two labels are buttons.
     await expect(tags(page).getByRole("button")).toHaveCount(2);

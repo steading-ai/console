@@ -115,7 +115,7 @@ export function NodeTags({ node, className, onLabel }: { node: Node; className?:
             data-testid="label-tag"
             aria-label={`Filter by label ${l}`}
             aria-keyshortcuts="Shift+Enter Shift+Space"
-            title={`Filter by label ${l}\nShift+click to add it to the filter`}
+            title={`Filter by label ${l}\nShift+click to add it to the current filter`}
             // Shift+click would extend the page's text selection.
             onMouseDown={(e) => e.shiftKey && e.preventDefault()}
             onClick={(e) => onLabel(l, e.shiftKey)}
