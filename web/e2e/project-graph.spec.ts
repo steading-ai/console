@@ -10,6 +10,7 @@
 // are unset (agent-eligible). Kinds: e is a bug, c a spike, d a chore, b
 // explicitly a task, the rest filed with skift's default.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fromBinary } from "@bufbuild/protobuf";
@@ -20,7 +21,10 @@ import { stopProcess, waitForListenAddr } from "./services";
 import { expectFullLineHeight, expectNoHorizontalOverflow, expectNoOverlap, expectNotClipped, expectWithin } from "./lib/layout";
 
 const state = JSON.parse(process.env.STEADING_E2E_STATE ?? "{}") as State;
-const slug = `graph-e2e-${Date.now().toString(36)}`;
+// Each Playwright worker loads this file and files its own projects
+// (playwright.config.ts runs it on several), so the slug carries a random
+// part: two workers loading it in the same millisecond must not collide.
+const slug = `graph-e2e-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
 // A second project for the routing scenarios, with edges that must leave
 // and enter an epic box: epic E holds x, z and w; x blocks y, outside E,
 // and y blocks z, so E comes after y and x's edge runs back across the

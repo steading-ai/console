@@ -8,6 +8,8 @@
 MODULE := github.com/ivy/steading
 BINARY := steading
 E2E_BIN := $(CURDIR)/.e2e-bin
+# Workers for project-graph.spec.ts in `make e2e` (console#139).
+E2E_GRAPH_WORKERS ?= 2
 SKIFT_DIR ?= ../skift
 MILL_DIR ?= ../mill
 
@@ -113,13 +115,27 @@ services:
 # PATH, so nothing downstream needs to know which of the two provided them.
 # e2e/services.test.ts runs first: it proves the suite cleans up after
 # itself (console#137), against the same real services.
+#
+# Then two Playwright runs (console#139): project-graph.spec.ts on
+# E2E_GRAPH_WORKERS workers, then every other spec on one. Both always run,
+# and the target fails if either did; one invocation with a project
+# dependency would skip every serial spec after any graph failure. Each
+# run starts its own services, about 25s. Playwright answers Ctrl-C by
+# exiting 130 rather than dying of the signal, so the trap is what stops
+# the serial run from starting after one. Playwright is run through its own
+# node_modules/.bin launcher, which execs node, not through `pnpm exec`:
+# on Ctrl-C pnpm exits at once and the runner dies before its teardown,
+# leaving its container and temp directory for the next run's sweep.
 e2e: build
 	@PATH="$(E2E_BIN):$$PATH" sh -c 'command -v skift >/dev/null && command -v mill >/dev/null' || { \
 		echo "e2e: skift and/or mill not on PATH. Run 'make services' (sibling ../skift, ../mill checkouts), or install the versions pinned in web/e2e/versions.json." >&2; \
 		exit 1; \
 	}
 	PATH="$(E2E_BIN):$$PATH" pnpm --dir web exec vitest run --config e2e/vitest.config.ts
-	PATH="$(E2E_BIN):$$PATH" pnpm --dir web exec playwright test
+	trap 'exit 130' INT TERM; rc=0; \
+	(cd web && PATH="$(E2E_BIN):$$PATH" STEADING_E2E_GRAPH_WORKERS="$(E2E_GRAPH_WORKERS)" ./node_modules/.bin/playwright test --project graph) || rc=1; \
+	(cd web && PATH="$(E2E_BIN):$$PATH" ./node_modules/.bin/playwright test --project serial) || rc=1; \
+	exit $$rc
 
 # The gate before a commit, and what CI runs.
 check: build lint test e2e
