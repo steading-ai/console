@@ -222,7 +222,8 @@ describe("createSkiftWatch", () => {
 
   // A GetNode read of slug#1 (or `ref`) that always fails, so it has no
   // data of its own (console#140), beside the graph of project "slug" (id
-  // p1) that holds the node as n1, blocked by n9 in project p2.
+  // p1) that holds the node as n1, blocked by n9 in project p2, and
+  // slug#2 as n2, which no edge touches; n8, in p2, blocks n3.
   async function failedNodeFetchesAfter(ev: Ev, withGraph = true, ref = "slug#1"): Promise<number> {
     const client = scriptedClient([{ items: [response("c0"), response("c1", ev)], delays: [0, 30] }]);
     const engine = createSkiftWatch({ client, queryClient });
@@ -234,7 +235,10 @@ describe("createSkiftWatch", () => {
             { id: "n1", projectId: "p1", reference: "slug#1" },
             { id: "n2", projectId: "p1", reference: "slug#2" },
           ],
-          edges: [{ from: "n9", to: "n1" }],
+          edges: [
+            { from: "n9", to: "n1" },
+            { from: "n8", to: "n3" },
+          ],
         }))
       : () => {};
     const fetches = vi.fn(async () => {
@@ -268,6 +272,16 @@ describe("createSkiftWatch", () => {
   it("invalidates a node read that has only failed for an event naming a neighbor across projects", async () => {
     // n9, in p2, blocks n1: its completion names only n9, and changes n1.
     expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p2", op: "complete_node" })).toBe(2);
+  });
+
+  it("knows a node that no edge touches by its own id: an event naming it re-reads it, whatever its project", async () => {
+    // n2 has no edge in the graph, so only its id can match.
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n7", project: "p2", op: "add_edge", after: { FromNode: "n2", ToNode: "n7" } }, true, "slug#2")).toBe(2);
+  });
+
+  it("takes only its own node's edges from the graph: a neighbor of another node changing elsewhere leaves it alone", async () => {
+    // n8, in p2, blocks n3, not n1.
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n8", project: "p2", op: "complete_node" })).toBe(1);
   });
 
   it("knows an org-qualified reference's node by the graph's own reference", async () => {
