@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleCheck, CircleX, Info, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { cn } from "./cn";
 import { createToaster, type Toast, type ToastInput, type ToastType, type Toaster } from "./toastQueue";
@@ -34,9 +34,18 @@ export function useToast(): (input: ToastInput) => number {
 // popover. It never takes focus; its X buttons can be tabbed to.
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toaster] = useState(createToaster);
-  useEffect(() => () => toaster.stop(), [toaster]);
+  // start as well as stop: a Fast Refresh runs the cleanup and then the
+  // effect again on the same toaster, which would otherwise be left with no
+  // timer.
+  useEffect(() => {
+    toaster.start();
+    return toaster.stop;
+  }, [toaster]);
   const toasts = useSyncExternalStore(toaster.subscribe, toaster.toasts);
   const shown = useLeaving(toasts);
+  // Where focus was before it entered the stack, to give it back when the
+  // toast that holds it goes and no other toast can take it.
+  const returnFocus = useRef<HTMLElement | null>(null);
 
   return (
     <ToasterContext.Provider value={toaster}>
@@ -46,10 +55,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       <div
         aria-live="polite"
         data-testid="toasts"
+        onFocus={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) returnFocus.current = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null;
+        }}
         className="pointer-events-none fixed inset-x-2 bottom-2 z-[60] flex flex-col md:inset-x-auto md:right-4 md:bottom-4 md:w-80"
       >
         {shown.map(({ toast, leaving }) => (
-          <ToastItem key={toast.id} toast={toast} leaving={leaving} toaster={toaster} />
+          <ToastItem key={toast.id} toast={toast} leaving={leaving} toaster={toaster} returnFocus={returnFocus} />
         ))}
       </div>
     </ToasterContext.Provider>
@@ -83,8 +95,17 @@ function useLeaving(toasts: readonly Toast[]): { toast: Toast; leaving: boolean 
   );
 }
 
-function ToastItem({ toast, leaving, toaster }: { toast: Toast; leaving: boolean; toaster: Toaster }) {
-  const { icon: Icon, box, mark } = looks[toast.type];
+function ToastItem({
+  toast,
+  leaving,
+  toaster,
+  returnFocus,
+}: {
+  toast: Toast;
+  leaving: boolean;
+  toaster: Toaster;
+  returnFocus: React.RefObject<HTMLElement | null>;
+}) {
   // Hover and focus each hold the clock; it runs again only when both have
   // left.
   const [hovered, setHovered] = useState(false);
@@ -95,12 +116,36 @@ function ToastItem({ toast, leaving, toaster }: { toast: Toast; leaving: boolean
     else toaster.resume(toast.id);
   }, [held, toaster, toast.id]);
 
+  // A leaving toast is inert: out of the tab order and the accessibility
+  // tree, and its X can't be pressed twice. If it holds focus, focus moves
+  // first, since inert would drop it on <body>: from the keyboard to the next
+  // toast's X, or the one before; otherwise, or with no toast left, back to
+  // where it was before the stack. Set here rather than as a prop so the
+  // focus moves before the toast goes inert.
+  const row = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = row.current;
+    if (!leaving || !el) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && el.contains(active)) {
+      const xs = [...(el.parentElement?.querySelectorAll<HTMLElement>('[data-testid="toast"] button') ?? [])];
+      const after = (b: HTMLElement) => (el.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+      const sibling = active.matches(":focus-visible") ? (xs.find(after) ?? xs.findLast((b) => !after(b))) : undefined;
+      const back = returnFocus.current?.isConnected ? returnFocus.current : undefined;
+      const target = sibling ?? back;
+      if (target) target.focus();
+      else active.blur();
+    }
+    el.inert = true;
+  }, [leaving, returnFocus]);
+
   // The row collapses as the toast fades, so the ones above glide down into
   // its place instead of dropping when it goes. The gap between toasts is
   // padding inside the row, so it collapses with it. Clipped only while
   // leaving: otherwise the clip would cut off the toast's shadow.
   return (
     <div
+      ref={row}
       className={cn(
         "grid transition-[grid-template-rows] duration-150 ease-out motion-reduce:transition-none",
         leaving ? "grid-rows-[0fr]" : "grid-rows-[1fr]",
@@ -108,38 +153,65 @@ function ToastItem({ toast, leaving, toaster }: { toast: Toast; leaving: boolean
     >
       <div className={cn("min-h-0", leaving && "overflow-hidden")}>
         <div className="pt-2">
-          <div
-            role={toast.type === "warn" || toast.type === "error" ? "alert" : "status"}
-            data-testid="toast"
-            data-type={toast.type}
-            data-leaving={leaving || undefined}
-            aria-hidden={leaving || undefined}
+          <ToastCard
+            type={toast.type}
+            message={toast.message}
+            leaving={leaving}
+            onDismiss={() => toaster.dismiss(toast.id)}
             onPointerEnter={() => setHovered(true)}
             onPointerLeave={() => setHovered(false)}
             onFocus={() => setFocused(true)}
             onBlur={(e) => {
               if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false);
             }}
-            className={cn(
-              "flex items-start gap-2 rounded-md border py-2 pr-1.5 pl-3 text-text shadow-xl",
-              "transition-[opacity,translate] duration-150 ease-out starting:translate-y-2 starting:opacity-0 motion-reduce:transition-none",
-              leaving ? "pointer-events-none opacity-0" : "pointer-events-auto",
-              box,
-            )}
-          >
-            <Icon aria-hidden className={cn("mt-px size-4 shrink-0", mark)} />
-            <p className="min-w-0 flex-1 text-[13px] leading-5 [overflow-wrap:anywhere]">{toast.message}</p>
-            <button
-              type="button"
-              onClick={() => toaster.dismiss(toast.id)}
-              aria-label="Dismiss notification"
-              className="-my-0.5 shrink-0 rounded-sm p-1 text-text/70 hover:bg-black/20 hover:text-text focus-visible:outline-2 focus-visible:outline-text"
-            >
-              <X aria-hidden className="size-3.5" />
-            </button>
-          </div>
+          />
         </div>
       </div>
+    </div>
+  );
+}
+
+// One toast as drawn, with no clock or queue: its type sets the background,
+// border and icon. A leaving toast carries its own test id, so a spec that
+// looks for a toast never finds one that is fading out.
+export function ToastCard({
+  type,
+  message,
+  leaving = false,
+  onDismiss,
+  ...handlers
+}: {
+  type: ToastType;
+  message: string;
+  leaving?: boolean;
+  onDismiss: () => void;
+} & Pick<React.HTMLAttributes<HTMLDivElement>, "onPointerEnter" | "onPointerLeave" | "onFocus" | "onBlur">) {
+  const { icon: Icon, box, mark } = looks[type];
+  return (
+    <div
+      {...handlers}
+      role={type === "warn" || type === "error" ? "alert" : "status"}
+      data-testid={leaving ? "toast-leaving" : "toast"}
+      data-type={type}
+      className={cn(
+        "flex items-start gap-2 rounded-md border py-2 pr-1.5 pl-3 text-text shadow-xl",
+        "transition-[opacity,translate] duration-150 ease-out starting:translate-y-2 starting:opacity-0 motion-reduce:transition-none",
+        leaving ? "pointer-events-none opacity-0" : "pointer-events-auto",
+        box,
+      )}
+    >
+      <Icon aria-hidden className={cn("mt-px size-4 shrink-0", mark)} />
+      {/* A long message scrolls inside the toast rather than pushing the
+          stack, and the X of the toast above it, off the screen. */}
+      <p className="max-h-40 min-w-0 flex-1 overflow-y-auto text-[13px] leading-5 [overflow-wrap:anywhere]">{message}</p>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label="Dismiss notification"
+        className="-my-0.5 shrink-0 rounded-sm p-1 text-text/70 hover:bg-white/10 hover:text-text focus-visible:outline-2 focus-visible:outline-text"
+      >
+        <X aria-hidden className="size-3.5" />
+      </button>
     </div>
   );
 }

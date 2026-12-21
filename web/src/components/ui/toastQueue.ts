@@ -9,6 +9,8 @@ export interface ToastInput {
   type: ToastType;
   message: string;
   // Milliseconds until it goes on its own; DEFAULT_DURATION when left out.
+  // Infinity keeps it until it is dismissed; 0 or less (or NaN) means it
+  // goes at once.
   duration?: number;
 }
 
@@ -75,6 +77,8 @@ export interface Toaster {
   dismiss(id: number): void;
   pause(id: number): void;
   resume(id: number): void;
+  // Sets the timer for what is showing; for mount.
+  start(): void;
   // Clears the timer; for unmount.
   stop(): void;
 }
@@ -115,6 +119,7 @@ export function createToaster(): Toaster {
     dismiss: (id) => dispatch({ kind: "dismiss", id }),
     pause: (id) => dispatch({ kind: "pause", id, now: Date.now() }),
     resume: (id) => dispatch({ kind: "resume", id, now: Date.now() }),
+    start: schedule,
     stop() {
       clearTimeout(timer);
       timer = undefined;

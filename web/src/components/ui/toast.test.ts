@@ -1,5 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createToaster, DEFAULT_DURATION, toastReducer, type Toast, type ToastInput } from "./toastQueue";
+import { ToastCard } from "./Toast";
+import { createToaster, DEFAULT_DURATION, toastReducer, type Toast, type ToastInput, type ToastType } from "./toastQueue";
 
 const add = (state: readonly Toast[], id: number, input: ToastInput, now = 0) => toastReducer(state, { kind: "add", id, input, now });
 
@@ -90,10 +93,51 @@ describe("createToaster", () => {
     expect(listener).toHaveBeenCalledOnce();
   });
 
+  it("start after stop sets the timer again, so what is showing still goes", () => {
+    const toaster = createToaster();
+    toaster.show({ type: "info", message: "a", duration: 1000 });
+    toaster.stop();
+    toaster.start();
+    vi.advanceTimersByTime(1000);
+    expect(toaster.toasts()).toHaveLength(0);
+  });
+
   it("stop clears the pending timer", () => {
     const toaster = createToaster();
     toaster.show({ type: "info", message: "a" });
     toaster.stop();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+// Scenario: The type sets color and icon
+describe("ToastCard", () => {
+  const types: ToastType[] = ["info", "warn", "error", "success"];
+  const render = (type: ToastType, leaving = false) =>
+    renderToStaticMarkup(createElement(ToastCard, { type, message: `a ${type} toast`, leaving, onDismiss: () => {} }));
+  const background = (html: string) => html.match(/\bbg-[a-z]+-soft\b/)?.[0];
+  const icon = (html: string) => html.match(/\blucide-(?!x\b)[a-z-]+/)?.[0];
+
+  it("gives each type its own data-type, background and icon", () => {
+    const drawn = types.map((type) => render(type));
+    drawn.forEach((html, i) => {
+      expect(html).toContain(`data-type="${types[i]}"`);
+      expect(html).toContain('aria-label="Dismiss notification"');
+    });
+    const backgrounds = drawn.map(background);
+    const icons = drawn.map(icon);
+    expect(backgrounds.every(Boolean) && icons.every(Boolean)).toBe(true);
+    expect(new Set(backgrounds).size).toBe(4);
+    expect(new Set(icons).size).toBe(4);
+  });
+
+  it("warn and error interrupt as alerts; info and success wait as status", () => {
+    expect(types.map((type) => render(type).match(/role="(\w+)"/)?.[1])).toEqual(["status", "alert", "alert", "status"]);
+  });
+
+  it("a leaving toast is not found as a toast", () => {
+    expect(render("success")).toContain('data-testid="toast"');
+    expect(render("success", true)).toContain('data-testid="toast-leaving"');
+    expect(render("success", true)).not.toContain('data-testid="toast"');
   });
 });
