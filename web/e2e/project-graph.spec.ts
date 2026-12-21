@@ -2420,13 +2420,13 @@ test.describe("filter mode", () => {
     await expectDims(page, all(), []);
   });
 
-  test("opening filter mode clears the focus and shows the whole project", async ({ page }) => {
+  test("opening filter mode keeps the focus and searches what is shown (console#132)", async ({ page }) => {
     await visit(page, `?focus=${f.b.number}`);
     await expect(card(page, f.d)).toHaveCount(0);
     await page.getByTestId("filter-toggle").click();
     await expect(filterPanel(page)).toBeVisible();
-    await expect(page).not.toHaveURL(/focus=/);
-    await expect(card(page, f.d)).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${f.b.number}(&|$)`));
+    await expect(card(page, f.d)).toHaveCount(0);
   });
 
   test("Focusing a hit keeps filter mode and its filter, applied inside the focus's neighborhood", async ({ page }) => {
@@ -3559,6 +3559,375 @@ test.describe("search stays open while following a hit", () => {
     await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByTestId("filter-text")).toBeFocused();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${middle().number}(&|$)`));
+  });
+});
+
+test.describe("opening search keeps the focus (console#132)", () => {
+  let project = "";
+  const p = {} as Record<"epic" | "k1" | "k2" | "far" | "heron", Filed>;
+  test.beforeAll(() => {
+    project = `${slug}-open-focus-${(cameraProjects++).toString(36)}`;
+    skift(["project", "create", project, "--slug", project]);
+    p.epic = create("the epic", undefined, project);
+    p.k1 = create("otter one", p.epic, project);
+    p.k2 = create("child two", p.epic, project);
+    // Outside the epic and connected, so a search draws it without a focus
+    // and lists it apart with one.
+    p.far = create("otter far", undefined, project);
+    p.heron = create("heron", undefined, project);
+    skift(["link", p.k1.reference, p.k2.reference, "-p", project]);
+    skift(["link", p.far.reference, p.heron.reference, "-p", project]);
+    // A word deep in a long body, past the panel's first screen.
+    const body = [...Array.from({ length: 40 }, (_, i) => `Filler paragraph ${i + 1}, nothing to find here.`), "The quince at the end."].join("\n\n");
+    skift(["update", p.k2.reference, "--body", body, "-p", project]);
+  });
+  const filterPanel = (page: Page) => page.getByTestId("filter-panel");
+  const searchToggle = (page: Page) => filterPanel(page).getByRole("button", { name: "Search / filter" });
+  const drawn = (page: Page) => page.locator(".react-flow__node").evaluateAll((els) => els.map((e) => e.getAttribute("data-id")).sort());
+  const viewport = (page: Page) => page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
+  const dim = (page: Page, x: Filed) => card(page, x).locator("[data-dimmed]").first();
+  const scrollTop = (page: Page) => page.getByTestId("graph-panel").evaluate((el) => el.scrollTop);
+  const marks = (page: Page) =>
+    page.evaluate(() => [...(CSS.highlights.get("panel-search") ?? [])].map((r) => (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid")));
+  // The panel stayed at the text box: nothing scrolled, given time to.
+  const stayedAtText = async (page: Page) => {
+    await page.waitForTimeout(500);
+    expect(await scrollTop(page)).toBe(0);
+    await expect(page.getByTestId("filter-text")).toBeInViewport();
+  };
+  const childTwo = (page: Page) => page.getByTestId("filter-result").filter({ hasText: "child two" });
+  const focusEpic = async (page: Page) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.epic.number}`);
+    await expect(card(page, p.k1)).toBeVisible();
+    await expect(card(page, p.far)).toHaveCount(0);
+    await expect(page.getByTestId("node-title")).toHaveText("the epic");
+    await page.waitForTimeout(500);
+    await settled(page);
+  };
+  const opens = {
+    '"/"': (page: Page) => page.keyboard.press("/"),
+    "the search button": (page: Page) => page.getByTestId("filter-toggle").click(),
+  };
+
+  for (const [how, open] of Object.entries(opens)) {
+    test(`Focus an epic and open search by ${how}: the focus stays, the canvas doesn't move, the search unfolds with the cursor in it above the epic's panel`, async ({ page }) => {
+      await focusEpic(page);
+      const nodes = await drawn(page);
+      const camera = await viewport(page);
+      await open(page);
+      await expect(filterPanel(page)).toBeVisible();
+      await expect(page).toHaveURL(/[?&]filter=true/);
+      await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.epic.number}(&|$)`));
+      await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByTestId("filter-text")).toBeFocused();
+      await expect(page.getByTestId("node-title")).toHaveText("the epic");
+      const [text, detail] = await Promise.all([page.getByTestId("filter-text").boundingBox(), page.getByTestId("node-detail").boundingBox()]);
+      expect(detail!.y).toBeGreaterThan(text!.y + text!.height);
+      // Nothing redrawn, nothing moved, given time to.
+      await page.waitForTimeout(500);
+      await settled(page);
+      expect(await drawn(page)).toEqual(nodes);
+      expect(await viewport(page)).toBe(camera);
+    });
+  }
+
+  test("Typing a word found inside and outside the focus's neighborhood dims the drawn non-hits and lists the hit outside it", async ({ page }) => {
+    await focusEpic(page);
+    const camera = await viewport(page);
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await expect(dim(page, p.k1)).toHaveAttribute("data-dimmed", "false");
+    await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "true");
+    await expect(card(page, p.far)).toHaveCount(0);
+    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more node matches but isn't drawn around #${p.epic.number}. Double-click one to focus it.`);
+    const outsideRow = page.locator('[data-testid="filter-result"][data-outside]');
+    await expect(outsideRow).toHaveCount(1);
+    await expect(outsideRow).toContainText("otter far");
+    // The hits don't steer the camera while a node is focused (console#125).
+    await page.waitForTimeout(500);
+    await settled(page);
+    expect(await viewport(page)).toBe(camera);
+  });
+
+  test("The unfold is this focus's: the stored fold is left alone, and following a hit to another node folds the search again", async ({ page }) => {
+    // This device's stored fold: folded, so writing it would show.
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem("seeded")) {
+        localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["filter"]));
+        sessionStorage.setItem("seeded", "1");
+      }
+    });
+    await focusEpic(page);
+    const folds = () => page.evaluate(() => JSON.parse(localStorage.getItem("steading.graph.collapsedSections") ?? "[]") as string[]);
+    const stored = await folds();
+    expect(stored).toContain("filter");
+    await page.keyboard.press("/");
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    expect(await folds()).toEqual(stored);
+    await page.keyboard.type("otter");
+    await page.locator('[data-testid="filter-result"][data-outside]').dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.far.number}(&|$)`));
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    expect(await folds()).toEqual(stored);
+  });
+
+  test("Typing a word the focused node's body holds far down marks it, and the panel doesn't scroll from the text box", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.type("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "false");
+    await expect
+      .poll(() => page.evaluate(() => [...(CSS.highlights.get("panel-search") ?? [])].map((r) => (r as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid"))))
+      .toEqual(["node-body"]);
+    await page.waitForTimeout(500);
+    expect(await page.getByTestId("graph-panel").evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(page.getByTestId("filter-text")).toBeInViewport();
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+  });
+
+  test("Reopening search over a focus that arrived in search doesn't scroll the panel either", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=child`);
+    await childTwo(page).dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.k2.number}(&|$)`));
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.type("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect.poll(() => marks(page)).toEqual(["node-body"]);
+    await stayedAtText(page);
+  });
+
+  test("A focus that arrived in search stops being a hit and turns into one again as the reader types: the panel doesn't scroll", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=child`);
+    await childTwo(page).dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.k2.number}(&|$)`));
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await searchToggle(page).click();
+    await page.getByTestId("filter-text").fill("heron");
+    await expect(page).toHaveURL(/[?&]q=heron/);
+    await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "true");
+    await page.getByTestId("filter-text").fill("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect.poll(() => marks(page)).toEqual(["node-body"]);
+    await stayedAtText(page);
+  });
+
+  test("Turning Body on in a search a focus arrived in, so the focused node turns into a hit, doesn't scroll the panel", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}&filter=1&q=quince&qBody=false`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "true");
+    await searchToggle(page).click();
+    await page.getByTestId("filter-text-body").check();
+    await expect(page).not.toHaveURL(/qBody=/);
+    await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "false");
+    await expect.poll(() => marks(page)).toEqual(["node-body"]);
+    await page.waitForTimeout(500);
+    expect(await scrollTop(page)).toBe(0);
+  });
+
+  test("Double-clicking the focused node's own body line in the results opens the panel at that match", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("/");
+    await page.keyboard.type("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect(page).toHaveURL(/[?&]hlIn=body/);
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+    const inView = await page.evaluate(() => {
+      const r = [...(CSS.highlights.get("panel-search") ?? [])][0] as Range | undefined;
+      const panel = document.querySelector('[data-testid="graph-panel"]')!.getBoundingClientRect();
+      const box = r?.getBoundingClientRect();
+      return box ? box.top >= panel.top && box.bottom <= panel.bottom : false;
+    });
+    expect(inView).toBe(true);
+    // Back at the top, the same line double-clicked again opens it again.
+    await page.getByTestId("graph-panel").evaluate((el) => el.scrollTo({ top: 0 }));
+    await expect.poll(() => scrollTop(page)).toBe(0);
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+  });
+
+  test("Back to the entry where the reader picked a tab, after the same match line was asked again, shows their tab", async ({ page }) => {
+    const tab = (t: string) => page.locator(`[role="tab"][data-tab="${t}"]`);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("/");
+    await page.keyboard.type("quince");
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect(page).toHaveURL(/[?&]hlIn=body/);
+    await tab("comments").click();
+    await expect(page).toHaveURL(/nodeTab=comments/);
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect(page).not.toHaveURL(/nodeTab=/);
+    await expect(tab("body")).toHaveAttribute("aria-selected", "true");
+    await page.goBack();
+    await expect(page).toHaveURL(/nodeTab=comments/);
+    await expect(tab("comments")).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("Following a hit just after typing, before the text settles, still opens the followed node at its match", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=quinc`);
+    await expect(childTwo(page)).toBeVisible();
+    // The node's details are slow to arrive, as on a real network.
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      await new Promise((r) => setTimeout(r, 900));
+      return route.continue();
+    });
+    await page.getByTestId("filter-text").fill("quince");
+    await childTwo(page).locator('[data-where="body"]').dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.k2.number}(&|$)`));
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+  });
+
+  test("\"/\" in a search a focus arrived in spends the opening: Back to it after closing opens nothing", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}&filter=1&q=quince`);
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+    await page.getByTestId("graph-panel").evaluate((el) => el.scrollTo({ top: 0 }));
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(filterPanel(page)).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await scrollTop(page)).toBe(0);
+  });
+
+  test("Text still settling when the search closes spends the opening: Back to it opens nothing", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k2.number}&filter=1&q=quinc`);
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+    await page.getByTestId("graph-panel").evaluate((el) => el.scrollTo({ top: 0 }));
+    await searchToggle(page).click();
+    await page.getByTestId("filter-text").fill("quince");
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(/[?&]q=quince/);
+    await expect(filterPanel(page)).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await scrollTop(page)).toBe(0);
+  });
+
+  test("Without a focus, opening shows the search over the whole project, as before", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}`);
+    await expect(card(page, p.far)).toBeVisible();
+    await page.keyboard.press("/");
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(card(page, p.far)).toBeVisible();
+    await expect(card(page, p.k1)).toBeVisible();
+  });
+
+  test("Clearing the focus while searching shows the search over the whole project", async ({ page }) => {
+    await focusEpic(page);
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await page.getByTestId("graph-panel").getByRole("button", { name: /clear focus/ }).click();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await expect(card(page, p.far)).toBeVisible();
+    await expect(dim(page, p.far)).toHaveAttribute("data-dimmed", "false");
+    await expect(dim(page, p.heron)).toHaveAttribute("data-dimmed", "true");
+  });
+
+  test("With this device's stored fold folded, clearing the focus leaves the search unfolded until the reader folds it, and writes nothing", async ({ page }) => {
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem("seeded")) {
+        localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["filter"]));
+        sessionStorage.setItem("seeded", "1");
+      }
+    });
+    const folds = () => page.evaluate(() => JSON.parse(localStorage.getItem("steading.graph.collapsedSections") ?? "[]") as string[]);
+    await focusEpic(page);
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await page.getByTestId("graph-panel").getByRole("button", { name: /clear focus/ }).click();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+    await expect(page.getByTestId("filter-text")).toHaveValue("otter");
+    expect(await folds()).toContain("filter");
+    // Folding it ends the carry: the stored fold shows, still unwritten.
+    await searchToggle(page).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    expect(await folds()).toContain("filter");
+  });
+
+  test("With the stored fold unfolded, clearing the focus leaves the search unfolded, and one click folds it", async ({ page }) => {
+    await focusEpic(page);
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await page.getByTestId("graph-panel").getByRole("button", { name: /clear focus/ }).click();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await searchToggle(page).click();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("The carried unfold ends when the search closes or another node is focused", async ({ page }) => {
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem("seeded")) {
+        localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(["filter"]));
+        sessionStorage.setItem("seeded", "1");
+      }
+    });
+    const clearFocus = () => page.getByTestId("graph-panel").getByRole("button", { name: /clear focus/ }).click();
+    await focusEpic(page);
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await clearFocus();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    // Another focus: its own fold, folded; cleared, the stored fold shows.
+    await card(page, p.far).click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.far.number}(&|$)`));
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    await clearFocus();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    // Carried again, then closed: Back to the search shows the stored fold.
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.epic.number}`);
+    await expect(card(page, p.k1)).toBeVisible();
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await clearFocus();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(filterPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(filterPanel(page)).toBeVisible();
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("Clicking the focused card while searching clears the focus and shows the search over the whole project", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${p.k1.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.keyboard.press("/");
+    await page.keyboard.type("otter");
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await card(page, p.k1).click();
+    await expect(page).not.toHaveURL(/[?&]focus=/);
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    await expect(card(page, p.far)).toBeVisible();
+    await expect(dim(page, p.far)).toHaveAttribute("data-dimmed", "false");
+    await expect(dim(page, p.heron)).toHaveAttribute("data-dimmed", "true");
   });
 });
 
@@ -7188,8 +7557,7 @@ test.describe("panel tabs", () => {
   });
 
   test("double-clicking a result's title opens no tab, so the node opens on Body, whatever tab the address carried", async ({ page }) => {
-    // An address carrying a tab into filter mode, as opening filter mode
-    // from a focused node did before it dropped the tab.
+    // An address carrying a tab into filter mode with no focus.
     await searchYak(page, "&nodeTab=comments");
     await yakResult(page).getByText("tabs yak").dblclick();
     await expect(page).toHaveURL(new RegExp(`focus=${n.yak.number}`));
@@ -7202,16 +7570,19 @@ test.describe("panel tabs", () => {
     expect(await page.getByTestId("graph-panel").evaluate((el) => el.scrollTop)).toBe(0);
   });
 
-  test("filter mode sets the focus's tab aside: opening it and closing it drop the tab", async ({ page }) => {
+  test("opening filter mode from a focus keeps the focus's tab (console#132), and closing it keeps the tab too", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${project}?focus=${n.leaf.number}&nodeTab=dependency`);
     await expect(tab(page, "dependency")).toHaveAttribute("aria-selected", "true");
     await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 } });
     await page.keyboard.press("/");
     await expect(page.getByTestId("filter-panel")).toBeVisible();
-    await expect(page).not.toHaveURL(/nodeTab=/);
+    await expect(page).toHaveURL(/nodeTab=dependency/);
+    await expect(tab(page, "dependency")).toHaveAttribute("aria-selected", "true");
+    // Escape in the text box (where "/" put the cursor) closes the search.
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("filter-panel")).toHaveCount(0);
-    await expect(page).not.toHaveURL(/nodeTab=/);
+    await expect(page).toHaveURL(/nodeTab=dependency/);
+    await expect(tab(page, "dependency")).toHaveAttribute("aria-selected", "true");
   });
 
   test("closing filter mode keeps a focused node's tab, and drops a tab with no focus", async ({ page }) => {

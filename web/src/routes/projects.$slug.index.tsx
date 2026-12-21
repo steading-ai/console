@@ -361,6 +361,30 @@ function ProjectPage() {
   const view = [slug, focus, search.up, search.down, search.closed, search.isolated, search.flat].join("|");
 
   const set = (patch: Partial<Search>) => void navigate({ search: (s) => ({ ...s, ...patch }) });
+  // The focused node's panel opens at its first match only for a focus
+  // that arrived in search (following a hit, a link or a reload of one,
+  // Back to one): a search opened over a focus (console#132), or a focus
+  // that turns into a hit as the reader types, is marked but scrolls
+  // nothing, so the panel stays at the text box being typed in. A result's
+  // match line double-clicked asks for the opening, on the focused node
+  // too.
+  const arrivalKey = `${slug}#${focus ?? ""}`;
+  const [arrivedAt, setArrivedAt] = useState(arrivalKey);
+  const [arrivedInSearch, setArrivedInSearch] = useState(open);
+  if (arrivedAt !== arrivalKey) {
+    setArrivedAt(arrivalKey);
+    setArrivedInSearch(open);
+  }
+  // The reader's first change to the search (an explicit open, typing, a
+  // toggle, a facet, reset) spends the arrival's opening: editing never
+  // scrolls the panel, whether or not the node was a hit before. Back to a
+  // search on the same focus then opens nothing either; another focus, or
+  // a reload, arrives again.
+  const spendArrival = () => setArrivedInSearch(false);
+  // A match line asked again where the address already points (the same
+  // node, the same field) counts here: the same visit opens anew. Another
+  // line or another node is a new visit already (console#132).
+  const [asks, setAsks] = useState(0);
   // Focusing a node in filter mode keeps the search open, filter and all
   // (console#125): the canvas draws the focus's neighborhood with the
   // filter applied inside it, and the panel shows the search folded above
@@ -371,9 +395,14 @@ function ProjectPage() {
   // Where the reader asked the match to open (a result's body or comment
   // line) is kept only for a hit of the whole filter: a highlight marks a
   // hit (console#84).
-  const focusNumber = (n: number | undefined, at?: MatchedIn) =>
-    void flushText().then(() =>
-      navigate({
+  const focusNumber = (n: number | undefined, at?: MatchedIn) => {
+    // Asked again where the address already says (the same node, the same
+    // field): the visit is the same, so the ask itself opens it anew.
+    let again = false;
+    void flushText().then(async () => {
+      // After the flush, which spends the arrival: this ask restores it.
+      if (at) setArrivedInSearch(true);
+      await navigate({
         search: (s) => {
           const target = n ? byNumber.get(n) : undefined;
           const hit = !!graph && !!target && matches(target, filterFromSearch(s), { graph, texts });
@@ -386,10 +415,13 @@ function ProjectPage() {
           // unless a match opens another. A walk from one focus to the next
           // keeps the tab, as it does without a search.
           if (!n || (s.filter && !s.focus)) delete out.nodeTab;
+          again = !!out.hlIn && s.focus === n && s.hlIn === out.hlIn;
           return out;
         },
-      }),
-    );
+      });
+      if (again) setAsks((k) => k + 1);
+    });
+  };
   const focusOn = (id: string | undefined, at?: MatchedIn) => {
     const n = id ? graph?.nodes.get(id) : undefined;
     focusNumber(n ? Number(n.number) : undefined, at);
@@ -427,6 +459,8 @@ function ProjectPage() {
     const text = pendingText.current;
     pendingText.current = undefined;
     if (text === undefined || !open) return;
+    // Typed text is a change to the search, as through editFilter.
+    spendArrival();
     await navigate({
       replace: true,
       search: (s) => {
@@ -436,20 +470,30 @@ function ProjectPage() {
       },
     });
   };
-  const openFilter = () => {
+  // An explicit open: the cursor goes to the text box, and the search
+  // opens over what is shown (console#132). A focus stays, with its tab and
+  // neighborhood, and the canvas doesn't move: the search is applied inside
+  // the neighborhood and the results list names the hits outside it, as
+  // after following a hit (console#125). Folded for this focus, the search
+  // unfolds for it (the text box asks to), leaving the stored fold alone.
+  // `edit`, if given, changes the filter as it opens, or as it stands if the
+  // search is open already: a way in with a filter in hand.
+  const openFilter = (edit?: (f: GraphFilter) => void) => {
     wantText.current = true;
     setTextFocus((k) => k + 1);
-    if (open) return;
+    spendArrival();
+    if (open) {
+      if (edit) editFilter(edit);
+      return;
+    }
     // A filter the address already applies (a shared link) is kept; with
     // none, the search starts empty: closing cleared the last one
     // (console#126), and Back is the way to it.
     void navigate({
       search: (s) => {
-        const here = filterToSearch(filterFromSearch(s));
-        // Filter mode sets the focus aside, and with it the focus's tab.
-        const out: Search = { ...withoutFilter(s), focus: undefined, filter: true, ...here };
-        delete out.nodeTab;
-        return out;
+        const f = filterFromSearch(s);
+        edit?.(f);
+        return { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
       },
     });
   };
@@ -479,7 +523,8 @@ function ProjectPage() {
   };
   // Changes the filter from the address as it stands when the navigation
   // runs, so a debounced text change never undoes a click made meanwhile.
-  const editFilter = (edit: (f: GraphFilter) => void, replace = false) =>
+  const editFilter = (edit: (f: GraphFilter) => void, replace = false) => {
+    spendArrival();
     void navigate({
       replace,
       search: (s) => {
@@ -488,6 +533,7 @@ function ProjectPage() {
         return { ...withoutFilterParams(s), filter: true, ...filterToSearch(f) };
       },
     });
+  };
   // "/" opens filter mode and puts the cursor in its text box (not while
   // typing elsewhere); Escape closes it. Cmd/Ctrl+F stays the browser's.
   const keys = useRef<(e: KeyboardEvent) => void>(undefined);
@@ -507,14 +553,20 @@ function ProjectPage() {
   // A focus in search folds the search to its header (console#125), over
   // the stored fold, which it leaves alone: the reader may unfold it for
   // this focus, and another focus folds it again. Without a focus, the
-  // stored fold applies.
+  // stored fold applies, except that a focus cleared while its search was
+  // unfolded leaves it unfolded (console#132): the reader may be typing in
+  // it. That lasts until the search closes, another node is focused, or
+  // the reader folds it, and the stored fold is never written.
   const foldKey = `${slug}#${search.focus ?? ""}`;
   const [unfolded, setUnfolded] = useState(false);
   const [unfoldedAt, setUnfoldedAt] = useState(foldKey);
+  const [carried, setCarried] = useState(false);
   if (unfoldedAt !== foldKey) {
     setUnfoldedAt(foldKey);
+    setCarried(open && !search.focus && unfoldedAt.startsWith(`${slug}#`) && (unfolded || carried));
     setUnfolded(false);
   }
+  if (carried && !open) setCarried(false);
   const searchFold: [boolean, () => void] | undefined = open && focusNode ? [!unfolded, () => setUnfolded((u) => !u)] : undefined;
   // The search's sticky header, measured: the results' headings and a
   // focused node's sticky parts stick below it (console#125). Rounded down,
@@ -538,7 +590,7 @@ function ProjectPage() {
   const query = (search.q ?? "").trim() !== "" ? search.q : undefined;
   const panelSearch: PanelSearch | undefined =
     open && query && focus && lit?.hits.has(focus)
-      ? { query, body: filter.text.body, result: filter.text.result, comments: filter.text.comments, in: search.hlIn, seen: !!search.hlSeen }
+      ? { query, body: filter.text.body, result: filter.text.result, comments: filter.text.comments, in: search.hlIn, seen: !!search.hlSeen, opens: arrivedInSearch, asks }
       : undefined;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => keys.current?.(e);
@@ -595,7 +647,7 @@ function ProjectPage() {
           {/* No side panel below md, so no filter mode either. */}
           <button
             data-testid="filter-toggle"
-            onClick={open ? closeFilter : openFilter}
+            onClick={open ? closeFilter : () => openFilter()}
             aria-pressed={open}
             aria-label="Search and filter"
             title="Search and filter (/)"
@@ -664,22 +716,26 @@ function ProjectPage() {
               // No box (display: contents), so the search's header sticks
               // past it, over the focused node's panel too.
               <div className="contents" style={{ "--panel-head": `${searchHead}px` } as CSSProperties}>
-                <FilterPanel
-                  graph={graph}
-                  filter={filter}
-                  hits={lit?.hits.size}
-                  texts={textsState}
-                  drawn={(grouping?.ids ?? ids).size}
-                  textFocus={textFocus}
-                  takeTextFocus={takeText}
-                  pendingText={pendingText}
-                  onEdit={editFilter}
-                  cancelText={cancelText}
-                  onReset={resetFilter}
-                  onClose={closeFilter}
-                  fold={searchFold}
-                  headRef={searchHeadRef}
-                />
+                <CarriedUnfold carried={carried && !searchFold} onEnd={() => setCarried(false)}>
+                  {(carriedFold) => (
+                    <FilterPanel
+                      graph={graph}
+                      filter={filter}
+                      hits={lit?.hits.size}
+                      texts={textsState}
+                      drawn={(grouping?.ids ?? ids).size}
+                      textFocus={textFocus}
+                      takeTextFocus={takeText}
+                      pendingText={pendingText}
+                      onEdit={editFilter}
+                      cancelText={cancelText}
+                      onReset={resetFilter}
+                      onClose={closeFilter}
+                      fold={searchFold ?? carriedFold}
+                      headRef={searchHeadRef}
+                    />
+                  )}
+                </CarriedUnfold>
                 {lit && hidden && !searchFold?.[0] && (
                   <Section id="results" title={matchesTitle(lit.hits.size + hidden.done.length + hidden.unconnected.length + hidden.both.length)}>
                     <FilterResults
@@ -1179,6 +1235,21 @@ const openingIn: Partial<Record<PanelTab, string>> = {
   comments: '[data-testid="comment-body"]',
 };
 
+// The search unfolded past its focus (console#132), read inside
+// CollapsedSections, where the stored fold lives: shown unfolded while the
+// stored fold is folded, and folding it ends the carry, leaving the stored
+// fold to show. The stored fold unfolded ends the carry at once.
+function CarriedUnfold({ carried, onEnd, children }: { carried: boolean; onEnd: () => void; children: (fold?: [boolean, () => void]) => ReactNode }) {
+  const [folded] = useCollapsed("filter");
+  // Unfolded, the stored fold ends the carry: a fold the reader makes
+  // later (here or in another tab) is theirs to see at once.
+  useEffect(() => {
+    if (carried && !folded) onEnd();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [carried, folded]);
+  return children(carried && folded ? [false, onEnd] : undefined);
+}
+
 // The live search, while the focused node is one of its hits, for its
 // panel to highlight (console#85, console#125): the text and its toggles.
 interface PanelSearch {
@@ -1189,8 +1260,16 @@ interface PanelSearch {
   // Where to open at, when the reader said (a search result's body, result
   // or comment line); otherwise the first match outside the title.
   in?: MatchedIn;
-  // The reader already picked a tab on this visit: open at nothing.
+  // The reader picked a tab on this history entry (hlSeen): open at
+  // nothing, and show their tab over one an opening kept.
   seen?: boolean;
+  // Bumped when a match line is asked again where the address already
+  // points: the same visit opens anew.
+  asks: number;
+  // Whether the focus arrived in search, so the panel opens at its match;
+  // if not (the search was opened over it, or it became a hit as the
+  // reader typed), the match is marked and nothing scrolls (console#132).
+  opens: boolean;
 }
 
 // The panel's footer (console#118): when the graph was read and how
@@ -1349,9 +1428,11 @@ function FocusPanel({
   // ones included: only another node or another search opens it again.
   // The search is live (console#125): editing it while the node is focused
   // re-marks the panel but opens nothing again, so the panel doesn't scroll
-  // away from the text box being typed in. Another node, or the search
-  // coming or going, is another visit.
-  const visit = search ? `${node.id}|${search.in ?? ""}` : "";
+  // away from the text box being typed in. Another node, the search coming
+  // or going, or a result's match line double-clicked (`asks`) is another
+  // visit, though only a focus that arrived in search, or was asked to,
+  // opens at all (`opens`, console#132).
+  const visit = search ? `${node.id}|${search.in ?? ""}|${search.asks}` : "";
   // The tab the source says holds the first match outside the title shows
   // from its first render (console#108; before, its section unfolded).
   // Once drawn, the match is looked for in the rendered text, which is what
@@ -1364,7 +1445,8 @@ function FocusPanel({
   const asked = search?.in && match?.fields.some((f) => f.field === matchField[search.in!]) ? search.in : undefined;
   const revealIn: PanelTab | undefined = asked ?? (first && first.field !== "title" ? tabOf[first.field] : undefined);
   const [settled, setSettled] = useState<string | undefined>();
-  // The tab an opening settled on, until the address says so too.
+  // The tab an opening settled on, until the address says so too. A tab
+  // the reader picked (seen) is theirs: Back to it shows it (console#132).
   const [kept, setKept] = useState<{ visit: string; tab: PanelTab }>();
   const [seenVisit, setSeenVisit] = useState(visit);
   if (seenVisit !== visit) {
@@ -1372,8 +1454,8 @@ function FocusPanel({
     setSettled(undefined);
     setKept(undefined);
   }
-  const opening = revealIn && settled !== visit && !search?.seen ? revealIn : undefined;
-  const wanted = opening ?? (kept?.visit === visit ? kept.tab : undefined) ?? tab ?? "body";
+  const opening = revealIn && settled !== visit && !search?.seen && search?.opens ? revealIn : undefined;
+  const wanted = opening ?? (kept?.visit === visit && !search?.seen ? kept.tab : undefined) ?? tab ?? "body";
   // A tab this node lacks (Children on a leaf, Result on an open node)
   // shows Body, the address left as it is for the next node.
   const shown = tabs.includes(wanted) ? wanted : "body";
@@ -1386,7 +1468,7 @@ function FocusPanel({
   };
   const loaded = detail.data !== undefined;
   const scrolledFor = useRef("");
-  const scrollKey = marked && loaded ? visit : "";
+  const scrollKey = marked?.opens && loaded ? visit : "";
   // The tab strip sticks under the header, and the sections in a tab stick
   // under both: measured, as the header is.
   const strip = useRef<HTMLDivElement>(null);
