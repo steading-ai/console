@@ -6477,6 +6477,31 @@ test.describe("Filters section", () => {
   const toggle = (page: Page) => section(page).getByTestId("filter-facets-toggle");
   const summary = (page: Page) => section(page).getByTestId("filter-facets-summary");
 
+  // console#136. Scenario: Groups read as part of Filters. A slight indent
+  // (the narrow panel can't spare more), and the levels differ by heading.
+  test("the groups read as part of Filters: Filters' heading is set as the panel's sections are, and each group's heading is smaller and fainter", async ({ page }) => {
+    await visit(page, "&kind=bug");
+    await expect(section(page)).toHaveAttribute("data-folded", "false");
+    const style = (el: Locator) =>
+      el.evaluate((e) => {
+        const s = getComputedStyle(e);
+        return { size: parseFloat(s.fontSize), weight: Number(s.fontWeight), color: s.color };
+      });
+    const filters = await style(section(page).locator("h3"));
+    const results = await style(page.locator('[data-testid="section-heading"][data-section="results"] h2'));
+    // A peer of the panel's other sections, not a style of its own.
+    expect(filters).toEqual(results);
+    const parent = (await section(page).locator("h3").boundingBox())!;
+    for (const id of ["labels", "kind", "gates"]) {
+      const h4 = page.getByTestId(`filter-group-${id}`).locator("h4");
+      expect((await h4.boundingBox())!.x).toBeGreaterThan(parent.x);
+      const group = await style(h4);
+      expect(group.size).toBeLessThan(filters.size);
+      expect(group.weight).toBeLessThan(filters.weight);
+      expect(group.color).not.toBe(filters.color);
+    }
+  });
+
   test("folding Filters hides the groups but not the text box; folded, it counts the active facets, and a reload keeps it folded", async ({ page }) => {
     await visit(page, "&kind=bug");
     await expect(section(page)).toHaveAttribute("data-folded", "false");
