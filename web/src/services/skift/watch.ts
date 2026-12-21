@@ -188,9 +188,12 @@ function holdsAny(data: Cached | undefined, nodes: ReadonlySet<string>): boolean
 //   project. Their data names no project, and their key names the project
 //   by slug, not by the id an event carries, so the project is the cached
 //   graph's for that slug (graphProject); texts read only that graph's
-//   nodes, so it is there whenever they are. Invalidated on any project's
-//   events, a node whose read fails, and so is never covered, would be read
-//   again for every change anywhere in the org (console#138).
+//   nodes, so it is there whenever they are. Were they invalidated by any
+//   project's events, a node whose read fails (and so is never covered)
+//   would be read again for every change anywhere in the org (console#138).
+//   One case still reads it: an edge recorded in another project, between
+//   one of its nodes and a node these texts cover, names that node. That is
+//   rare, and costs one read and its retry per such event, never a loop.
 // - The inbox: it has no skift read yet (routes/inbox.tsx is fixtures).
 // A GetNode, graph or texts read that holds a node the events name (or, for
 // the first two, an edge to one) is invalidated whatever its project.

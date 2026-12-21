@@ -252,8 +252,9 @@ export function useNodeTexts(project: string, graphNodes: readonly Node[] | unde
   // the graph's nodes from before it. So once the graph has a node in scope
   // this read didn't cover, it reads again (only that node; textsToRead).
   // Only after a read that succeeded: a failed one keeps the last data,
-  // which never covers the node, and is retried by the query's own retry
-  // and by the stream's reconnect (watch.ts), not here in a loop.
+  // which never covers the node, and is retried by the query's own retry,
+  // by the next event in this project (watch.ts invalidateFor), and by the
+  // stream's reconnect, not here in a loop.
   const covered = query.data;
   const settled = !query.isFetching && !query.isError;
   useEffect(() => {

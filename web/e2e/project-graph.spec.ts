@@ -3001,17 +3001,39 @@ test.describe("filter mode", () => {
     expect(reads.forAdded).toBe(settled);
   });
 
-  test("a comment added while the search includes comments is found without a reload", async ({ page }) => {
+  test("a comment added to a node whose comment reads had failed is found without a reload, once it can be read", async ({ page }) => {
     // The other half of console#138: an event in the texts' own project
-    // still reads them again.
+    // still reads them again. The node it names is one the texts never
+    // covered (each of its reads failed), so only the project, not the
+    // node, can tell that the texts are owed a read.
     const { project, n } = await cameraProject("live-comment", ["quiet a", "quiet b"], [[0, 1]]);
+    let added: Filed | undefined;
+    let failing = true;
+    const reads = { forAdded: 0 };
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      const req = body ? fromBinary(GetNodeRequestSchema, new Uint8Array(body)) : undefined;
+      if (failing && added && req?.view === View.FULL && req.node === added.reference) {
+        reads.forAdded++;
+        return route.abort();
+      }
+      return route.continue();
+    });
     await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=wombat&qComments=1`);
     const count = page.getByTestId("filter-count");
     await expect(count).toHaveText("0 of 2 drawn match");
 
-    skift(["comment", n[1].reference, "a wombat in a comment, for project-graph.spec.ts", "-p", project]);
-    await expect(count).toHaveText("1 of 2 drawn match", { timeout: 5000 });
-    await expect(dimFlagOf(page, n[1])).toHaveAttribute("data-dimmed", "false");
+    added = create("its comments unreadable, for now", undefined, project);
+    skift(["link", n[1].reference, added.reference, "-p", project]);
+    await expect(card(page, added)).toBeAttached({ timeout: 5000 });
+    await expect.poll(() => reads.forAdded, { timeout: 5000 }).toBeGreaterThan(0);
+    // Its reads and their retry settle, failed.
+    await page.waitForTimeout(4000);
+
+    failing = false;
+    skift(["comment", added.reference, "a wombat in a comment, for project-graph.spec.ts", "-p", project]);
+    await expect(count).toHaveText("1 of 3 drawn match", { timeout: 5000 });
+    await expect(dimFlagOf(page, added)).toHaveAttribute("data-dimmed", "false");
   });
 
   test("while the comments load, the count says it isn't final, and the graph's footer and canvas stay as they were", async ({ page }) => {
