@@ -472,69 +472,66 @@ function ProjectPage() {
       },
     });
   };
-  // An explicit open: the cursor goes to the text box, and the search
-  // opens over what is shown (console#132). A focus stays, with its tab and
-  // neighborhood, and the canvas doesn't move: the search is applied inside
-  // the neighborhood and the results list names the hits outside it, as
-  // after following a hit (console#125). Folded for this focus, the search
-  // unfolds for it (the text box asks to), leaving the stored fold alone.
+  // An explicit open: the cursor goes to the text box (or `at`), and the
+  // search opens over what is shown (console#132). A focus stays, with its
+  // tab and neighborhood, and the canvas doesn't move: the search is
+  // applied inside the neighborhood and the results list names the hits
+  // outside it, as after following a hit (console#125). Folded for this
+  // focus, the search unfolds for it (the cursor asks to), leaving the
+  // stored fold alone.
   // `edit`, if given, changes the filter as it opens, or as it stands if the
-  // search is open already: a way in with a filter in hand.
+  // search is open already: a way in with a filter in hand. Text still
+  // typing is written into the entry left first, so Back keeps it.
+  // `unfocus` opens over the whole project instead: the focus and its tab
+  // clear, as "clear focus" does, and a search unfolded for the focus, or
+  // asked to unfold by the cursor, stays unfolded past it without writing
+  // the stored fold (console#131).
   const askCursor = (at: CursorTarget) => {
     wantCursor.current = at;
     setCursor((k) => k + 1);
   };
-  const openFilter = (edit?: (f: GraphFilter) => void, at: CursorTarget = "text") => {
+  const openFilter = (edit?: (f: GraphFilter) => void, { at = "text", unfocus = false }: { at?: CursorTarget; unfocus?: boolean } = {}) => {
     askCursor(at);
     spendArrival();
-    if (open) {
-      if (edit) editFilter(edit);
-      return;
-    }
-    // A filter the address already applies (a shared link) is kept; with
-    // none, the search starts empty: closing cleared the last one
-    // (console#126), and Back is the way to it.
-    void navigate({
-      search: (s) => {
-        const f = filterFromSearch(s);
-        edit?.(f);
-        return { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
-      },
-    });
-  };
-  // A label tag in the focused panel (console#131); the cursor goes to the
-  // Labels box either way.
-  // A click asks what else carries that label, across the project: the
-  // focus clears (its tab with it, as "clear focus" does) and the search
-  // starts over on that label alone, whatever it held. One history entry,
-  // so Back returns to the focus and the search as they were, text still
-  // typing included.
-  // Shift adds instead, through openFilter, so the focus stays: open, the
-  // label is included alongside what is chosen (switched from excluded, or
-  // left be if included); closed, the search opens on that label alone.
-  const filterByLabel = (label: string, add: boolean) => {
-    if (add) {
-      if (!open)
-        return openFilter((f) => {
-          Object.assign(f, emptyFilter());
-          setMode(f.labels, label, "include");
-        }, "labels");
-      return openFilter(modeOf(filter.labels, label) === "include" ? undefined : (f) => setMode(f.labels, label, "include"), "labels");
-    }
-    void flushText().then(() => {
-      askCursor("labels");
-      spendArrival();
-      return navigate({
+    if (open && !edit && !unfocus) return;
+    if (unfocus) setCarryTo(`${slug}#`);
+    void flushText().then(() =>
+      navigate({
+        // A filter the address already applies (a shared link, or the
+        // search open) is kept; with none, the search starts empty: closing
+        // cleared the last one (console#126), and Back is the way to it.
         search: (s) => {
-          const f = emptyFilter();
-          setMode(f.labels, label, "include");
-          const out: Search = { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
-          delete out.focus;
-          delete out.nodeTab;
+          const f = filterFromSearch(s);
+          edit?.(f);
+          // Edited in place, the search keeps the panel's opening at its
+          // match (hlIn, hlSeen), as editFilter does; an open from closed,
+          // or over the whole project, has none.
+          const out: Search = { ...(s.filter && !unfocus ? withoutFilterParams(s) : withoutFilter(s)), filter: true, ...filterToSearch(f) };
+          if (unfocus) {
+            delete out.focus;
+            delete out.nodeTab;
+          }
           return out;
         },
-      });
-    });
+      }),
+    );
+  };
+  // A label tag in the focused panel (console#131), the cursor to the
+  // Labels box. A click asks what else carries that label, across the
+  // project: the focus clears and the search starts over on that label
+  // alone, whatever it held. Shift adds instead, keeping the focus: open,
+  // the label is included alongside what is chosen (switched from
+  // excluded, or left be if included); closed, the search opens on that
+  // label alone. Either way, one history entry at most, and Back returns to
+  // what was there.
+  const filterByLabel = (label: string, add: boolean) => {
+    const only = (f: GraphFilter) => {
+      Object.assign(f, emptyFilter());
+      setMode(f.labels, label, "include");
+    };
+    if (!add) return openFilter(only, { at: "labels", unfocus: true });
+    if (!open) return openFilter(only, { at: "labels" });
+    openFilter(modeOf(filter.labels, label) === "include" ? undefined : (f) => setMode(f.labels, label, "include"), { at: "labels" });
   };
   // Closing clears the whole filter (console#126): text, facets, the
   // Include toggles and the labels mode all leave the address, so reopening
@@ -600,9 +597,14 @@ function ProjectPage() {
   const [unfolded, setUnfolded] = useState(false);
   const [unfoldedAt, setUnfoldedAt] = useState(foldKey);
   const [carried, setCarried] = useState(false);
+  // An open that clears the focus (a label tag, console#131) carries the
+  // unfold its cursor asks for to the address it goes to, folded there or
+  // not: the reader asked for the search, not for the stored fold to change.
+  const [carryTo, setCarryTo] = useState<string | undefined>(undefined);
   if (unfoldedAt !== foldKey) {
     setUnfoldedAt(foldKey);
-    setCarried(open && !search.focus && unfoldedAt.startsWith(`${slug}#`) && (unfolded || carried));
+    setCarried(open && !search.focus && ((unfoldedAt.startsWith(`${slug}#`) && (unfolded || carried)) || carryTo === foldKey));
+    setCarryTo(undefined);
     setUnfolded(false);
   }
   if (carried && !open) setCarried(false);

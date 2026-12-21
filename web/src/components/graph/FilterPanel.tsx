@@ -136,7 +136,7 @@ export function FilterPanel(props: FilterPanelProps) {
     toggle();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cursor]);
-  // The unfold has rendered: the text box can take the cursor now.
+  // The unfold has rendered: the box asked for can take the cursor now.
   useLayoutEffect(() => {
     const target = focusWhenOpen.current;
     if (collapsed || !target) return;

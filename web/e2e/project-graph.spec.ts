@@ -6858,6 +6858,16 @@ test.describe("label tags in the side panel (console#131)", () => {
   const params = (page: Page) => [...new URL(page.url()).searchParams.keys()].sort();
   const labelsBox = (page: Page) => page.getByTestId("filter-labels-input");
   const shiftClick = (page: Page, l: string) => tag(page, l).click({ modifiers: ["Shift"] });
+  const folds = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("steading.graph.collapsedSections") ?? "[]") as string[]);
+  // This device's folds, set once: a reload or Back keeps what the page
+  // made of them.
+  const seedFolds = (page: Page, sections: string[]) =>
+    page.addInitScript((sections) => {
+      if (!sessionStorage.getItem("seeded")) {
+        localStorage.setItem("steading.graph.collapsedSections", JSON.stringify(sections));
+        sessionStorage.setItem("seeded", "1");
+      }
+    }, sections);
 
   test("with filter mode closed, clicking a label tag clears the focus and opens the search on that label alone, shown as a chosen chip", async ({ page }) => {
     // Filter params left in a closed address (a hand-made link) don't come
@@ -6904,8 +6914,71 @@ test.describe("label tags in the side panel (console#131)", () => {
     await expect(page.getByTestId("node-title")).toHaveText("tagged twice");
     await expect(chip(page, "settings")).toHaveAttribute("data-mode", "include");
     await expect(labelsBox(page)).toBeFocused();
-    // Shift+click selects no text.
-    expect(await page.evaluate(() => getSelection()?.toString() ?? "")).toBe("");
+  });
+
+  test("Shift+click selects no text: with the caret in the panel, the Shift-press doesn't extend a selection to the tag", async ({ page }) => {
+    await visit(page, "");
+    // The caret at the start of the title, then a Shift-press on the tag,
+    // held: before the cursor moves anywhere, nothing is selected. (A
+    // button takes no part in a selection, so there is nothing to prevent.)
+    await page.getByTestId("node-title").click({ position: { x: 2, y: 4 } });
+    const box = (await tag(page, "settings").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.keyboard.down("Shift");
+    await page.mouse.down();
+    const selected = await page.evaluate(() => getSelection()?.toString() ?? "");
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    expect(selected).toBe("");
+    await expect(page).toHaveURL(/[?&]labels=settings(&|$)/);
+  });
+
+  test("Scenario: A label adds to an open filter. Shift+clicking settings with labels=skift gives labels=skift,settings", async ({ page }) => {
+    await visit(page, "&filter=1&labels=skift");
+    await shiftClick(page, "settings");
+    await expect(page).toHaveURL(/[?&]labels=skift%2Csettings(&|$)/);
+  });
+
+  test("Shift+click with text still typing writes it into the entry left first: Back returns to it", async ({ page }) => {
+    await visit(page, "&filter=1&labels=skift");
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.type("tw");
+    await shiftClick(page, "settings");
+    await expect(page).toHaveURL(/[?&]labels=skift%2Csettings(&|$)/);
+    await expect(page).toHaveURL(/[?&]q=tw(&|$)/);
+    await page.goBack();
+    await expect(page).toHaveURL(/[?&]labels=skift(&|$)/);
+    await expect(page).toHaveURL(/[?&]q=tw(&|$)/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("tw");
+  });
+
+  test("a click with the search folded on this device unfolds it for the cursor, and leaves the stored fold folded", async ({ page }) => {
+    await seedFolds(page, ["filter"]);
+    await visit(page, "");
+    await tag(page, "settings").click();
+    await expect(page).toHaveURL(/[?&]labels=settings(&|$)/);
+    await expect(labelsBox(page)).toBeFocused();
+    expect(await folds(page)).toEqual(["filter"]);
+    // Folding it is the reader's: the stored fold shows again.
+    await page.getByTestId("filter-panel").getByRole("button", { name: "Search / filter" }).click();
+    await expect(labelsBox(page)).toBeHidden();
+    expect(await folds(page)).toEqual(["filter"]);
+  });
+
+  test("with the Filters section folded, either click puts the cursor in the text box, and the fold stays", async ({ page }) => {
+    await seedFolds(page, ["filters"]);
+    await visit(page, "");
+    await tag(page, "settings").click();
+    await expect(page).toHaveURL(/[?&]labels=settings(&|$)/);
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await expect(page.getByTestId("filter-facets")).toHaveAttribute("data-folded", "true");
+    await visit(page, "");
+    await shiftClick(page, "skift");
+    await expect(page).toHaveURL(/[?&]labels=skift(&|$)/);
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await expect(page.getByTestId("filter-facets")).toHaveAttribute("data-folded", "true");
+    expect(await folds(page)).toEqual(["filters"]);
   });
 
   test("Shift+click with filter mode open adds the label as included, switching it from excluded, and leaves the rest and the focus alone", async ({ page }) => {
@@ -6956,6 +7029,9 @@ test.describe("label tags in the side panel (console#131)", () => {
     await visit(page, "");
     const settings = tag(page, "settings");
     await expect(settings).toHaveAttribute("title", "Filter by label settings\nShift+click to add it to the current filter");
+    // Read once each: the name, then the Shift hint.
+    await expect(settings).toHaveAccessibleName("Filter by label settings");
+    await expect(settings).toHaveAccessibleDescription("Shift+click to add it to the current filter");
     expect(await settings.evaluate((el) => getComputedStyle(el).cursor)).toBe("pointer");
     // Only the two labels are buttons.
     await expect(tags(page).getByRole("button")).toHaveCount(2);
