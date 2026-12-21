@@ -455,7 +455,7 @@ function ProjectPage() {
   // Text typed but not yet in the address (the text box's debounce).
   const pendingText = useRef<string | undefined>(undefined);
   // Writes pending text into the current history entry before a navigation
-  // that adds a history entry (a focus, closing), so Back to this entry
+  // that adds a history entry (a focus, an open, closing), so Back to this entry
   // keeps it.
   const flushText = async () => {
     const text = pendingText.current;
