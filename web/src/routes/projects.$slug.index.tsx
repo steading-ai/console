@@ -36,7 +36,6 @@ import {
   hiddenBy,
   isEmpty,
   matches,
-  modeOf,
   nextHitsFit,
   orderHits,
   type HiddenBy,
@@ -480,9 +479,12 @@ function ProjectPage() {
   // unfolds for it (the text box asks to), leaving the stored fold alone.
   // `edit`, if given, changes the filter as it opens, or as it stands if the
   // search is open already: a way in with a filter in hand.
-  const openFilter = (edit?: (f: GraphFilter) => void) => {
+  const askText = () => {
     wantText.current = true;
     setTextFocus((k) => k + 1);
+  };
+  const openFilter = (edit?: (f: GraphFilter) => void) => {
+    askText();
     spendArrival();
     if (open) {
       if (edit) editFilter(edit);
@@ -499,18 +501,27 @@ function ProjectPage() {
       },
     });
   };
-  // A label tag in the focused panel (console#131): the search opens on
-  // that label alone, or, open already, includes it alongside what is
-  // chosen (switching it from excluded), leaving the rest as it is. Already
-  // included, the address stays as it is.
-  const filterByLabel = (label: string) => {
-    if (!open)
-      return openFilter((f) => {
-        Object.assign(f, emptyFilter());
-        setMode(f.labels, label, "include");
+  // A label tag in the focused panel (console#131) asks what else carries
+  // that label, across the project: the focus clears (its tab with it, as
+  // "clear focus" does) and the search starts over on that label alone,
+  // whatever it held. One history entry, so Back returns to the focus and
+  // the search as they were, text still typing included. The cursor goes
+  // to the text box, as on any explicit open.
+  const filterByLabel = (label: string) =>
+    void flushText().then(() => {
+      askText();
+      spendArrival();
+      return navigate({
+        search: (s) => {
+          const f = emptyFilter();
+          setMode(f.labels, label, "include");
+          const out: Search = { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
+          delete out.focus;
+          delete out.nodeTab;
+          return out;
+        },
       });
-    openFilter(modeOf(filter.labels, label) === "include" ? undefined : (f) => setMode(f.labels, label, "include"));
-  };
+    });
   // Closing clears the whole filter (console#126): text, facets, the
   // Include toggles and the labels mode all leave the address, so reopening
   // starts empty. It adds a history entry, and pending text is written into

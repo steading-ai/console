@@ -6857,50 +6857,36 @@ test.describe("label tags in the side panel (console#131)", () => {
   const chip = (page: Page, v: string) => page.getByTestId("filter-labels-chips").getByTestId(`filter-labels-chip-${v}`);
   const params = (page: Page) => [...new URL(page.url()).searchParams.keys()].sort();
 
-  test("with filter mode closed, clicking a label tag opens it on that label alone, shown as a chosen chip; the focus stays", async ({ page }) => {
+  test("with filter mode closed, clicking a label tag clears the focus and opens the search on that label alone, shown as a chosen chip", async ({ page }) => {
     // Filter params left in a closed address (a hand-made link) don't come
     // along: the tag asks for its label and nothing else.
-    await visit(page, "&labels=other&kind=bug&labelsMode=all&q=thing");
+    await visit(page, "&nodeTab=comments&labels=other&kind=bug&labelsMode=all&q=thing");
     await expect(page.getByTestId("filter-panel")).toHaveCount(0);
     await tag(page, "settings").click();
     await expect(page.getByTestId("filter-panel")).toBeVisible();
     await expect(page).toHaveURL(/[?&]labels=settings(&|$)/);
-    expect(params(page)).toEqual(["filter", "focus", "labels"]);
+    expect(params(page)).toEqual(["filter", "labels"]);
     await expect(chip(page, "settings")).toBeVisible();
     await expect(chip(page, "settings")).toHaveAttribute("data-mode", "include");
     await expect(chip(page, "other")).toHaveCount(0);
-    await expect(page.getByTestId("node-title")).toHaveText("tagged twice");
-    await expect(page).toHaveURL(new RegExp(`[?&]focus=${t.a.number}(&|$)`));
+    await expect(page.getByTestId("node-detail")).toHaveCount(0);
+    // The whole project, its settings nodes the hits.
+    await expect(card(page, t.c)).toBeVisible();
+    await expect(page.getByTestId("filter-result")).toHaveCount(2);
   });
 
-  test("with filter mode open, a label tag adds its label as included and leaves the rest alone", async ({ page }) => {
-    await visit(page, "&filter=1&labels=skift&labelsMode=all&kind=bug&q=tag");
-    await tag(page, "settings").click();
-    await expect(page).toHaveURL(/[?&]labels=skift%2Csettings(&|$)/);
-    await expect(page).toHaveURL(/[?&]labelsMode=all(&|$)/);
-    await expect(page).toHaveURL(/[?&]kind=bug(&|$)/);
-    await expect(page).toHaveURL(/[?&]q=tag(&|$)/);
-    await expect(chip(page, "skift")).toHaveAttribute("data-mode", "include");
-    await expect(chip(page, "settings")).toHaveAttribute("data-mode", "include");
-    await expect(page.getByTestId("node-title")).toHaveText("tagged twice");
-  });
-
-  test("an excluded label's tag switches it to included", async ({ page }) => {
-    await visit(page, "&filter=1&labels=-settings");
-    await expect(chip(page, "settings")).toHaveAttribute("data-mode", "exclude");
-    await tag(page, "settings").click();
-    await expect(page).toHaveURL(/[?&]labels=settings(&|$)/);
-    await expect(chip(page, "settings")).toHaveAttribute("data-mode", "include");
-  });
-
-  test("an included label's tag leaves the address as it is, adding no history entry", async ({ page }) => {
-    await visit(page, "&filter=1&labels=settings");
-    const before = page.url();
-    const entries = await page.evaluate(() => history.length);
-    await tag(page, "settings").click();
-    await page.waitForTimeout(300);
-    expect(page.url()).toBe(before);
-    expect(await page.evaluate(() => history.length)).toBe(entries);
+  test("with filter mode open, a label tag clears the focus and replaces the whole search with that label", async ({ page }) => {
+    for (const query of ["&filter=1&labels=skift&labelsMode=all&kind=bug&q=tag", "&filter=1&labels=-settings", "&filter=1&labels=settings&q=tag"]) {
+      await visit(page, query);
+      await tag(page, "settings").click();
+      await expect(page).not.toHaveURL(/[?&]focus=/);
+      await expect(page).toHaveURL(/[?&]labels=settings(&|$)/);
+      expect(params(page)).toEqual(["filter", "labels"]);
+      await expect(chip(page, "settings")).toHaveAttribute("data-mode", "include");
+      await expect(chip(page, "skift")).toHaveCount(0);
+      await expect(page.getByTestId("filter-text")).toHaveValue("");
+      await expect(page.getByTestId("node-detail")).toHaveCount(0);
+    }
   });
 
   test("label tags are buttons with a pointer, a name and a tooltip; priority and kind tags are not; the keyboard works them", async ({ page }) => {
@@ -6913,13 +6899,14 @@ test.describe("label tags in the side panel (console#131)", () => {
     expect(await tags(page).getByTestId("priority-tag").evaluate((el) => el.tagName)).toBe("SPAN");
     await expect(tags(page).getByText("bug", { exact: true })).toHaveCount(1);
     expect(await tags(page).getByText("bug", { exact: true }).evaluate((el) => el.tagName)).toBe("SPAN");
-    // Enter opens on the label; Space adds another.
+    // Enter and Space both work it.
     await settings.focus();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/[?&]labels=settings(&|$)/);
+    await visit(page, "");
     await tag(page, "skift").focus();
     await page.keyboard.press(" ");
-    await expect(page).toHaveURL(/[?&]labels=settings%2Cskift(&|$)/);
+    await expect(page).toHaveURL(/[?&]labels=skift(&|$)/);
   });
 
   test("the popover and cards keep plain tags", async ({ page }) => {
@@ -6933,21 +6920,31 @@ test.describe("label tags in the side panel (console#131)", () => {
     await expect(page.getByTestId("label-tag")).toHaveCount(2);
   });
 
-  test("Back after the click returns to the address before it", async ({ page }) => {
-    await visit(page, "");
+  test("Back after the click returns to the focus and the search as they were, text still typing included", async ({ page }) => {
+    await visit(page, "&nodeTab=comments");
     const before = page.url();
     await tag(page, "settings").click();
     await expect(page).toHaveURL(/[?&]labels=settings(&|$)/);
     await page.goBack();
     await expect(page).toHaveURL(before);
     await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+    await expect(page.getByTestId("node-title")).toHaveText("tagged twice");
 
     await visit(page, "&filter=1&labels=skift");
-    const open = page.url();
+    // A focus folds the search; "/" unfolds it, the cursor in its text box.
+    // Typed, and clicked before the text box's pause writes it.
+    await page.keyboard.press("/");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await page.keyboard.type("twice");
     await tag(page, "settings").click();
-    await expect(page).toHaveURL(/[?&]labels=skift%2Csettings(&|$)/);
+    await expect(page).toHaveURL(/[?&]labels=settings(&|$)/);
+    await expect(page).not.toHaveURL(/[?&]q=/);
     await page.goBack();
-    await expect(page).toHaveURL(open);
+    await expect(page).toHaveURL(/[?&]labels=skift(&|$)/);
+    await expect(page).toHaveURL(/[?&]q=twice(&|$)/);
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${t.a.number}(&|$)`));
+    await expect(page.getByTestId("filter-text")).toHaveValue("twice");
+    await expect(page.getByTestId("node-title")).toHaveText("tagged twice");
   });
 });
 
