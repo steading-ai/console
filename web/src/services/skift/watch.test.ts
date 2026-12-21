@@ -220,10 +220,10 @@ describe("createSkiftWatch", () => {
     expect(await textsFetchesAfter({ id: "e1", node: "n9", project: "p2" }, false)).toBe(2);
   });
 
-  // A GetNode read of slug#1 that always fails, so it has no data of its
-  // own (console#140), beside the graph of project "slug" (id p1) that
-  // holds the node as n1.
-  async function failedNodeFetchesAfter(ev: Ev, withGraph = true): Promise<number> {
+  // A GetNode read of slug#1 (or `ref`) that always fails, so it has no
+  // data of its own (console#140), beside the graph of project "slug" (id
+  // p1) that holds the node as n1, blocked by n9 in project p2.
+  async function failedNodeFetchesAfter(ev: Ev, withGraph = true, ref = "slug#1"): Promise<number> {
     const client = scriptedClient([{ items: [response("c0"), response("c1", ev)], delays: [0, 30] }]);
     const engine = createSkiftWatch({ client, queryClient });
     engine.start();
@@ -234,13 +234,13 @@ describe("createSkiftWatch", () => {
             { id: "n1", projectId: "p1", reference: "slug#1" },
             { id: "n2", projectId: "p1", reference: "slug#2" },
           ],
-          edges: [],
+          edges: [{ from: "n9", to: "n1" }],
         }))
       : () => {};
     const fetches = vi.fn(async () => {
       throw new ConnectError("unreadable", Code.Internal);
     });
-    const read = observe(queryClient, nodeKey({ node: "slug#1" }), fetches);
+    const read = observe(queryClient, nodeKey({ node: ref }), fetches);
     await vi.advanceTimersByTimeAsync(100);
     const n = fetches.mock.calls.length;
     read();
@@ -251,8 +251,8 @@ describe("createSkiftWatch", () => {
 
   it("leaves a node read that has only failed alone for an event in another project", async () => {
     // Read again for every change anywhere, its retries and all, its
-    // failure would never settle.
-    expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p2" })).toBe(1);
+    // failure would never settle. (n7 is unrelated: not n9, its neighbor.)
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n7", project: "p2" })).toBe(1);
   });
 
   it("invalidates a node read that has only failed for an event in its own project", async () => {
@@ -263,6 +263,16 @@ describe("createSkiftWatch", () => {
     // An edge from n1 into n9 (p2) is recorded on n9, in p2; the graph knows
     // slug#1 is n1.
     expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p2", op: "remove_edge", after: { FromNode: "n1", ToNode: "n9" } })).toBe(2);
+  });
+
+  it("invalidates a node read that has only failed for an event naming a neighbor across projects", async () => {
+    // n9, in p2, blocks n1: its completion names only n9, and changes n1.
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p2", op: "complete_node" })).toBe(2);
+  });
+
+  it("knows an org-qualified reference's node by the graph's own reference", async () => {
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n1", project: "p2" }, true, "org/slug#1")).toBe(2);
+    expect(await failedNodeFetchesAfter({ id: "e2", node: "n8", project: "p2" }, true, "org/slug#1")).toBe(1);
   });
 
   it("invalidates a node read that has only failed when no graph is cached for its slug, since its project can't be told", async () => {

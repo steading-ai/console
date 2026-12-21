@@ -178,13 +178,14 @@ function holdsAny(data: Cached | undefined, nodes: ReadonlySet<string>): boolean
 //   because a node's derived state (ready, blocked, its epic's rollup)
 //   changes with its neighbors' without an event of its own. Few are
 //   cached (the focused node, a run's node) and only those on screen
-//   refetch. A read with no data (it has only failed) names its node by
-//   reference alone, so its project and id are the cached graph's for the
-//   reference's slug (cachedNode). Were it invalidated by any project's
-//   events, a node whose read fails would be read again, retries and all,
-//   for every change anywhere in the org, and its failure would never
-//   settle (console#140). With no graph cached for the slug (a run page's
-//   node), it still can't be told, and is invalidated as before.
+//   refetch. A read with no data (it has only failed, or not answered yet)
+//   names its node by reference alone, so its project, id and edges are
+//   the cached graph's for the reference's slug (cachedNode). Were it
+//   invalidated by any project's events, a node whose read fails would be
+//   read again, retries and all, for every change anywhere in the org, and
+//   its failure would never settle (console#140). With no graph cached for
+//   the slug (usually a run page's node), it still can't be told, and is
+//   invalidated as before.
 // - ListNodes, GetProject, ListProjects: all of them; they are cheap and
 //   rarely on screen.
 // - The project graph: those in the event's project, or whose project is
@@ -228,9 +229,12 @@ function invalidateFor(
 }
 
 // A GetNode read with no data of its own, as the graph cached for its
-// reference's slug knows the node: its id and project. When the graph is
-// cached but doesn't hold the node (one filed since), just the project.
-// Undefined when no graph is cached for the slug, or for any other query.
+// reference's slug knows the node: its id, its project, and the edges that
+// touch it (cross-project ones included), so an event naming a neighbor in
+// another project still counts, as it does for a read with data. When the
+// graph is cached but doesn't hold the node (one filed since), just the
+// project. Undefined when no graph is cached for the slug, or for any
+// other query.
 function cachedNode(query: Query, graph: (slug: string) => Cached | undefined): Cached | undefined {
   if (!isMethod(query, GraphService.method.getNode)) return undefined;
   const input = (query.queryKey[1] as { input?: { node?: unknown } } | undefined)?.input;
@@ -238,13 +242,15 @@ function cachedNode(query: Query, graph: (slug: string) => Cached | undefined): 
   const hash = reference.lastIndexOf("#");
   if (hash <= 0) return undefined;
   // A reference may be qualified by its org ("org/slug#7"); a graph is
-  // cached by the slug alone.
+  // cached by the slug alone, and its nodes' references are "slug#7".
   const slug = reference.slice(0, hash).split("/").pop()!;
-  const nodes = graph(slug)?.nodes;
-  const projectId = nodes?.[0]?.projectId;
-  if (!projectId) return undefined;
-  const node = nodes.find((n) => n.reference === reference);
-  return { node: { id: node?.id, projectId } };
+  const cached = graph(slug);
+  const projectId = cached?.nodes?.[0]?.projectId;
+  if (!cached?.nodes || !projectId) return undefined;
+  const short = `${slug}${reference.slice(hash)}`;
+  const id = cached.nodes.find((n) => n.reference === short)?.id;
+  if (!id) return { node: { projectId } };
+  return { node: { id, projectId }, edges: cached.edges?.filter((e) => e.from === id || e.to === id) };
 }
 
 export function createSkiftWatch({ client, queryClient }: CreateSkiftWatchOptions): SkiftWatchEngine {
