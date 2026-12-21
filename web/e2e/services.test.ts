@@ -7,6 +7,7 @@
 // left" and "no process left" can be checked without seeing the parallel
 // runs other sessions may have going.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname } from "node:os";
@@ -268,8 +269,12 @@ describe("services", () => {
     const gone = spawn("true");
     await exited(gone);
     const hourAndMore = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    // Processes are matched on a directory's name alone, machine-wide, so
+    // each name carries this run's own suffix: a parallel session's copy of
+    // this test can never match these.
+    const tag = randomBytes(4).toString("hex");
     const dir = (name: string, owner?: object, old = false): string => {
-      const d = join(tmp, `steading-e2e-${name}`);
+      const d = join(tmp, `steading-e2e-${name}-${tag}`);
       mkdirSync(d);
       if (owner) writeFileSync(join(d, "owner.json"), JSON.stringify(owner));
       if (old) utimesSync(d, hourAndMore, hourAndMore);
@@ -281,59 +286,62 @@ describe("services", () => {
     const unownedOld = dir("unowned-old", undefined, true);
     const unownedFresh = dir("unowned-fresh");
     const unownedNamed = dir("unowned-named", undefined, true);
-    // Processes naming a directory, as a run's skift serve would; the
-    // trailing `true` keeps the shell from exec-ing sleep and dropping it.
+    const unownedRespelled = dir("unowned-respelled", undefined, true);
+    // A process naming a directory and holding, as a run's skift serve
+    // would: one node process, so a signal ends all of it.
     const nameIt = (d: string) => {
-      const p = spawn("/bin/sh", ["-c", "sleep 60; true", d]);
+      const p = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", d]);
       children.push(p);
       return p;
     };
-    const naming = nameIt(unownedNamed);
-    // Every process here names its directory as /tmp/...; the sweep below
-    // reads the same directories through their real path, which on macOS is
-    // /private/tmp/... (on Linux the two are one spelling). A directory named
-    // only through the other spelling is still named, so still kept.
-    const unownedRespelled = dir("unowned-respelled", undefined, true);
+    // The sweep reads the directories through their real path, which on
+    // macOS is /private/tmp/... while tmp is /tmp/... (on Linux the two are
+    // one spelling). One directory is named through the sweep's spelling,
+    // the other through the other one: both are named, so both are kept.
+    const sweepTmp = realpathSync(tmp);
+    const naming = nameIt(join(sweepTmp, basename(unownedNamed)));
     const respelled = nameIt(unownedRespelled);
-    utimesSync(unownedRespelled, hourAndMore, hourAndMore);
     const deadOwnersService = nameIt(deadOwner);
-    utimesSync(unownedNamed, hourAndMore, hourAndMore);
     // A container labeled with the dead owner's directory but owned by this
-    // live process: the directory goes, and the container must not.
-    const container = `steading-e2e-dirsweep-${process.pid}`;
-    execFileSync("podman", [
-      "create",
-      "--name",
-      container,
-      "--label",
-      "steading-e2e",
-      "--label",
-      `steading-e2e.owner-pid=${process.pid}`,
-      "--label",
-      `steading-e2e.owner-host=${hostname()}`,
-      "--label",
-      `steading-e2e.dir=${deadOwner}`,
-      "docker.io/library/postgres",
-    ]);
+    // live process: the directory goes, and the container must not. It is
+    // never started, and --image-volume ignore keeps it from making a volume.
+    const container = `steading-e2e-dirsweep-${tag}`;
 
-    const before = process.env.TMPDIR;
-    process.env.TMPDIR = realpathSync(tmp);
     let swept;
+    let containerKept;
+    const before = process.env.TMPDIR;
     try {
+      execFileSync("podman", [
+        "create",
+        "--name",
+        container,
+        "--image-volume",
+        "ignore",
+        "--label",
+        "steading-e2e",
+        "--label",
+        `steading-e2e.owner-pid=${process.pid}`,
+        "--label",
+        `steading-e2e.owner-host=${hostname()}`,
+        "--label",
+        `steading-e2e.dir=${deadOwner}`,
+        "docker.io/library/postgres",
+      ]);
+      process.env.TMPDIR = sweepTmp;
       swept = sweepLeftovers();
+      containerKept = containerExists(container);
     } finally {
       process.env.TMPDIR = before;
+      execFileSync("podman", ["rm", "-f", "-v", "-i", container], { stdio: "ignore" });
     }
-    const containerKept = containerExists(container);
-    execFileSync("podman", ["rm", "-f", "-v", "-i", container], { stdio: "ignore" });
-    await exited(deadOwnersService);
+    await Promise.race([exited(deadOwnersService), new Promise((r) => setTimeout(r, 5000))]);
 
     expect(swept.dirs.map((d) => basename(d)).sort()).toEqual([deadOwner, unownedOld].map((d) => basename(d)).sort());
     // (The sweep's own podman call leaves podman's storage-run-<uid> here.)
     expect(readdirSync(tmp).filter((n) => n.startsWith("steading-e2e-")).sort()).toEqual(
-      [liveOwner, otherHost, unownedFresh, unownedNamed, unownedRespelled].map((d) => d.slice(tmp.length + 1)).sort(),
+      [liveOwner, otherHost, unownedFresh, unownedNamed, unownedRespelled].map((d) => basename(d)).sort(),
     );
-    expect(naming.exitCode).toBeNull(); // the process naming a kept directory is left alone
+    expect(naming.exitCode).toBeNull(); // a process naming a kept directory is left alone
     expect(respelled.exitCode).toBeNull();
     expect(deadOwnersService.signalCode).toBe("SIGTERM"); // the one naming a swept directory is stopped
     expect(containerKept).toBe(true); // a directory sweep never removes a container

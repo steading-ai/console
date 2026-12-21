@@ -169,9 +169,10 @@ function pidsNaming(dir: string): number[] {
 }
 
 // stopProcessesNaming stops every process naming dir: SIGTERM, then SIGKILL
-// after a grace window. A pgrep failure is reported and the rest of a
-// teardown goes on without it.
-function stopProcessesNaming(dir: string, graceMs: number): void {
+// after a grace window. It returns false when pgrep failed, so it could not
+// tell which processes those are: the failure is reported, a teardown goes
+// on without it, and the sweep keeps the run for a later sweep to retry.
+function stopProcessesNaming(dir: string, graceMs: number): boolean {
   try {
     const signalAll = (signal: NodeJS.Signals) => {
       for (const pid of pidsNaming(dir)) {
@@ -186,8 +187,10 @@ function stopProcessesNaming(dir: string, graceMs: number): void {
     const start = Date.now();
     while (pidsNaming(dir).length > 0 && Date.now() - start < graceMs) sleepSync(100);
     signalAll("SIGKILL");
+    return true;
   } catch (err) {
     console.warn(String(err));
+    return false;
   }
 }
 
@@ -198,6 +201,12 @@ function stopProcessesNaming(dir: string, graceMs: number): void {
 // each step tolerates what an earlier one already removed.
 export function reap(containerName: string, dir: string, graceMs = 3000): void {
   stopProcessesNaming(dir, graceMs);
+  removeRun(containerName, dir);
+}
+
+// removeRun is reap without stopping processes: the container with its
+// volumes, then the temp directory.
+function removeRun(containerName: string, dir: string): void {
   try {
     execFileSync("podman", ["rm", "-f", "-v", "-i", containerName], { stdio: "ignore" });
   } catch {
@@ -327,7 +336,10 @@ export function sweepLeftovers(): Swept {
       continue;
     }
     if (!ownerGone(owner)) continue;
-    reap(c.Names[0], dir);
+    // A run whose processes can't be found is left whole, label and
+    // directory included, so the next sweep can find them.
+    if (!stopProcessesNaming(dir, 3000)) continue;
+    removeRun(c.Names[0], dir);
     swept.containers.push(c.Names[0]);
   }
 
@@ -348,7 +360,7 @@ export function sweepLeftovers(): Swept {
     } else if (Date.now() - stat.mtimeMs < UNOWNED_DIR_MIN_AGE_MS || named(dir)) {
       continue;
     }
-    stopProcessesNaming(dir, 3000);
+    if (!stopProcessesNaming(dir, 3000)) continue;
     rmSync(dir, { recursive: true, force: true });
     swept.dirs.push(dir);
   }
@@ -432,7 +444,7 @@ export function checkDiskSpace(minFree = minFreeBytes()): void {
       "Anonymous volumes this suite leaked before console#137 are reclaimed by `podman volume prune -f`; " +
       "check its help first, since on some podman versions it also removes unused named volumes. " +
       "Containers from before console#137 carry no labels, so no sweep removes them, and their volumes stay in use: " +
-      "list them with `podman ps -a --filter name=steading-e2e- --format '{{.Names}} {{.Labels}}'` " +
+      "list them with `podman ps -a --filter name=steading-e2e- --format '{{.Names}} {{.Status}} {{.Labels}}'` " +
       "and remove the unlabeled ones by hand with `podman rm -f -v <name>` once no session is using them.",
   );
 }
