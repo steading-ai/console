@@ -316,8 +316,9 @@ test.describe.serial("a mill serve restart mid-attempt", () => {
     // global-teardown.ts knows to kill, and the serial project (every spec
     // but project-graph.spec.ts, playwright.config.ts) runs one worker
     // against this one state.millSocket — workflows.spec.ts sorts after this
-    // file and needs a live mill serve there too. Same restart-on-the-same-socket-and-leave-it pattern
-    // createNode above already uses for skift.
+    // file and needs a live mill serve there too. Same
+    // restart-on-the-same-socket-and-leave-it pattern createNode above
+    // already uses for skift.
     spawn(
       "mill",
       [

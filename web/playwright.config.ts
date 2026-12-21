@@ -9,13 +9,16 @@ import { defineConfig } from "@playwright/test";
 // run more than one only with `--project graph`.
 const GRAPH_WORKERS = parseWorkers(process.env.STEADING_E2E_GRAPH_WORKERS);
 
+// parseWorkers reads the variable: unset or blank is one worker, a plain
+// positive whole number is that many, anything else is an error rather
+// than a run that hangs on NaN workers.
 function parseWorkers(raw: string | undefined): number {
-  if (raw === undefined) return 1;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1) {
+  const v = raw?.trim() ?? "";
+  if (v === "") return 1;
+  if (!/^[1-9]\d*$/.test(v)) {
     throw new Error(`STEADING_E2E_GRAPH_WORKERS must be a positive whole number, not ${JSON.stringify(raw)}`);
   }
-  return n;
+  return Number(v);
 }
 
 // A real browser against real services
