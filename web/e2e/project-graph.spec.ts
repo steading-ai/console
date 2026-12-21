@@ -7425,17 +7425,19 @@ test.describe("an epic box looks clickable where it is clickable", () => {
 // the page already names the project. The full reference is its tooltip,
 // and what a screen reader hears.
 test.describe("references on a project's graph", () => {
-  async function expectShort(ref: Locator, n: Filed, where: string) {
+  // The panel's reference copies itself (console#130), so its tooltip and
+  // name say so: `copy` gives what they read there instead.
+  async function expectShort(ref: Locator, n: Filed, where: string, copy?: { tooltip: string; name: string }) {
     const r = await ref.evaluate((el) => ({
       shown: el.querySelector("[aria-hidden]")?.textContent,
       tooltip: el.getAttribute("title"),
       spoken: el.querySelector(".sr-only")?.textContent,
     }));
-    expect(r, where).toEqual({ shown: `#${n.number}`, tooltip: n.reference, spoken: n.reference });
-    await expect(ref, `${where} reads as the full reference`).toHaveAccessibleName(n.reference);
+    expect(r, where).toEqual({ shown: `#${n.number}`, tooltip: copy?.tooltip ?? n.reference, spoken: n.reference });
+    await expect(ref, `${where} reads as the full reference`).toHaveAccessibleName(copy?.name ?? n.reference);
   }
 
-  test("a card, its popover, the focused node's panel and a results row each show #N, the full reference its tooltip and accessible name", async ({ page }) => {
+  test("a card, its popover, the focused node's panel and a results row each show #N, the full reference its tooltip and accessible name (the panel's say it copies, console#130)", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${slug}`);
     await expect(card(page, g.b)).toBeVisible();
     await expectShort(card(page, g.b).getByTestId("card-reference"), g.b, "the card");
@@ -7446,7 +7448,10 @@ test.describe("references on a project's graph", () => {
 
     await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
     await expect(page.getByTestId("node-detail")).toBeVisible();
-    await expectShort(page.getByTestId("node-reference"), g.b, "the panel's header");
+    await expectShort(page.getByTestId("node-reference"), g.b, "the panel's header", {
+      tooltip: `Click to copy ${g.b.reference} to clipboard.`,
+      name: `Copy ${g.b.reference}`,
+    });
     // The panel's "part of" line names its epic the same way.
     await expect(panel(page).getByRole("button", { name: `part of ${g.epic.reference} the epic` })).toBeVisible();
 
@@ -7454,6 +7459,143 @@ test.describe("references on a project's graph", () => {
     const row = page.getByTestId("filter-result").filter({ has: page.locator(`[title="${g.b.reference}"]`) });
     await expect(row).toHaveCount(1);
     await expectShort(row.locator(`[title="${g.b.reference}"]`), g.b, "the results row");
+  });
+});
+
+// console#130: the focused node's panel copies its full reference on a
+// click (or Enter), and a toast (console#129) says so. Chromium only, the
+// suite's one browser: the context is granted the clipboard, and the test
+// reads back what the page wrote. The page's clock is installed and held
+// once the panel is up, so a toast's 4 s runs only when a test steps it.
+test.describe("copy the focused node's reference (console#130)", () => {
+  test.use({ permissions: ["clipboard-read", "clipboard-write"] });
+
+  async function openPanel(page: Page) {
+    await page.clock.install();
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    return page.getByTestId("node-reference");
+  }
+  const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
+  const toasts = (page: Page) => page.getByTestId("toast");
+  const success = (ref: string) => `"${ref}" copied to clipboard.`;
+  // What has focus, as a test can name it.
+  const focused = (page: Page) =>
+    page.evaluate(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body) return "body";
+      const toast = a.closest('[data-testid="toast"]');
+      if (toast) return `toast ${[...document.querySelectorAll('[data-testid="toast"]')].indexOf(toast)}`;
+      return a.getAttribute("data-testid") ?? a.tagName;
+    });
+
+  test("Copy the focused node's reference: a click puts the full reference on the clipboard, and a success toast says so", async ({ page }) => {
+    const ref = await openPanel(page);
+    await expect(ref).toHaveText(`#${g.b.number}${g.b.reference}`); // shown short, spoken in full
+    await ref.click();
+    await expect.poll(() => clipboard(page)).toBe(g.b.reference);
+    await expect(toasts(page)).toHaveCount(1);
+    await expect(toasts(page)).toHaveText(success(g.b.reference));
+    await expect(toasts(page)).toHaveAttribute("data-type", "success");
+  });
+
+  test("The reference hints it can be copied: the tooltip says what a click does, and the cursor is a pointer", async ({ page }) => {
+    const ref = await openPanel(page);
+    await ref.hover();
+    await expect(ref).toHaveAttribute("title", `Click to copy ${g.b.reference} to clipboard.`);
+    expect(await ref.evaluate((el) => getComputedStyle(el).cursor)).toBe("pointer");
+    await expect(ref).toHaveAccessibleName(`Copy ${g.b.reference}`);
+  });
+
+  test("Enter on the focused reference copies too", async ({ page }) => {
+    const ref = await openPanel(page);
+    await page.evaluate(() => navigator.clipboard.writeText("nothing yet"));
+    await ref.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => clipboard(page)).toBe(g.b.reference);
+    await expect(toasts(page)).toHaveText(success(g.b.reference));
+  });
+
+  test("the toast's X closes it at once", async ({ page }) => {
+    const ref = await openPanel(page);
+    await ref.click();
+    await expect(toasts(page)).toHaveCount(1);
+    await toasts(page).getByRole("button", { name: "Dismiss notification" }).click();
+    await expect(toasts(page)).toHaveCount(0);
+  });
+
+  test("untouched, the toast is gone after its 4 s, and not before", async ({ page }) => {
+    const ref = await openPanel(page);
+    await ref.click();
+    await expect(toasts(page)).toHaveCount(1);
+    await page.mouse.move(0, 0); // nothing hovers it
+    await page.clock.runFor(3500);
+    await expect(toasts(page), "still there before its time").toHaveCount(1);
+    await page.clock.runFor(700); // past 4 s, and its 150 ms fade
+    await expect(toasts(page)).toHaveCount(0);
+    await expect(page.getByTestId("toast-leaving")).toHaveCount(0);
+  });
+
+  test("a refused write is an error toast, and nothing else changes", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator.clipboard, "writeText", { value: () => Promise.reject(new DOMException("denied", "NotAllowedError")) });
+    });
+    const ref = await openPanel(page);
+    await ref.click();
+    await expect(toasts(page)).toHaveText(`Couldn't copy ${g.b.reference} to the clipboard.`);
+    await expect(toasts(page)).toHaveAttribute("data-type", "error");
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${g.b.number}(&|$)`));
+  });
+
+  // The toast's focus handoff (console#129's audit, N11), through its
+  // first user.
+  test("from the keyboard, dismissing each toast in turn hands focus on, and after the last back to the reference", async ({ page }) => {
+    const ref = await openPanel(page);
+    await ref.focus();
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Enter");
+    await expect(toasts(page)).toHaveCount(3);
+    // Into the stack from the keyboard: a key press (that moves nothing) sets
+    // the keyboard modality, so the X's focus is :focus-visible, as after Tab.
+    await page.keyboard.press("Shift");
+    await toasts(page).first().getByRole("button", { name: "Dismiss notification" }).focus();
+    expect(await focused(page)).toBe("toast 0");
+    const seen: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Enter");
+      await page.clock.runFor(200);
+      await expect(toasts(page)).toHaveCount(2 - i);
+      seen.push(await focused(page));
+    }
+    expect(seen, "the next toast's X, then the next, then back where focus came from").toEqual(["toast 0", "toast 0", "node-reference"]);
+  });
+
+  test("a click on a toast's X lets focus go, rather than moving it into another toast", async ({ page }) => {
+    const ref = await openPanel(page);
+    await ref.click();
+    await ref.click();
+    await expect(toasts(page)).toHaveCount(2);
+    await toasts(page).first().getByRole("button", { name: "Dismiss notification" }).click();
+    await page.clock.runFor(200);
+    await expect(toasts(page)).toHaveCount(1);
+    expect(await focused(page)).toBe("body");
+  });
+
+  test("a keyboard-focused toast pushed out by newer ones hands focus to a live toast's X", async ({ page }) => {
+    const ref = await openPanel(page);
+    for (let i = 0; i < 3; i++) await ref.click();
+    await expect(toasts(page)).toHaveCount(3);
+    await page.keyboard.press("Shift");
+    await toasts(page).first().getByRole("button", { name: "Dismiss notification" }).focus();
+    // Copy twice more without moving focus: the two oldest are pushed out
+    // together, the focused one among them.
+    await ref.evaluate((el: HTMLElement) => {
+      el.click();
+      el.click();
+    });
+    await page.clock.runFor(200);
+    await expect(toasts(page)).toHaveCount(3);
+    expect(await focused(page)).toMatch(/^toast [0-2]$/);
   });
 });
 

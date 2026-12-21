@@ -1614,7 +1614,7 @@ function FocusPanel({
         data-compact={compact}
       >
         <div className="flex items-center gap-2 text-xs">
-          <NodeRef reference={node.reference} testId="node-reference" />
+          <NodeRef reference={node.reference} testId="node-reference" copy />
           <StateIcon state={state} />
           <span className={cn("mono", stateStyle[state].label)}>{state}</span>
           <KindIcon node={full} />
