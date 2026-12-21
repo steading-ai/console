@@ -36,11 +36,13 @@ import {
   hiddenBy,
   isEmpty,
   matches,
+  modeOf,
   nextHitsFit,
   orderHits,
   type HiddenBy,
   type HitsFitState,
   parseFilterSearch,
+  setMode,
   showsClosed,
   type FilterSearch,
   type GraphFilter,
@@ -497,6 +499,18 @@ function ProjectPage() {
       },
     });
   };
+  // A label tag in the focused panel (console#131): the search opens on
+  // that label alone, or, open already, includes it alongside what is
+  // chosen (switching it from excluded), leaving the rest as it is. Already
+  // included, the address stays as it is.
+  const filterByLabel = (label: string) => {
+    if (!open)
+      return openFilter((f) => {
+        Object.assign(f, emptyFilter());
+        setMode(f.labels, label, "include");
+      });
+    openFilter(modeOf(filter.labels, label) === "include" ? undefined : (f) => setMode(f.labels, label, "include"));
+  };
   // Closing clears the whole filter (console#126): text, facets, the
   // Include toggles and the labels mode all leave the address, so reopening
   // starts empty. It adds a history entry, and pending text is written into
@@ -777,6 +791,7 @@ function ProjectPage() {
                 search={panelSearch}
                 tab={search.nodeTab}
                 onTab={setTab}
+                onLabel={filterByLabel}
                 top={open ? searchHead + DIVIDER : 0}
               />
             ) : (
@@ -1325,6 +1340,7 @@ function FocusPanel({
   search,
   tab,
   onTab,
+  onLabel,
   top = 0,
 }: {
   graph: ProjectGraph;
@@ -1334,6 +1350,7 @@ function FocusPanel({
   search?: PanelSearch;
   tab?: PanelTab;
   onTab: (tab: PanelTab, picked?: boolean) => void;
+  onLabel: (label: string) => void;
   // The height of what sticks above it: the search's header (console#125).
   top?: number;
 }) {
@@ -1588,7 +1605,7 @@ function FocusPanel({
         className={cn("panel-head-rest flow-root border-b border-border bg-surface px-4 pb-2", !compact && "sticky z-20")}
         style={compact ? undefined : { top: "var(--head-name)" }}
       >
-        <NodeTags node={full} />
+        <NodeTags node={full} onLabel={onLabel} />
         <div className="mt-1.5 flex flex-wrap gap-x-2 text-[11px] text-faint">
           {created > 0 && <span title={exactTime(created)}>created {timeAgo(created, Date.now())}</span>}
           {!settledNode && <span data-testid="node-behind">{behind} open node{behind === 1 ? " waits" : "s wait"} on this, transitively</span>}

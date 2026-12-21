@@ -7,17 +7,11 @@ import { cn } from "@/components/ui/cn";
 // Small pieces for showing a skift node's attributes, shared by the graph's
 // side panel and its hover popover.
 
+const tagStyle = (label?: boolean) =>
+  cn("mono rounded px-1.5 py-px text-[10px]", label ? "border border-accent/40 text-accent" : "border border-border text-muted");
+
 export function Tag({ children, label }: { children: ReactNode; label?: boolean }) {
-  return (
-    <span
-      className={cn(
-        "mono rounded px-1.5 py-px text-[10px]",
-        label ? "border border-accent/40 text-accent" : "border border-border text-muted",
-      )}
-    >
-      {children}
-    </span>
-  );
+  return <span className={tagStyle(label)}>{children}</span>;
 }
 
 // skift's own spelling of a priority, p0 to p4, as its CLI and API write it.
@@ -103,16 +97,37 @@ export function KindIcon({ node, className }: { node: Node; className?: string }
 // A node's priority, kind and labels as a row of tags. Priority leads: it is
 // the stronger signal, and its tag is always the same width, so it doesn't
 // shift as the focus moves between nodes of different kinds.
-export function NodeTags({ node, className }: { node: Node; className?: string }) {
+//
+// With onLabel (the side panel only, console#131), each label is a button
+// that asks for the nodes carrying it; the popover and cards keep plain
+// tags. Priority and kind stay plain either way.
+export function NodeTags({ node, className, onLabel }: { node: Node; className?: string; onLabel?: (label: string) => void }) {
   return (
     <div className={cn("flex flex-wrap gap-1", className)} data-testid="node-tags">
       <PriorityTag priority={node.priority} className="py-px" />
       {node.kind && <Tag>{node.kind}</Tag>}
-      {node.labels.map((l) => (
-        <Tag key={l} label>
-          {l}
-        </Tag>
-      ))}
+      {node.labels.map((l) =>
+        onLabel ? (
+          <button
+            key={l}
+            type="button"
+            data-testid="label-tag"
+            aria-label={`Filter by label ${l}`}
+            title={`Filter by label ${l}`}
+            onClick={() => onLabel(l)}
+            className={cn(
+              tagStyle(true),
+              "cursor-pointer outline-none hover:border-accent hover:bg-accent/10 focus-visible:ring-2 focus-visible:ring-accent",
+            )}
+          >
+            {l}
+          </button>
+        ) : (
+          <Tag key={l} label>
+            {l}
+          </Tag>
+        ),
+      )}
     </div>
   );
 }
