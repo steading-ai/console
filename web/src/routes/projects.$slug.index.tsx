@@ -737,7 +737,7 @@ function ProjectPage() {
                   )}
                 </CarriedUnfold>
                 {lit && hidden && !searchFold?.[0] && (
-                  <Section id="results" title={matchesTitle(lit.hits.size + hidden.done.length + hidden.unconnected.length + hidden.both.length)}>
+                  <Section id="results" title={matchesTitle(lit.hits.size + outside.length + hidden.done.length + hidden.unconnected.length + hidden.both.length)}>
                     <FilterResults
                       graph={graph}
                       filter={filter}

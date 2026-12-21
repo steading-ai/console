@@ -3507,7 +3507,8 @@ test.describe("search stays open while following a hit", () => {
     await expect(page.getByTestId("filter-text")).toBeVisible();
     await expect(page.getByTestId("node-detail")).toBeVisible();
     // The project-wide hits: the two drawn, then the one outside.
-    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more node matches but isn't drawn around #${middle().number}. Double-click one to focus it.`);
+    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more match outside #${middle().number}'s neighborhood`);
+    await page.getByTestId("filter-outside-toggle").click();
     const outsideRow = page.locator('[data-testid="filter-result"][data-outside]');
     await expect(outsideRow).toHaveCount(1);
     await expect(outsideRow).toContainText("otter far");
@@ -3524,6 +3525,7 @@ test.describe("search stays open while following a hit", () => {
     // A hit outside the neighborhood, double-clicked, is focused.
     await card(page, middle()).click();
     await searchToggle(page).click();
+    await page.getByTestId("filter-outside-toggle").click();
     await page.locator('[data-testid="filter-result"][data-outside]').dblclick();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${far().number}(&|$)`));
     await expect(page).toHaveURL(/[?&]q=otter/);
@@ -3628,6 +3630,77 @@ test.describe("search stays open while following a hit", () => {
   });
 });
 
+test.describe("hits outside the focus fold away (console#134)", () => {
+  let project = "";
+  let n: Filed[] = [];
+  const OUTSIDE = 30;
+  test.beforeAll(async () => {
+    // A focus whose neighborhood holds one hit, and a chain of many more
+    // hits beyond it: drawn by the search, not around the focus.
+    const titles = ["otter focus", "badger", "ferret", ...Array.from({ length: OUTSIDE }, (_, i) => `otter beyond ${i + 1}`)];
+    const links: [number, number][] = [[0, 1], [1, 2], [2, 3]];
+    for (let i = 3; i < titles.length - 1; i++) links.push([i, i + 1]);
+    ({ project, n } = await cameraProject("fold-outside", titles, links));
+  });
+  const focus = () => n[0];
+  const outsideRows = (page: Page) => page.locator('[data-testid="filter-result"][data-outside]');
+  const toggle = (page: Page) => page.getByTestId("filter-outside-toggle");
+  const searchToggle = (page: Page) => page.getByTestId("filter-panel").getByRole("button", { name: "Search / filter" });
+  const open = async (page: Page) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${focus().number}&filter=true&q=otter&qBody=false`);
+    await expect(page.getByTestId("node-title")).toHaveText("otter focus");
+    // Focused, the search starts folded; unfold it to see the list.
+    await searchToggle(page).click();
+    await expect(page.getByTestId("filter-text")).toBeVisible();
+  };
+
+  test("Focus a node in a search whose hits lie mostly outside it: the outside rows are folded, the line still counts them, and the focused node's panel starts on the first screen", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("filter-outside")).toHaveText(`${OUTSIDE} more matches outside #${focus().number}'s neighborhood`);
+    await expect(toggle(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("filter-outside-hint")).toBeHidden();
+    // The Matches heading counts them too: the drawn hit and the outside ones.
+    await expect(page.locator('[data-section="results"]').getByTestId("section-toggle")).toHaveText(`${OUTSIDE + 1} matches`);
+    await expect(outsideRows(page)).toHaveCount(OUTSIDE);
+    for (const row of await outsideRows(page).all()) await expect(row).toBeHidden();
+    // The drawn hit is still listed.
+    await expect(page.locator('[data-testid="filter-result"]:not([data-outside])').filter({ hasText: "otter focus" })).toBeVisible();
+    const [side, detail] = await Promise.all([page.getByTestId("graph-panel").boundingBox(), page.getByTestId("node-detail").boundingBox()]);
+    expect(detail!.y).toBeLessThan(side!.y + side!.height);
+    await expect(page.getByTestId("node-title")).toBeInViewport();
+  });
+
+  test("Unfolding shows every outside row, and double-clicking one focuses it, folded again for the new focus", async ({ page }) => {
+    await open(page);
+    await toggle(page).click();
+    await expect(toggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-outside-hint")).toHaveText("Double-click one to focus it.");
+    for (const row of await outsideRows(page).all()) await expect(row).toBeVisible();
+    // Folding hides them again.
+    await toggle(page).click();
+    await expect(outsideRows(page).first()).toBeHidden();
+    await toggle(page).click();
+    const target = outsideRows(page).filter({ hasText: "otter beyond 20" });
+    await target.scrollIntoViewIfNeeded();
+    await target.dblclick();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${n[22].number}(&|$)`));
+    await expect(page).toHaveURL(/[?&]q=otter/);
+    // The new focus folds the search, which takes the list away: its
+    // outside hits come back folded.
+    await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
+    await searchToggle(page).click();
+    await expect(toggle(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(outsideRows(page).first()).toBeHidden();
+  });
+
+  test("Without a focus there are no outside hits and no fold", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${project}?filter=true&q=otter&qBody=false`);
+    await expect(page.getByTestId("filter-result").first()).toBeVisible();
+    await expect(page.getByTestId("filter-outside")).toHaveCount(0);
+    await expect(toggle(page)).toHaveCount(0);
+  });
+});
+
 test.describe("opening search keeps the focus (console#132)", () => {
   let project = "";
   const p = {} as Record<"epic" | "k1" | "k2" | "far" | "heron", Filed>;
@@ -3707,7 +3780,8 @@ test.describe("opening search keeps the focus (console#132)", () => {
     await expect(dim(page, p.k1)).toHaveAttribute("data-dimmed", "false");
     await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "true");
     await expect(card(page, p.far)).toHaveCount(0);
-    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more node matches but isn't drawn around #${p.epic.number}. Double-click one to focus it.`);
+    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more match outside #${p.epic.number}'s neighborhood`);
+    await page.getByTestId("filter-outside-toggle").click();
     const outsideRow = page.locator('[data-testid="filter-result"][data-outside]');
     await expect(outsideRow).toHaveCount(1);
     await expect(outsideRow).toContainText("otter far");
@@ -3733,6 +3807,7 @@ test.describe("opening search keeps the focus (console#132)", () => {
     await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "true");
     expect(await folds()).toEqual(stored);
     await page.keyboard.type("otter");
+    await page.getByTestId("filter-outside-toggle").click();
     await page.locator('[data-testid="filter-result"][data-outside]').dblclick();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${p.far.number}(&|$)`));
     await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");

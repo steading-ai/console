@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { CircleCheckBig, FileText, MessageSquare, type LucideIcon } from "lucide-react";
 import { isClosed, nodeState, type ProjectGraph } from "@/domain/graph";
 import { textOptions, type GraphFilter, type HiddenBy, type NodeTexts } from "@/domain/filter";
 import { textMatches, type FieldMatch, type TextRange } from "@/domain/search";
 import { StateIcon } from "./state";
 import { NodeRef } from "./NodeRef";
+import { CollapseToggle, useFoldedBody } from "./collapse";
 import { cn } from "@/components/ui/cn";
 
 // The part of a node, outside its title, a result's line says the text
@@ -76,21 +77,7 @@ export function FilterResults({ graph, filter, hits, outside = [], focused, hidd
           ))}
         </div>
       )}
-      {outside.length > 0 && (
-        <>
-          <p data-testid="filter-outside" className="mt-1 px-1.5 text-[11px] text-faint">
-            {outside.length} {hits.length > 0 && "more "}
-            {outside.length === 1 ? "node matches but isn't" : "nodes match but aren't"} drawn around {focused ?? "the focus"}. Double-click one to focus it.
-          </p>
-          <div role="list" aria-label="Matches not drawn around the focus" className="flex flex-col">
-            {outside.map((id) => (
-              <div key={id} role="listitem">
-                <Row graph={graph} id={id} filter={filter} texts={texts} current={false} outside onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />
-              </div>
-            ))}
-          </div>
-        </>
-      )}
+      {outside.length > 0 && <Outside graph={graph} filter={filter} texts={texts} outside={outside} focused={focused} more={hits.length > 0} onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />}
       {hiddenLines.map(({ by, toggle }) => {
         const n = hidden[by].length;
         if (n === 0) return null;
@@ -105,6 +92,61 @@ export function FilterResults({ graph, filter, hits, outside = [], focused, hidd
           </p>
         );
       })}
+    </div>
+  );
+}
+
+// The hits outside the focus's neighborhood (console#134): on a large
+// project they often outnumber the drawn ones, so they fold away under the
+// line that counts them, and the focused node's panel stays near the top.
+// Folded each time it appears: the fold is how this list reads now, kept
+// nowhere. A new focus folds the search, which takes this list away, so
+// the next focus's outside hits start folded too.
+function Outside({
+  graph,
+  filter,
+  texts,
+  outside,
+  focused,
+  more,
+  onLocate,
+  onOpen,
+  onHover,
+  onFocusRow,
+}: Pick<FilterResultsProps, "graph" | "filter" | "texts" | "focused" | "onLocate" | "onOpen" | "onHover" | "onFocusRow"> & { outside: string[]; more: boolean }) {
+  const [collapsed, setCollapsed] = useState(true);
+  const listId = useId();
+  const body = useRef<HTMLDivElement>(null);
+  useFoldedBody(body, collapsed, () => setCollapsed(false));
+  const n = outside.length;
+  return (
+    // Set apart from the drawn hits above it, and when unfolded from what
+    // follows it, so the line reads as its own group, not a caption.
+    <div className={cn("mt-1 pt-1", more && "border-t border-border", !collapsed && "border-b border-border pb-1")}>
+      {/* A heading, as every fold's toggle sits in one, under the Section's h2. */}
+      <h3 data-testid="filter-outside" className="px-1.5 text-[11px] font-normal text-faint">
+        <CollapseToggle collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} controls={listId} testId="filter-outside-toggle" className="items-start [&>svg]:mt-px">
+          <span>
+            <strong className="font-semibold text-text">
+              {n} {more && "more "}
+              {n === 1 ? "match" : "matches"}
+            </strong>{" "}
+            outside {focused ? `${focused}'s` : "the focus's"} neighborhood
+          </span>
+        </CollapseToggle>
+      </h3>
+      <div ref={body} id={listId} className="flex flex-col">
+        <p data-testid="filter-outside-hint" className="pr-1.5 pl-5.5 text-[11px] text-faint">
+          Double-click one to focus it.
+        </p>
+        <div role="list" aria-label="Matches not drawn around the focus" className="flex flex-col">
+          {outside.map((id) => (
+            <div key={id} role="listitem">
+              <Row graph={graph} id={id} filter={filter} texts={texts} current={false} outside onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
