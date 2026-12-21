@@ -331,7 +331,9 @@ describe("services", () => {
       swept = sweepLeftovers();
       containerKept = containerExists(container);
     } finally {
-      process.env.TMPDIR = before;
+      // Assigning undefined would store the string "undefined".
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
       execFileSync("podman", ["rm", "-f", "-v", "-i", container], { stdio: "ignore" });
     }
     await Promise.race([exited(deadOwnersService), new Promise((r) => setTimeout(r, 5000))]);
