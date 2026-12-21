@@ -99,8 +99,9 @@ export function FilterResults({ graph, filter, hits, outside = [], focused, hidd
 // The hits outside the focus's neighborhood (console#134): on a large
 // project they often outnumber the drawn ones, so they fold away under the
 // line that counts them, and the focused node's panel stays near the top.
-// Folded each time it appears and for each focus: the fold is how this list
-// reads now, kept nowhere, so another focus starts folded again.
+// Folded each time it appears: the fold is how this list reads now, kept
+// nowhere. A new focus folds the search, which takes this list away, so
+// the next focus's outside hits start folded too.
 function Outside({
   graph,
   filter,
@@ -113,19 +114,18 @@ function Outside({
   onHover,
   onFocusRow,
 }: Pick<FilterResultsProps, "graph" | "filter" | "texts" | "focused" | "onLocate" | "onOpen" | "onHover" | "onFocusRow"> & { outside: string[]; more: boolean }) {
-  // The focus it was unfolded for; any other focus reads as folded.
-  const [unfoldedFor, setUnfoldedFor] = useState<string | undefined | null>(null);
-  const collapsed = unfoldedFor !== focused;
+  const [collapsed, setCollapsed] = useState(true);
   const listId = useId();
   const body = useRef<HTMLDivElement>(null);
-  useFoldedBody(body, collapsed, () => setUnfoldedFor(focused));
+  useFoldedBody(body, collapsed, () => setCollapsed(false));
   const n = outside.length;
   return (
     // Set apart from the drawn hits above it, and when unfolded from what
     // follows it, so the line reads as its own group, not a caption.
     <div className={cn("mt-1 pt-1", more && "border-t border-border", !collapsed && "border-b border-border pb-1")}>
-      <p data-testid="filter-outside" className="px-1.5 text-[11px] text-faint">
-        <CollapseToggle collapsed={collapsed} onToggle={() => setUnfoldedFor(collapsed ? focused : null)} controls={listId} testId="filter-outside-toggle" className="items-start [&>svg]:mt-px">
+      {/* A heading, as every fold's toggle sits in one, under the Section's h2. */}
+      <h3 data-testid="filter-outside" className="px-1.5 text-[11px] font-normal text-faint">
+        <CollapseToggle collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} controls={listId} testId="filter-outside-toggle" className="items-start [&>svg]:mt-px">
           <span>
             <strong className="font-semibold text-text">
               {n} {more && "more "}
@@ -134,10 +134,10 @@ function Outside({
             outside {focused ? `${focused}'s` : "the focus's"} neighborhood
           </span>
         </CollapseToggle>
-      </p>
+      </h3>
       <div ref={body} id={listId} className="flex flex-col">
         <p data-testid="filter-outside-hint" className="pr-1.5 pl-5.5 text-[11px] text-faint">
-          Not drawn around the focus. Double-click one to focus it.
+          Double-click one to focus it.
         </p>
         <div role="list" aria-label="Matches not drawn around the focus" className="flex flex-col">
           {outside.map((id) => (

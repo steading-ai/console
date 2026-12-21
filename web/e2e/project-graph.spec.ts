@@ -3593,6 +3593,8 @@ test.describe("hits outside the focus fold away (console#134)", () => {
     await expect(page.getByTestId("filter-outside")).toHaveText(`${OUTSIDE} more matches outside #${focus().number}'s neighborhood`);
     await expect(toggle(page)).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByTestId("filter-outside-hint")).toBeHidden();
+    // The Matches heading counts them too: the drawn hit and the outside ones.
+    await expect(page.locator('[data-section="results"]').getByTestId("section-toggle")).toHaveText(`${OUTSIDE + 1} matches`);
     await expect(outsideRows(page)).toHaveCount(OUTSIDE);
     for (const row of await outsideRows(page).all()) await expect(row).toBeHidden();
     // The drawn hit is still listed.
@@ -3606,7 +3608,7 @@ test.describe("hits outside the focus fold away (console#134)", () => {
     await open(page);
     await toggle(page).click();
     await expect(toggle(page)).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByTestId("filter-outside-hint")).toHaveText("Not drawn around the focus. Double-click one to focus it.");
+    await expect(page.getByTestId("filter-outside-hint")).toHaveText("Double-click one to focus it.");
     for (const row of await outsideRows(page).all()) await expect(row).toBeVisible();
     // Folding hides them again.
     await toggle(page).click();
@@ -3617,7 +3619,8 @@ test.describe("hits outside the focus fold away (console#134)", () => {
     await target.dblclick();
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${n[22].number}(&|$)`));
     await expect(page).toHaveURL(/[?&]q=otter/);
-    // The new focus's outside hits start folded: the unfold was the last focus's.
+    // The new focus folds the search, which takes the list away: its
+    // outside hits come back folded.
     await expect(searchToggle(page)).toHaveAttribute("aria-expanded", "false");
     await searchToggle(page).click();
     await expect(toggle(page)).toHaveAttribute("aria-expanded", "false");
