@@ -2,10 +2,21 @@ import { defineConfig } from "@playwright/test";
 
 // How many workers project-graph.spec.ts runs on. Parallelism is opt-in:
 // `make e2e` sets STEADING_E2E_GRAPH_WORKERS for the graph run only (see the
-// Makefile), and without it every test runs on one worker, as before. A plain
+// Makefile), and without it every test runs on one worker, as before. It is
+// the run's worker cap, so `--workers N` overrides it the usual way. A plain
 // `playwright test` runs both projects at once, so with more than one worker
-// a serial spec that stops skift could pull it out from under a graph test.
-const GRAPH_WORKERS = Number(process.env.STEADING_E2E_GRAPH_WORKERS ?? 1);
+// a serial spec that stops skift could pull it out from under a graph test:
+// run more than one only with `--project graph`.
+const GRAPH_WORKERS = parseWorkers(process.env.STEADING_E2E_GRAPH_WORKERS);
+
+function parseWorkers(raw: string | undefined): number {
+  if (raw === undefined) return 1;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`STEADING_E2E_GRAPH_WORKERS must be a positive whole number, not ${JSON.stringify(raw)}`);
+  }
+  return n;
+}
 
 // A real browser against real services
 // (docs/adrs/006-real-services-under-every-test.md), not cross-browser
@@ -15,8 +26,11 @@ const GRAPH_WORKERS = Number(process.env.STEADING_E2E_GRAPH_WORKERS ?? 1);
 //
 // Two projects, by what a spec shares (console#139):
 //   - graph: project-graph.spec.ts, most of the suite. It files every
-//     project it reads and never touches the shared services, so its tests
-//     are split across GRAPH_WORKERS workers.
+//     project it reads and never stops or restarts the shared services, so
+//     its tests are split across the run's workers. Playwright splits them
+//     into one contiguous slice per worker, by test count in file order,
+//     not as workers free up: a slow stretch of the file lands on one
+//     worker. Each slice runs the beforeAll hooks it needs once.
 //   - serial: every other spec. They share the seeded steading-e2e project,
 //     count what is in it, and stop or restart skift and mill, so they run
 //     one at a time.
@@ -31,7 +45,7 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  // The cap across both projects; each sets its own below.
+  // The cap across both projects; serial caps itself at one below.
   workers: GRAPH_WORKERS,
   reporter: "list",
   // Real postgres, skift serve, mill serve, a scripted worker run and the
@@ -49,7 +63,6 @@ export default defineConfig({
       name: "graph",
       testMatch: "project-graph.spec.ts",
       fullyParallel: true,
-      workers: GRAPH_WORKERS,
       outputDir: "test-results/graph",
     },
     {
