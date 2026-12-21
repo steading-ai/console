@@ -46,7 +46,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       <div
         aria-live="polite"
         data-testid="toasts"
-        className="pointer-events-none fixed inset-x-2 bottom-2 z-[60] flex flex-col gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:w-80"
+        className="pointer-events-none fixed inset-x-2 bottom-2 z-[60] flex flex-col md:inset-x-auto md:right-4 md:bottom-4 md:w-80"
       >
         {shown.map(({ toast, leaving }) => (
           <ToastItem key={toast.id} toast={toast} leaving={leaving} toaster={toaster} />
@@ -95,36 +95,51 @@ function ToastItem({ toast, leaving, toaster }: { toast: Toast; leaving: boolean
     else toaster.resume(toast.id);
   }, [held, toaster, toast.id]);
 
+  // The row collapses as the toast fades, so the ones above glide down into
+  // its place instead of dropping when it goes. The gap between toasts is
+  // padding inside the row, so it collapses with it. Clipped only while
+  // leaving: otherwise the clip would cut off the toast's shadow.
   return (
     <div
-      role={toast.type === "warn" || toast.type === "error" ? "alert" : "status"}
-      data-testid="toast"
-      data-type={toast.type}
-      data-leaving={leaving || undefined}
-      aria-hidden={leaving || undefined}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
-      onFocus={() => setFocused(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false);
-      }}
       className={cn(
-        "flex items-start gap-2 rounded-md border py-2 pr-1.5 pl-3 text-text shadow-xl",
-        "transition-[opacity,translate] duration-150 ease-out starting:translate-y-2 starting:opacity-0 motion-reduce:transition-none",
-        leaving ? "pointer-events-none opacity-0" : "pointer-events-auto",
-        box,
+        "grid transition-[grid-template-rows] duration-150 ease-out motion-reduce:transition-none",
+        leaving ? "grid-rows-[0fr]" : "grid-rows-[1fr]",
       )}
     >
-      <Icon aria-hidden className={cn("mt-px size-4 shrink-0", mark)} />
-      <p className="min-w-0 flex-1 text-[13px] leading-5 [overflow-wrap:anywhere]">{toast.message}</p>
-      <button
-        type="button"
-        onClick={() => toaster.dismiss(toast.id)}
-        aria-label="Dismiss notification"
-        className="-my-0.5 shrink-0 rounded-sm p-1 text-text/70 hover:bg-black/20 hover:text-text focus-visible:outline-2 focus-visible:outline-text"
-      >
-        <X aria-hidden className="size-3.5" />
-      </button>
+      <div className={cn("min-h-0", leaving && "overflow-hidden")}>
+        <div className="pt-2">
+          <div
+            role={toast.type === "warn" || toast.type === "error" ? "alert" : "status"}
+            data-testid="toast"
+            data-type={toast.type}
+            data-leaving={leaving || undefined}
+            aria-hidden={leaving || undefined}
+            onPointerEnter={() => setHovered(true)}
+            onPointerLeave={() => setHovered(false)}
+            onFocus={() => setFocused(true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false);
+            }}
+            className={cn(
+              "flex items-start gap-2 rounded-md border py-2 pr-1.5 pl-3 text-text shadow-xl",
+              "transition-[opacity,translate] duration-150 ease-out starting:translate-y-2 starting:opacity-0 motion-reduce:transition-none",
+              leaving ? "pointer-events-none opacity-0" : "pointer-events-auto",
+              box,
+            )}
+          >
+            <Icon aria-hidden className={cn("mt-px size-4 shrink-0", mark)} />
+            <p className="min-w-0 flex-1 text-[13px] leading-5 [overflow-wrap:anywhere]">{toast.message}</p>
+            <button
+              type="button"
+              onClick={() => toaster.dismiss(toast.id)}
+              aria-label="Dismiss notification"
+              className="-my-0.5 shrink-0 rounded-sm p-1 text-text/70 hover:bg-black/20 hover:text-text focus-visible:outline-2 focus-visible:outline-text"
+            >
+              <X aria-hidden className="size-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
