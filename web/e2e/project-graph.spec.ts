@@ -3441,7 +3441,7 @@ test.describe("search stays open while following a hit", () => {
     await expect(page.getByTestId("filter-text")).toBeVisible();
     await expect(page.getByTestId("node-detail")).toBeVisible();
     // The project-wide hits: the two drawn, then the one outside.
-    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more node matches but isn't drawn around #${middle().number}. Double-click one to focus it.`);
+    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more match outside #${middle().number}'s neighborhood`);
     await page.getByTestId("filter-outside-toggle").click();
     const outsideRow = page.locator('[data-testid="filter-result"][data-outside]');
     await expect(outsideRow).toHaveCount(1);
@@ -3590,8 +3590,9 @@ test.describe("hits outside the focus fold away (console#134)", () => {
 
   test("Focus a node in a search whose hits lie mostly outside it: the outside rows are folded, the line still counts them, and the focused node's panel starts on the first screen", async ({ page }) => {
     await open(page);
-    await expect(page.getByTestId("filter-outside")).toHaveText(`${OUTSIDE} more nodes match but aren't drawn around #${focus().number}. Double-click one to focus it.`);
+    await expect(page.getByTestId("filter-outside")).toHaveText(`${OUTSIDE} more matches outside #${focus().number}'s neighborhood`);
     await expect(toggle(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("filter-outside-hint")).toBeHidden();
     await expect(outsideRows(page)).toHaveCount(OUTSIDE);
     for (const row of await outsideRows(page).all()) await expect(row).toBeHidden();
     // The drawn hit is still listed.
@@ -3605,6 +3606,7 @@ test.describe("hits outside the focus fold away (console#134)", () => {
     await open(page);
     await toggle(page).click();
     await expect(toggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-outside-hint")).toHaveText("Not drawn around the focus. Double-click one to focus it.");
     for (const row of await outsideRows(page).all()) await expect(row).toBeVisible();
     // Folding hides them again.
     await toggle(page).click();
@@ -3709,7 +3711,7 @@ test.describe("opening search keeps the focus (console#132)", () => {
     await expect(dim(page, p.k1)).toHaveAttribute("data-dimmed", "false");
     await expect(dim(page, p.k2)).toHaveAttribute("data-dimmed", "true");
     await expect(card(page, p.far)).toHaveCount(0);
-    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more node matches but isn't drawn around #${p.epic.number}. Double-click one to focus it.`);
+    await expect(page.getByTestId("filter-outside")).toHaveText(`1 more match outside #${p.epic.number}'s neighborhood`);
     await page.getByTestId("filter-outside-toggle").click();
     const outsideRow = page.locator('[data-testid="filter-result"][data-outside]');
     await expect(outsideRow).toHaveCount(1);
