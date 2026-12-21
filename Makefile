@@ -111,11 +111,14 @@ services:
 # services` above or CI's GHCR pull (check.yml) puts them on PATH ahead of
 # this when neither is there already, and services.ts only ever looks on
 # PATH, so nothing downstream needs to know which of the two provided them.
+# e2e/services.test.ts runs first: it proves the suite cleans up after
+# itself (console#137), against the same real services.
 e2e: build
 	@PATH="$(E2E_BIN):$$PATH" sh -c 'command -v skift >/dev/null && command -v mill >/dev/null' || { \
 		echo "e2e: skift and/or mill not on PATH. Run 'make services' (sibling ../skift, ../mill checkouts), or install the versions pinned in web/e2e/versions.json." >&2; \
 		exit 1; \
 	}
+	PATH="$(E2E_BIN):$$PATH" pnpm --dir web exec vitest run --config e2e/vitest.config.ts
 	PATH="$(E2E_BIN):$$PATH" pnpm --dir web exec playwright test
 
 # The gate before a commit, and what CI runs.

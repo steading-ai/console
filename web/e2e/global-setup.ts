@@ -10,7 +10,15 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRun, waitForAbandoned, waitForDone } from "./lib/run";
-import { startServices, stopByPid, stopServices, waitForListenAddr, type Services } from "./services";
+import {
+  checkDiskSpace,
+  startServices,
+  stopByPid,
+  stopServices,
+  sweepLeftovers,
+  waitForListenAddr,
+  type Services,
+} from "./services";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..");
@@ -94,6 +102,13 @@ const SEED_WORKER_LABEL = "global-setup-seed-worker";
 const SECOND_NODE_LABEL = "run-page-worker";
 
 export default async function globalSetup(): Promise<void> {
+  // Before anything starts: fail now if podman is short of disk, rather
+  // than as Postgres's "No space left on device" halfway through, and clear
+  // what earlier runs whose owner is gone left behind.
+  checkDiskSpace();
+  const swept = sweepLeftovers();
+  if (swept.length > 0) console.log(`global-setup: swept ${swept.length} leftover run(s): ${swept.join(", ")}`);
+
   const services: Services = await startServices();
   let worker: ChildProcess | undefined;
   let steading: ChildProcess | undefined;
@@ -175,6 +190,7 @@ export default async function globalSetup(): Promise<void> {
     worker.stdout?.on("data", (c) => (workerOut += c.toString()));
     worker.stderr?.on("data", (c) => (workerOut += c.toString()));
     const workerExited = new Promise<never>((_, reject) => {
+      worker!.once("error", reject);
       worker!.once("exit", (code) => {
         if (code !== null && code !== 0) reject(new Error(`mill work exited ${code}:\n${workerOut}`));
       });
