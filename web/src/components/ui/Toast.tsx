@@ -16,6 +16,9 @@ const looks: Record<ToastType, { icon: LucideIcon; box: string; mark: string }> 
   success: { icon: CircleCheck, box: "bg-ok-soft border-ok/40", mark: "text-ok" },
 };
 
+// How long a toast takes to fade in, and to fade out once it has gone.
+const FADE_MS = 150;
+
 const ToasterContext = createContext<Toaster | undefined>(undefined);
 
 // `toast({ type, message, duration? })` shows a toast and returns its id.
@@ -33,6 +36,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toaster] = useState(createToaster);
   useEffect(() => () => toaster.stop(), [toaster]);
   const toasts = useSyncExternalStore(toaster.subscribe, toaster.toasts);
+  const shown = useLeaving(toasts);
 
   return (
     <ToasterContext.Provider value={toaster}>
@@ -44,15 +48,42 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         data-testid="toasts"
         className="pointer-events-none fixed inset-x-2 bottom-2 z-[60] flex flex-col gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:w-80"
       >
-        {toasts.map((t) => (
-          <ToastItem key={t.id} toast={t} toaster={toaster} />
+        {shown.map(({ toast, leaving }) => (
+          <ToastItem key={toast.id} toast={toast} leaving={leaving} toaster={toaster} />
         ))}
       </div>
     </ToasterContext.Provider>
   );
 }
 
-function ToastItem({ toast, toaster }: { toast: Toast; toaster: Toaster }) {
+// The queue's toasts, plus those that just left it, kept for FADE_MS so they
+// can fade out rather than vanish. The queue knows nothing of this: a toast
+// is gone from it the moment it is dismissed or expires. Worked out during
+// render, so the toast's element stays mounted and its opacity can
+// transition; an effect would come a commit too late and mount a new one.
+// Ids only grow and the queue is oldest first, so sorting by id puts a
+// leaving toast back where it was.
+function useLeaving(toasts: readonly Toast[]): { toast: Toast; leaving: boolean }[] {
+  const [prev, setPrev] = useState(toasts);
+  const [leaving, setLeaving] = useState<readonly { toast: Toast; until: number }[]>([]);
+  if (toasts !== prev) {
+    setPrev(toasts);
+    const until = Date.now() + FADE_MS;
+    const gone = prev.filter((p) => !toasts.some((t) => t.id === p.id));
+    if (gone.length > 0) setLeaving((l) => [...l, ...gone.map((toast) => ({ toast, until }))]);
+  }
+  useEffect(() => {
+    if (leaving.length === 0) return;
+    const next = Math.min(...leaving.map((l) => l.until));
+    const timer = setTimeout(() => setLeaving((l) => l.filter((x) => x.until > Date.now())), Math.max(0, next - Date.now()));
+    return () => clearTimeout(timer);
+  }, [leaving]);
+  return [...toasts.map((toast) => ({ toast, leaving: false })), ...leaving.map(({ toast }) => ({ toast, leaving: true }))].sort(
+    (a, b) => a.toast.id - b.toast.id,
+  );
+}
+
+function ToastItem({ toast, leaving, toaster }: { toast: Toast; leaving: boolean; toaster: Toaster }) {
   const { icon: Icon, box, mark } = looks[toast.type];
   // Hover and focus each hold the clock; it runs again only when both have
   // left.
@@ -69,6 +100,8 @@ function ToastItem({ toast, toaster }: { toast: Toast; toaster: Toaster }) {
       role={toast.type === "warn" || toast.type === "error" ? "alert" : "status"}
       data-testid="toast"
       data-type={toast.type}
+      data-leaving={leaving || undefined}
+      aria-hidden={leaving || undefined}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
@@ -76,8 +109,9 @@ function ToastItem({ toast, toaster }: { toast: Toast; toaster: Toaster }) {
         if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false);
       }}
       className={cn(
-        "pointer-events-auto flex items-start gap-2 rounded-md border py-2 pr-1.5 pl-3 text-text shadow-xl",
+        "flex items-start gap-2 rounded-md border py-2 pr-1.5 pl-3 text-text shadow-xl",
         "transition-[opacity,translate] duration-150 ease-out starting:translate-y-2 starting:opacity-0 motion-reduce:transition-none",
+        leaving ? "pointer-events-none opacity-0" : "pointer-events-auto",
         box,
       )}
     >
