@@ -298,17 +298,21 @@ function FiltersSection({ filter, children }: { filter: GraphFilter; children: R
   const active = activeFacets(filter);
   return (
     <section data-testid="filter-facets" data-folded={folded} className="border-t border-border pt-2">
-      <h3 className="text-xs font-semibold text-muted">
+      {/* The panel's section style, so Filters reads as a peer of the
+          results list's heading. Its groups' headings sit a level down,
+          smaller and fainter, and a slight indent (no more: the panel is
+          narrow) (console#136). */}
+      <h3 className="text-[11px] font-semibold tracking-wide text-muted uppercase">
         <CollapseToggle collapsed={folded} onToggle={toggle} controls="filter-facets-body" testId="filter-facets-toggle">
           <span>Filters</span>
           {folded && active > 0 && (
-            <span data-testid="filter-facets-summary" className="truncate font-normal text-faint">
+            <span data-testid="filter-facets-summary" className="truncate font-normal tracking-normal normal-case text-faint">
               · {active} active
             </span>
           )}
         </CollapseToggle>
       </h3>
-      <div ref={body} id="filter-facets-body" className="mt-2 flex flex-col gap-3">
+      <div ref={body} id="filter-facets-body" className="mt-2 flex flex-col gap-3 pl-1">
         {children}
       </div>
     </section>
@@ -689,7 +693,7 @@ function Group({
   return (
     <section data-testid={`filter-group-${id}`} data-folded={folded}>
       <div className="flex items-center gap-2">
-        <h4 className="min-w-0 flex-1 text-[11px] font-semibold tracking-wide text-muted uppercase">
+        <h4 className="min-w-0 flex-1 text-[10px] font-medium tracking-wide text-faint uppercase">
           <CollapseToggle collapsed={folded} onToggle={toggleFold} controls={bodyId} testId="filter-group-toggle">
             <span>{title}</span>
             {summary && (
