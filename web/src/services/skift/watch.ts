@@ -183,13 +183,25 @@ function holdsAny(data: Cached | undefined, nodes: ReadonlySet<string>): boolean
 //   rarely on screen.
 // - The project graph: those in the event's project, or whose project is
 //   unknown (no data yet, or an empty project). Its read refetches only
-//   the nodes the ChangeLog names (graph.ts). Its per-node texts (comments
-//   and results): all of them (their data names no project), which read
-//   only those nodes too.
+//   the nodes the ChangeLog names (graph.ts).
+// - Its per-node texts (comments and results): the same, by the graph's
+//   project. Their data names no project, and their key names the project
+//   by slug, not by the id an event carries, so the project is the cached
+//   graph's for that slug (graphProject); texts read only that graph's
+//   nodes, so it is there whenever they are. Were they invalidated by any
+//   project's events, a node whose read fails (and so is never covered)
+//   would be read again for every change anywhere in the org (console#138).
+//   One case still reads it: an edge recorded in another project, between
+//   one of its nodes and a node these texts cover, names that node. That is
+//   rare, and costs one read and its retry per such event, never a loop.
 // - The inbox: it has no skift read yet (routes/inbox.tsx is fixtures).
-// A GetNode or graph read that holds a node the events name, or an edge to
-// one, is invalidated whatever its project.
-function invalidateFor(projects: ReadonlySet<string>, nodes: ReadonlySet<string>): (query: Query) => boolean {
+// A GetNode, graph or texts read that holds a node the events name (or, for
+// the first two, an edge to one) is invalidated whatever its project.
+function invalidateFor(
+  projects: ReadonlySet<string>,
+  nodes: ReadonlySet<string>,
+  graphProject: (slug: unknown) => string | undefined,
+): (query: Query) => boolean {
   return (query) => {
     if (isMethod(query, GraphService.method.listNodes)) return true;
     if (isMethod(query, GraphService.method.getProject)) return true;
@@ -199,7 +211,11 @@ function invalidateFor(projects: ReadonlySet<string>, nodes: ReadonlySet<string>
       const project = projectOf(data);
       return project === undefined || projects.has(project) || holdsAny(data, nodes);
     }
-    if (isGraphQuery(query, NODE_TEXTS_KEY)) return true;
+    if (isGraphQuery(query, NODE_TEXTS_KEY)) {
+      const project = graphProject(query.queryKey[2]);
+      const read = query.state.data as { byNode?: ReadonlyMap<string, unknown> } | undefined;
+      return project === undefined || projects.has(project) || [...nodes].some((id) => read?.byNode?.has(id));
+    }
     return false;
   };
 }
@@ -272,10 +288,16 @@ export function createSkiftWatch({ client, queryClient }: CreateSkiftWatchOption
     void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
   }
 
+  // The project of the graph cached for a slug, as its nodes name it.
+  function graphProject(slug: unknown): string | undefined {
+    const graph = queryClient.getQueryCache().find({ queryKey: [...GRAPH_KEY, slug], exact: true });
+    return projectOf(graph?.state.data as Cached | undefined);
+  }
+
   function flush() {
     flushTimer = undefined;
     if (pendingProjects.size === 0) return;
-    const predicate = invalidateFor(new Set(pendingProjects), new Set(pendingNodes));
+    const predicate = invalidateFor(new Set(pendingProjects), new Set(pendingNodes), graphProject);
     pendingProjects.clear();
     pendingNodes.clear();
     invalidate(predicate);

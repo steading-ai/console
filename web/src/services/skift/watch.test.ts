@@ -7,6 +7,7 @@ import { EventSchema } from "@/gen/skift/v1/skift_pb";
 import type { Transport } from "@connectrpc/connect";
 import { ChangeLog, createSkiftWatch, GATE_TIMEOUT_MS, gateTransport, nodesOf, RESUME_GRACE_MS, RESYNC_NOTICE_MS, type SkiftWatchState } from "./watch";
 import { nodeKey } from "./queries";
+import { nodeTextsKey, projectGraphKey } from "./graph";
 
 // The one mocked skift wire in the repo (AGENTS.md): createSkiftWatch takes
 // its client as a plain argument, so the state machine runs against a
@@ -168,6 +169,55 @@ describe("createSkiftWatch", () => {
     expect(fetches).toHaveBeenCalledTimes(2);
     unsubscribe();
     engine.stop();
+  });
+
+  // The text search's per-node texts of project "slug" (id p1), beside the
+  // graph they read from (graph.ts useNodeTexts): the texts count their
+  // fetches and hold n1, the one node their read covered.
+  function watchTexts(withGraph = true) {
+    const graph = withGraph
+      ? observe(queryClient, projectGraphKey("slug"), async () => ({ nodes: [{ id: "n1", projectId: "p1" }, { id: "n2", projectId: "p1" }], edges: [] }))
+      : () => {};
+    const fetches = vi.fn(async () => ({ byNode: new Map([["n1", { comments: [] }]]) }));
+    const texts = observe(queryClient, nodeTextsKey("slug", "all"), fetches);
+    return {
+      fetches,
+      unsubscribe: () => {
+        texts();
+        graph();
+      },
+    };
+  }
+
+  async function textsFetchesAfter(ev: Ev, withGraph = true): Promise<number> {
+    const client = scriptedClient([{ items: [response("c0"), response("c1", ev)], delays: [0, 30] }]);
+    const engine = createSkiftWatch({ client, queryClient });
+    engine.start();
+    await engine.opened();
+    const { fetches, unsubscribe } = watchTexts(withGraph);
+    await vi.advanceTimersByTimeAsync(100);
+    const n = fetches.mock.calls.length;
+    unsubscribe();
+    engine.stop();
+    return n;
+  }
+
+  it("leaves a graph's texts alone for an event in another project", async () => {
+    // A node whose texts can't be read is never covered, so every refetch
+    // reads it again: an unrelated project's change must not ask for one.
+    expect(await textsFetchesAfter({ id: "e1", node: "n9", project: "p2" })).toBe(1);
+  });
+
+  it("invalidates a graph's texts for an event in their own project", async () => {
+    expect(await textsFetchesAfter({ id: "e1", node: "n2", project: "p1" })).toBe(2);
+  });
+
+  it("invalidates a graph's texts for an event naming a node they hold, whatever its project", async () => {
+    expect(await textsFetchesAfter({ id: "e1", node: "n1", project: "p2" })).toBe(2);
+  });
+
+  it("invalidates texts whose graph isn't cached, since their project can't be told", async () => {
+    expect(await textsFetchesAfter({ id: "e1", node: "n9", project: "p2" }, false)).toBe(2);
   });
 
   it("flushes a burst of events as one invalidation", async () => {
