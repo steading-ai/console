@@ -36,16 +36,18 @@ import {
   hiddenBy,
   isEmpty,
   matches,
+  modeOf,
   nextHitsFit,
   orderHits,
   type HiddenBy,
   type HitsFitState,
   parseFilterSearch,
+  setMode,
   showsClosed,
   type FilterSearch,
   type GraphFilter,
 } from "@/domain/filter";
-import { FilterPanel } from "@/components/graph/FilterPanel";
+import { FilterPanel, type CursorTarget } from "@/components/graph/FilterPanel";
 import { FilterResults, type MatchedIn } from "@/components/graph/FilterResults";
 import { CommentList } from "@/components/graph/CommentList";
 import { PanelFrame, usePanelWidth } from "@/components/graph/PanelFrame";
@@ -440,20 +442,20 @@ function ProjectPage() {
       search: (s) => ({ ...s, nodeTab: tab === "body" ? undefined : tab, hlSeen: s.filter && (s.q ?? "").trim() !== "" && (picked || s.hlSeen) ? true : undefined }),
       replace: true,
     });
-  // Asking for the cursor in the filter's text box: set by an explicit open
-  // (the button, "/"), taken once by the text box. Coming back to filter
-  // mode by Back doesn't move the cursor.
-  const [textFocus, setTextFocus] = useState(0);
-  const wantText = useRef(false);
-  const takeText = () => {
-    const want = wantText.current;
-    wantText.current = false;
+  // Asking for the cursor in the filter panel: set by an explicit open (the
+  // button, "/": the text box; a label tag: the Labels box), taken once by
+  // the panel. Coming back to filter mode by Back doesn't move the cursor.
+  const [cursor, setCursor] = useState(0);
+  const wantCursor = useRef<CursorTarget | undefined>(undefined);
+  const takeCursor = () => {
+    const want = wantCursor.current;
+    wantCursor.current = undefined;
     return want;
   };
   // Text typed but not yet in the address (the text box's debounce).
   const pendingText = useRef<string | undefined>(undefined);
   // Writes pending text into the current history entry before a navigation
-  // that adds a history entry (a focus, closing), so Back to this entry
+  // that adds a history entry (a focus, an open, closing), so Back to this entry
   // keeps it.
   const flushText = async () => {
     const text = pendingText.current;
@@ -470,32 +472,66 @@ function ProjectPage() {
       },
     });
   };
-  // An explicit open: the cursor goes to the text box, and the search
-  // opens over what is shown (console#132). A focus stays, with its tab and
-  // neighborhood, and the canvas doesn't move: the search is applied inside
-  // the neighborhood and the results list names the hits outside it, as
-  // after following a hit (console#125). Folded for this focus, the search
-  // unfolds for it (the text box asks to), leaving the stored fold alone.
+  // An explicit open: the cursor goes to the text box (or `at`), and the
+  // search opens over what is shown (console#132). A focus stays, with its
+  // tab and neighborhood, and the canvas doesn't move: the search is
+  // applied inside the neighborhood and the results list names the hits
+  // outside it, as after following a hit (console#125). Folded for this
+  // focus, the search unfolds for it (the cursor asks to), leaving the
+  // stored fold alone.
   // `edit`, if given, changes the filter as it opens, or as it stands if the
-  // search is open already: a way in with a filter in hand.
-  const openFilter = (edit?: (f: GraphFilter) => void) => {
-    wantText.current = true;
-    setTextFocus((k) => k + 1);
+  // search is open already: a way in with a filter in hand. Text still
+  // typing is written into the entry left first, so Back keeps it.
+  // `unfocus` opens over the whole project instead: the focus and its tab
+  // clear, as "clear focus" does, and a search unfolded for the focus, or
+  // asked to unfold by the cursor, stays unfolded past it without writing
+  // the stored fold (console#131).
+  const askCursor = (at: CursorTarget) => {
+    wantCursor.current = at;
+    setCursor((k) => k + 1);
+  };
+  const openFilter = (edit?: (f: GraphFilter) => void, { at = "text", unfocus = false }: { at?: CursorTarget; unfocus?: boolean } = {}) => {
+    askCursor(at);
     spendArrival();
-    if (open) {
-      if (edit) editFilter(edit);
-      return;
-    }
-    // A filter the address already applies (a shared link) is kept; with
-    // none, the search starts empty: closing cleared the last one
-    // (console#126), and Back is the way to it.
-    void navigate({
-      search: (s) => {
-        const f = filterFromSearch(s);
-        edit?.(f);
-        return { ...withoutFilter(s), filter: true, ...filterToSearch(f) };
-      },
-    });
+    if (open && !edit && !unfocus) return;
+    if (unfocus) setCarryTo(`${slug}#`);
+    void flushText().then(() =>
+      navigate({
+        // A filter the address already applies (a shared link, or the
+        // search open) is kept; with none, the search starts empty: closing
+        // cleared the last one (console#126), and Back is the way to it.
+        search: (s) => {
+          const f = filterFromSearch(s);
+          edit?.(f);
+          // Edited in place, the search keeps the panel's opening at its
+          // match (hlIn, hlSeen), as editFilter does; an open from closed,
+          // or over the whole project, has none.
+          const out: Search = { ...(s.filter && !unfocus ? withoutFilterParams(s) : withoutFilter(s)), filter: true, ...filterToSearch(f) };
+          if (unfocus) {
+            delete out.focus;
+            delete out.nodeTab;
+          }
+          return out;
+        },
+      }),
+    );
+  };
+  // A label tag in the focused panel (console#131), the cursor to the
+  // Labels box. A click asks what else carries that label, across the
+  // project: the focus clears and the search starts over on that label
+  // alone, whatever it held. Shift adds instead, keeping the focus: open,
+  // the label is included alongside what is chosen (switched from
+  // excluded, or left be if included); closed, the search opens on that
+  // label alone. Either way, one history entry at most, and Back returns to
+  // what was there.
+  const filterByLabel = (label: string, add: boolean) => {
+    const only = (f: GraphFilter) => {
+      Object.assign(f, emptyFilter());
+      setMode(f.labels, label, "include");
+    };
+    if (!add) return openFilter(only, { at: "labels", unfocus: true });
+    if (!open) return openFilter(only, { at: "labels" });
+    openFilter(modeOf(filter.labels, label) === "include" ? undefined : (f) => setMode(f.labels, label, "include"), { at: "labels" });
   };
   // Closing clears the whole filter (console#126): text, facets, the
   // Include toggles and the labels mode all leave the address, so reopening
@@ -561,9 +597,14 @@ function ProjectPage() {
   const [unfolded, setUnfolded] = useState(false);
   const [unfoldedAt, setUnfoldedAt] = useState(foldKey);
   const [carried, setCarried] = useState(false);
+  // An open that clears the focus (a label tag, console#131) carries the
+  // unfold its cursor asks for to the address it goes to, folded there or
+  // not: the reader asked for the search, not for the stored fold to change.
+  const [carryTo, setCarryTo] = useState<string | undefined>(undefined);
   if (unfoldedAt !== foldKey) {
     setUnfoldedAt(foldKey);
-    setCarried(open && !search.focus && unfoldedAt.startsWith(`${slug}#`) && (unfolded || carried));
+    setCarried(open && !search.focus && ((unfoldedAt.startsWith(`${slug}#`) && (unfolded || carried)) || carryTo === foldKey));
+    setCarryTo(undefined);
     setUnfolded(false);
   }
   if (carried && !open) setCarried(false);
@@ -724,8 +765,8 @@ function ProjectPage() {
                       hits={lit?.hits.size}
                       texts={textsState}
                       drawn={(grouping?.ids ?? ids).size}
-                      textFocus={textFocus}
-                      takeTextFocus={takeText}
+                      cursor={cursor}
+                      takeCursor={takeCursor}
                       pendingText={pendingText}
                       onEdit={editFilter}
                       cancelText={cancelText}
@@ -777,6 +818,7 @@ function ProjectPage() {
                 search={panelSearch}
                 tab={search.nodeTab}
                 onTab={setTab}
+                onLabel={filterByLabel}
                 top={open ? searchHead + DIVIDER : 0}
               />
             ) : (
@@ -1325,6 +1367,7 @@ function FocusPanel({
   search,
   tab,
   onTab,
+  onLabel,
   top = 0,
 }: {
   graph: ProjectGraph;
@@ -1334,6 +1377,7 @@ function FocusPanel({
   search?: PanelSearch;
   tab?: PanelTab;
   onTab: (tab: PanelTab, picked?: boolean) => void;
+  onLabel: (label: string, add: boolean) => void;
   // The height of what sticks above it: the search's header (console#125).
   top?: number;
 }) {
@@ -1588,7 +1632,7 @@ function FocusPanel({
         className={cn("panel-head-rest flow-root border-b border-border bg-surface px-4 pb-2", !compact && "sticky z-20")}
         style={compact ? undefined : { top: "var(--head-name)" }}
       >
-        <NodeTags node={full} />
+        <NodeTags node={full} onLabel={onLabel} />
         <div className="mt-1.5 flex flex-wrap gap-x-2 text-[11px] text-faint">
           {created > 0 && <span title={exactTime(created)}>created {timeAgo(created, Date.now())}</span>}
           {!settledNode && <span data-testid="node-behind">{behind} open node{behind === 1 ? " waits" : "s wait"} on this, transitively</span>}
