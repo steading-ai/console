@@ -5999,6 +5999,63 @@ test.describe("panel opens at the search's first match", () => {
 // console#42: skift's WatchEvents stream, not a poll, keeps the graph
 // current. Nothing here asks for a refetch: each change is made through
 // the skift CLI and has to arrive on its own.
+// console#140: the focused node's full read (GetNode, VIEW_FULL) had no
+// data once it had only failed, so its project couldn't be told and every
+// event in the org invalidated it: as each chain of tries failed, the next
+// event anywhere started another, and its failure never settled.
+test.describe("a focused node whose full read fails (console#140)", () => {
+  // Count the focused node's full reads, failing them while `failing` says.
+  async function countFullReads(page: Page, node: Filed) {
+    const reads = { count: 0, failing: true };
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      const req = body ? fromBinary(GetNodeRequestSchema, new Uint8Array(body)) : undefined;
+      if (req?.view === View.FULL && req.node === node.reference) {
+        reads.count++;
+        if (reads.failing) return route.abort();
+      }
+      return route.continue();
+    });
+    return reads;
+  }
+  // A read and its three retries take about 7 s (1, 2 and 4 s apart).
+  const SETTLE_MS = 9000;
+
+  test("Activity in another project doesn't reread a node whose full read fails", async ({ page }) => {
+    const { project, n } = await cameraProject("detail-fail", ["unreadable in full", "its neighbor"], [[0, 1]]);
+    const elsewhere = await cameraProject("detail-busy", ["busy elsewhere"], []);
+    const reads = await countFullReads(page, n[0]);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}`);
+    await expect(page.getByTestId("node-title")).toHaveText("unreadable in full");
+    await expect.poll(() => reads.count).toBeGreaterThan(0);
+    // Its tries settle, failed.
+    await page.waitForTimeout(SETTLE_MS);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "false");
+    const settled = reads.count;
+    // Another project changes, several times over the next few seconds.
+    for (const p of ["p0", "p1", "p2", "p3", "p1", "p2"]) {
+      skift(["update", elsewhere.n[0].reference, "--priority", p, "-p", elsewhere.project]);
+      await page.waitForTimeout(500);
+    }
+    await page.waitForTimeout(1500);
+    expect(reads.count, "the node's full read is not tried again").toBe(settled);
+  });
+
+  test("A change in the node's own project still reads it again", async ({ page }) => {
+    const { project, n } = await cameraProject("detail-back", ["unreadable for now", "its neighbor"], [[0, 1]]);
+    const reads = await countFullReads(page, n[0]);
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n[0].number}`);
+    await expect(page.getByTestId("node-title")).toHaveText("unreadable for now");
+    await expect.poll(() => reads.count).toBeGreaterThan(0);
+    await page.waitForTimeout(SETTLE_MS);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "false");
+    // Its full read can succeed now; another node in its project changes.
+    reads.failing = false;
+    skift(["update", n[1].reference, "--priority", "p1", "-p", project]);
+    await expect(page.getByTestId("node-detail"), "the panel shows the node's details").toHaveAttribute("data-loaded", "true", { timeout: 5000 });
+  });
+});
+
 test.describe("live updates from skift's stream", () => {
   const streamState = (page: Page) => panel(page).getByTestId("stream-state");
 
