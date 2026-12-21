@@ -31,7 +31,8 @@ export function useToast(): (input: ToastInput) => number {
 
 // Mounted once, in AppShell. Renders the stack: bottom-right on desktop,
 // across the bottom on a phone, newest at the bottom, above every sheet and
-// popover. It never takes focus; its X buttons can be tabbed to.
+// popover. It never takes focus when a toast arrives; its X buttons can be
+// tabbed to, and a toast that goes while holding focus hands it on.
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toaster] = useState(createToaster);
   // start as well as stop: a Fast Refresh runs the cleanup and then the
@@ -56,7 +57,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         aria-live="polite"
         data-testid="toasts"
         onFocus={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget)) returnFocus.current = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null;
+          // A refocused window says nothing (relatedTarget null): keep what
+          // was recorded.
+          if (e.relatedTarget instanceof HTMLElement && !e.currentTarget.contains(e.relatedTarget)) returnFocus.current = e.relatedTarget;
         }}
         className="pointer-events-none fixed inset-x-2 bottom-2 z-[60] flex flex-col md:inset-x-auto md:right-4 md:bottom-4 md:w-80"
       >
@@ -117,22 +120,22 @@ function ToastItem({
   }, [held, toaster, toast.id]);
 
   // A leaving toast is inert: out of the tab order and the accessibility
-  // tree, and its X can't be pressed twice. If it holds focus, focus moves
-  // first, since inert would drop it on <body>: from the keyboard to the next
-  // toast's X, or the one before; otherwise, or with no toast left, back to
-  // where it was before the stack. Set here rather than as a prop so the
-  // focus moves before the toast goes inert.
+  // tree, and its X can't be pressed twice. If it holds focus from the
+  // keyboard, focus moves first, since inert would drop it on <body>: to the
+  // next toast's X, or the one before, or with no toast left back to where it
+  // was before the stack. After a click or a tap it is simply let go:
+  // refocusing a text field would bring a phone's keyboard back up. Set here
+  // rather than as a prop so the focus moves before the toast goes inert.
   const row = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = row.current;
     if (!leaving || !el) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && el.contains(active)) {
-      const xs = [...(el.parentElement?.querySelectorAll<HTMLElement>('[data-testid="toast"] button') ?? [])];
+      const xs = [...(el.parentElement?.querySelectorAll<HTMLElement>("[data-toast-dismiss]") ?? [])].filter((b) => !el.contains(b) && !b.closest("[inert]"));
       const after = (b: HTMLElement) => (el.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-      const sibling = active.matches(":focus-visible") ? (xs.find(after) ?? xs.findLast((b) => !after(b))) : undefined;
       const back = returnFocus.current?.isConnected ? returnFocus.current : undefined;
-      const target = sibling ?? back;
+      const target = active.matches(":focus-visible") ? (xs.find(after) ?? xs.findLast((b) => !after(b)) ?? back) : undefined;
       if (target) target.focus();
       else active.blur();
     }
@@ -202,10 +205,12 @@ export function ToastCard({
     >
       <Icon aria-hidden className={cn("mt-px size-4 shrink-0", mark)} />
       {/* A long message scrolls inside the toast rather than pushing the
-          stack, and the X of the toast above it, off the screen. */}
-      <p className="max-h-40 min-w-0 flex-1 overflow-y-auto text-[13px] leading-5 [overflow-wrap:anywhere]">{message}</p>
+          stack, and the X of the toast above it, off the screen: at most
+          10rem, or a fifth of a short screen, so three always fit. */}
+      <p className="max-h-[min(10rem,20vh)] min-w-0 flex-1 overflow-y-auto text-[13px] leading-5 [overflow-wrap:anywhere]">{message}</p>
       <button
         type="button"
+        data-toast-dismiss
         onClick={onDismiss}
         aria-label="Dismiss notification"
         className="-my-0.5 shrink-0 rounded-sm p-1 text-text/70 hover:bg-white/10 hover:text-text focus-visible:outline-2 focus-visible:outline-text"
