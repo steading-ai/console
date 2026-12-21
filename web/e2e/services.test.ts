@@ -7,10 +7,10 @@
 // left" and "no process left" can be checked without seeing the parallel
 // runs other sessions may have going.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkDiskSpace, sweepLeftovers, waitForListenAddr, waitForSocket } from "./services";
@@ -32,15 +32,18 @@ interface Held {
 const children: ChildProcess[] = [];
 const tmps: string[] = [];
 
-afterEach(() => {
-  for (const c of children.splice(0)) {
-    if (c.exitCode !== null || c.signalCode !== null) continue;
+afterEach(async () => {
+  const killed = children.splice(0).filter((c) => c.exitCode === null && c.signalCode === null);
+  for (const c of killed) {
     try {
       process.kill(-c.pid!, "SIGKILL"); // a detached runner leads its own group
     } catch {
       c.kill("SIGKILL");
     }
   }
+  // Until it is waited on, a killed child is a zombie, which still counts as
+  // alive to the sweep's owner check.
+  await Promise.all(killed.map(exited));
   // Anything a test left (it failed partway) goes through the sweep, whose
   // owner is now dead.
   sweepLeftovers();
@@ -59,10 +62,13 @@ function testTmp(): string {
 // start runs a child with its own TMPDIR and resolves once its stdout has
 // shown every marker, with the run it reported as JSON on the line starting
 // with `report`.
-function start(args: string[], opts: { report: string; markers?: string[]; detached?: boolean }): Promise<Held> {
+function start(
+  args: string[],
+  opts: { report: string; markers?: string[]; detached?: boolean; env?: Record<string, string> },
+): Promise<Held> {
   const tmp = testTmp();
   const child = spawn(process.execPath, args, {
-    env: { ...process.env, TMPDIR: tmp },
+    env: { ...process.env, ...opts.env, TMPDIR: tmp },
     stdio: ["ignore", "pipe", "inherit"],
     detached: opts.detached,
     cwd: join(__dirname, ".."),
@@ -91,16 +97,22 @@ function hold(args: string[] = []): Promise<Held> {
 }
 
 // runPlaywright starts a real Playwright runner on the signal config and
-// resolves once its global setup has started services and its test is
-// running. Detached, so it leads a process group the way a terminal's
-// foreground job does, and Ctrl-C can be sent to the whole group.
-function runPlaywright(): Promise<Held> {
+// resolves once its global setup has started services and, by default, its
+// test is running; with inSetup, while global setup is still holding.
+// Detached, so it leads a process group the way a terminal's foreground job
+// does, and Ctrl-C can be sent to the whole group.
+function runPlaywright(opts: { inSetup?: boolean } = {}): Promise<Held> {
   return start([PLAYWRIGHT_CLI, "test", "--config", SIGNAL_CONFIG], {
     report: "HELD ",
-    markers: ["WAITING"],
+    markers: opts.inSetup ? [] : ["WAITING"],
     detached: true,
+    env: opts.inSetup ? { SIGNAL_HOLD_SETUP: "1" } : {},
   });
 }
+
+// The fixture's test and its held setup each wait 80s; a runner that dies
+// of a signal well inside that did not just run to its end.
+const PROMPT_MS = 20000;
 
 function exited(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
@@ -164,9 +176,27 @@ describe("services", () => {
     const h = await runPlaywright();
     expectRunning(h);
 
+    const signaled = Date.now();
     process.kill(-h.child.pid!, "SIGINT");
     await exited(h.child);
 
+    expect(h.child.exitCode).toBe(130); // Playwright's own answer to SIGINT
+    expect(Date.now() - signaled).toBeLessThan(PROMPT_MS);
+    expectNothingLeft(h);
+  });
+
+  it("a Playwright run stopped by Ctrl-C during global setup leaves no container, process or temp directory", async () => {
+    // Before setup returns, global teardown has no state to read: only the
+    // reaper can clean up.
+    const h = await runPlaywright({ inSetup: true });
+    expectRunning(h);
+
+    const signaled = Date.now();
+    process.kill(-h.child.pid!, "SIGINT");
+    await exited(h.child);
+
+    expect(h.child.exitCode).toBe(130);
+    expect(Date.now() - signaled).toBeLessThan(PROMPT_MS);
     expectNothingLeft(h);
   });
 
@@ -174,10 +204,12 @@ describe("services", () => {
     const h = await runPlaywright();
     expectRunning(h);
 
+    const signaled = Date.now();
     h.child.kill("SIGTERM");
     await exited(h.child);
 
     expect(h.child.signalCode).toBe("SIGTERM"); // the runner still dies of the signal
+    expect(Date.now() - signaled).toBeLessThan(PROMPT_MS);
     expectNothingLeft(h);
   });
 
@@ -249,33 +281,68 @@ describe("services", () => {
     const unownedOld = dir("unowned-old", undefined, true);
     const unownedFresh = dir("unowned-fresh");
     const unownedNamed = dir("unowned-named", undefined, true);
-    // A process naming the directory, as a run's skift serve would; the
+    // Processes naming a directory, as a run's skift serve would; the
     // trailing `true` keeps the shell from exec-ing sleep and dropping it.
-    const naming = spawn("/bin/sh", ["-c", "sleep 60; true", unownedNamed]);
-    children.push(naming);
+    const nameIt = (d: string) => {
+      const p = spawn("/bin/sh", ["-c", "sleep 60; true", d]);
+      children.push(p);
+      return p;
+    };
+    const naming = nameIt(unownedNamed);
+    // Every process here names its directory as /tmp/...; the sweep below
+    // reads the same directories through their real path, which on macOS is
+    // /private/tmp/... (on Linux the two are one spelling). A directory named
+    // only through the other spelling is still named, so still kept.
+    const unownedRespelled = dir("unowned-respelled", undefined, true);
+    const respelled = nameIt(unownedRespelled);
+    utimesSync(unownedRespelled, hourAndMore, hourAndMore);
+    const deadOwnersService = nameIt(deadOwner);
     utimesSync(unownedNamed, hourAndMore, hourAndMore);
+    // A container labeled with the dead owner's directory but owned by this
+    // live process: the directory goes, and the container must not.
+    const container = `steading-e2e-dirsweep-${process.pid}`;
+    execFileSync("podman", [
+      "create",
+      "--name",
+      container,
+      "--label",
+      "steading-e2e",
+      "--label",
+      `steading-e2e.owner-pid=${process.pid}`,
+      "--label",
+      `steading-e2e.owner-host=${hostname()}`,
+      "--label",
+      `steading-e2e.dir=${deadOwner}`,
+      "docker.io/library/postgres",
+    ]);
 
     const before = process.env.TMPDIR;
-    process.env.TMPDIR = tmp;
+    process.env.TMPDIR = realpathSync(tmp);
     let swept;
     try {
       swept = sweepLeftovers();
     } finally {
       process.env.TMPDIR = before;
     }
+    const containerKept = containerExists(container);
+    execFileSync("podman", ["rm", "-f", "-v", "-i", container], { stdio: "ignore" });
+    await exited(deadOwnersService);
 
-    expect(swept.dirs.sort()).toEqual([deadOwner, unownedOld].sort());
+    expect(swept.dirs.map((d) => basename(d)).sort()).toEqual([deadOwner, unownedOld].map((d) => basename(d)).sort());
     // (The sweep's own podman call leaves podman's storage-run-<uid> here.)
     expect(readdirSync(tmp).filter((n) => n.startsWith("steading-e2e-")).sort()).toEqual(
-      [liveOwner, otherHost, unownedFresh, unownedNamed].map((d) => d.slice(tmp.length + 1)).sort(),
+      [liveOwner, otherHost, unownedFresh, unownedNamed, unownedRespelled].map((d) => d.slice(tmp.length + 1)).sort(),
     );
     expect(naming.exitCode).toBeNull(); // the process naming a kept directory is left alone
+    expect(respelled.exitCode).toBeNull();
+    expect(deadOwnersService.signalCode).toBe("SIGTERM"); // the one naming a swept directory is stopped
+    expect(containerKept).toBe(true); // a directory sweep never removes a container
   });
 
   it("fails at once, naming the free space and how to reclaim it, when disk is short", () => {
     expect(() => checkDiskSpace(0)).not.toThrow();
     expect(() => checkDiskSpace(Number.MAX_SAFE_INTEGER)).toThrow(
-      /podman's storage has [\d.]+GB free, below the [\d.]+GB .*podman system df -v.*podman volume prune -f/,
+      /podman's storage has [\d.]+GB free, below the [\d.]+GB .*podman system df -v.*podman volume prune -f.*podman rm -f -v/,
     );
   });
 

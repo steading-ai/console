@@ -145,39 +145,50 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-// pidsNaming lists the processes whose command line contains dir. A run's
-// temp directory is unique to it (a random suffix plus mkdtemp's own), so
-// a match is one of that run's processes — skift serve, mill serve, a
-// worker, steading, or one a spec restarted — never another run's.
+// pidsNaming lists the processes whose command line contains the name of
+// dir. The name (steading-e2e-<suffix>-<mkdtemp's own>) is unique to its
+// run, and matching on it rather than the whole path also finds a process
+// that spelled the path another way (/tmp vs /private/tmp on macOS). That
+// is every process the run spawned — skift serve, mill serve, a worker,
+// steading, or one a spec restarted — and never another run's; but it is
+// also any other process that names the directory, such as a `tail -f` on
+// one of its logs, which is stopped with it. Throws when pgrep itself
+// fails: "nothing matched" must not be mistaken for "could not look".
 function pidsNaming(dir: string): number[] {
-  const pattern = dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = basename(dir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   try {
-    return execFileSync("pgrep", ["-f", "--", pattern])
+    return execFileSync("pgrep", ["-f", "--", pattern], { stdio: ["ignore", "pipe", "pipe"] })
       .toString()
       .split("\n")
       .map(Number)
       .filter((pid) => pid > 0 && pid !== process.pid);
-  } catch {
-    return []; // pgrep exits 1 when nothing matches
+  } catch (err) {
+    if ((err as { status?: number }).status === 1) return []; // pgrep's "nothing matched"
+    throw new Error(`services: pgrep failed looking for processes naming ${dir}: ${err}`);
   }
 }
 
 // stopProcessesNaming stops every process naming dir: SIGTERM, then SIGKILL
-// after a grace window.
+// after a grace window. A pgrep failure is reported and the rest of a
+// teardown goes on without it.
 function stopProcessesNaming(dir: string, graceMs: number): void {
-  const signalAll = (signal: NodeJS.Signals) => {
-    for (const pid of pidsNaming(dir)) {
-      try {
-        process.kill(pid, signal);
-      } catch {
-        // already gone
+  try {
+    const signalAll = (signal: NodeJS.Signals) => {
+      for (const pid of pidsNaming(dir)) {
+        try {
+          process.kill(pid, signal);
+        } catch {
+          // already gone
+        }
       }
-    }
-  };
-  signalAll("SIGTERM");
-  const start = Date.now();
-  while (pidsNaming(dir).length > 0 && Date.now() - start < graceMs) sleepSync(100);
-  signalAll("SIGKILL");
+    };
+    signalAll("SIGTERM");
+    const start = Date.now();
+    while (pidsNaming(dir).length > 0 && Date.now() - start < graceMs) sleepSync(100);
+    signalAll("SIGKILL");
+  } catch (err) {
+    console.warn(String(err));
+  }
 }
 
 // reap is the one synchronous teardown everything shares — startServices'
@@ -334,7 +345,7 @@ export function sweepLeftovers(): Swept {
     const owner = readOwner(dir);
     if (owner) {
       if (!ownerGone(owner)) continue;
-    } else if (Date.now() - stat.mtimeMs < UNOWNED_DIR_MIN_AGE_MS || pidsNaming(dir).length > 0) {
+    } else if (Date.now() - stat.mtimeMs < UNOWNED_DIR_MIN_AGE_MS || named(dir)) {
       continue;
     }
     stopProcessesNaming(dir, 3000);
@@ -342,6 +353,17 @@ export function sweepLeftovers(): Swept {
     swept.dirs.push(dir);
   }
   return swept;
+}
+
+// named reports whether any process names dir, counting a pgrep failure as
+// named: an unowned directory is kept when its liveness can't be told.
+function named(dir: string): boolean {
+  try {
+    return pidsNaming(dir).length > 0;
+  } catch (err) {
+    console.warn(String(err));
+    return true;
+  }
 }
 
 // readOwner reads a run directory's owner file, or undefined when it has
@@ -358,8 +380,8 @@ function readOwner(dir: string): Partial<Owner> | undefined {
 // anything. A run itself writes next to nothing to disk (Postgres is on
 // tmpfs; the container's own layer and logs are a few megabytes), so this
 // is headroom for everything else in the VM — a postgres image pull is
-// about 0.5GB — set well below the point where podman's own state stops
-// being writable. STEADING_E2E_MIN_FREE_MB overrides it.
+// about 0.5GB — so it trips well before podman's own state stops being
+// writable. STEADING_E2E_MIN_FREE_MB overrides it.
 //
 // Memory is not checked. Postgres's data now lives in the podman VM's RAM:
 // measured on 2026-12-20, a run's tmpfs held 64MB after setup and 72MB after
@@ -408,7 +430,10 @@ export function checkDiskSpace(minFree = minFreeBytes()): void {
     `services: podman's storage has ${gb(free)} free, below the ${gb(minFree)} the browser suite needs. ` +
       "See what holds it with `podman system df -v`. " +
       "Anonymous volumes this suite leaked before console#137 are reclaimed by `podman volume prune -f`; " +
-      "check its help first, since on some podman versions it also removes unused named volumes.",
+      "check its help first, since on some podman versions it also removes unused named volumes. " +
+      "Containers from before console#137 carry no labels, so no sweep removes them, and their volumes stay in use: " +
+      "list them with `podman ps -a --filter name=steading-e2e- --format '{{.Names}} {{.Labels}}'` " +
+      "and remove the unlabeled ones by hand with `podman rm -f -v <name>` once no session is using them.",
   );
 }
 
