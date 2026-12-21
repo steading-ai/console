@@ -5,7 +5,7 @@
 // back from process.env rather than an import — Playwright loads the two
 // files as separate modules.
 import type { State } from "./global-setup";
-import { reap, stopByPid } from "./services";
+import { disarmReaper, reap, stopByPid } from "./services";
 
 export default async function globalTeardown(): Promise<void> {
   const raw = process.env.STEADING_E2E_STATE;
@@ -17,5 +17,6 @@ export default async function globalTeardown(): Promise<void> {
   // a spec spawned or restarted itself (a skift serve brought back after a
   // restart scenario, say), which no pid in State names.
   await Promise.all([stopByPid(state.steadingPid), stopByPid(state.millPid), stopByPid(state.skiftPid)]);
+  disarmReaper(state.containerName);
   reap(state.containerName, state.servicesDir);
 }

@@ -102,12 +102,13 @@ const SEED_WORKER_LABEL = "global-setup-seed-worker";
 const SECOND_NODE_LABEL = "run-page-worker";
 
 export default async function globalSetup(): Promise<void> {
-  // Before anything starts: fail now if podman is short of disk, rather
-  // than as Postgres's "No space left on device" halfway through, and clear
-  // what earlier runs whose owner is gone left behind.
-  checkDiskSpace();
+  // Before anything starts: clear what earlier runs whose owner is gone
+  // left behind, then fail now if podman is still short of disk, rather
+  // than as Postgres's "No space left on device" halfway through.
   const swept = sweepLeftovers();
-  if (swept.length > 0) console.log(`global-setup: swept ${swept.length} leftover run(s): ${swept.join(", ")}`);
+  if (swept.containers.length > 0) console.log(`global-setup: swept leftover run(s): ${swept.containers.join(", ")}`);
+  if (swept.dirs.length > 0) console.log(`global-setup: swept leftover directories: ${swept.dirs.join(", ")}`);
+  checkDiskSpace();
 
   const services: Services = await startServices();
   let worker: ChildProcess | undefined;
