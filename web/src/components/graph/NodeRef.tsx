@@ -16,9 +16,9 @@ export function shortReference(reference: string, project: string | undefined): 
 // A node's reference on a project's graph: "#12" for one in the project,
 // with the full reference as its tooltip (unless `copy`, below), and for a
 // screen reader in place of the short form (so it still hears which
-// project). One text node is
-// what's shown, so a search's highlight paints it whole; the hidden full
-// reference is skipped by the highlights (highlight.ts).
+// project). One text node is what's shown, so a search's highlight paints
+// it whole; the hidden full reference is skipped by the highlights
+// (highlight.ts).
 // `marked` marks what's shown as a search match, as the results list marks
 // its matches (console#64).
 // `copy` (the focused node's panel only, console#130) makes it a button

@@ -7463,10 +7463,11 @@ test.describe("references on a project's graph", () => {
 });
 
 // console#130: the focused node's panel copies its full reference on a
-// click (or Enter), and a toast (console#129) says so. Chromium only, the
-// suite's one browser: the context is granted the clipboard, and the test
-// reads back what the page wrote. The page's clock is installed and held
-// once the panel is up, so a toast's 4 s runs only when a test steps it.
+// click (or Enter or Space), and a toast (console#129) says so. Chromium
+// only, the suite's one browser: the context is granted the clipboard, and
+// the test reads back what the page wrote. The page's clock is installed
+// and held once the panel is up, so a toast's 4 s runs only when a test
+// steps it.
 test.describe("copy the focused node's reference (console#130)", () => {
   test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 
@@ -7476,9 +7477,17 @@ test.describe("copy the focused node's reference (console#130)", () => {
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
     // The clipboard outlives the test (one per browser, not per context), so
-    // each test starts it empty: a copy that writes nothing fails. (Where a
-    // test refuses every write, there is nothing to clear.)
-    await page.evaluate(() => navigator.clipboard.writeText("").catch(() => {}));
+    // each test starts it empty: a copy that writes nothing fails. A test
+    // that takes the clipboard away, or refuses every write, has nothing to
+    // clear; anywhere else the clear must hold.
+    const cleared = await page.evaluate(async () => {
+      if (!navigator.clipboard) return "no clipboard";
+      return navigator.clipboard.writeText("").then(
+        () => navigator.clipboard.readText(),
+        () => "refused",
+      );
+    });
+    expect(["", "no clipboard", "refused"], "the clipboard starts empty").toContain(cleared);
     return page.getByTestId("node-reference");
   }
   const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
@@ -7557,10 +7566,8 @@ test.describe("copy the focused node's reference (console#130)", () => {
     await page.addInitScript(() => {
       Object.defineProperty(Navigator.prototype, "clipboard", { get: () => undefined });
     });
-    await page.clock.install();
-    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
-    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
-    await page.getByTestId("node-reference").click();
+    const ref = await openPanel(page);
+    await ref.click();
     await expect(toasts(page)).toHaveText(`Couldn't copy ${g.b.reference} to the clipboard.`);
     await expect(toasts(page)).toHaveAttribute("data-type", "error");
   });
