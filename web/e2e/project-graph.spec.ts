@@ -2967,6 +2967,53 @@ test.describe("filter mode", () => {
     expect(reads.forAdded).toBe(settled);
   });
 
+  test("changes in another project don't read a node whose comments can't be read again", async ({ page }) => {
+    // console#138: the comment and result texts were refetched on every
+    // event in the org, and a node they never covered was read at each.
+    const { project, n } = await cameraProject("elsewhere-fail", ["away a", "away b"], [[0, 1]]);
+    const elsewhere = await cameraProject("elsewhere-busy", ["busy"], []);
+    let added: Filed | undefined;
+    const reads = { forAdded: 0 };
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      const req = body ? fromBinary(GetNodeRequestSchema, new Uint8Array(body)) : undefined;
+      if (added && req?.view === View.FULL && req.node === added.reference) {
+        reads.forAdded++;
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=zanzibar&qComments=1`);
+    await expect(page.getByTestId("filter-count")).toHaveText("0 of 2 drawn match");
+
+    added = create("filed, its comments unreadable", undefined, project);
+    skift(["link", n[1].reference, added.reference, "-p", project]);
+    await expect(card(page, added)).toBeAttached({ timeout: 5000 });
+    await expect.poll(() => reads.forAdded, { timeout: 5000 }).toBeGreaterThan(0);
+    await page.waitForTimeout(4000);
+    const settled = reads.forAdded;
+    // Another project changes, several times over the next few seconds.
+    for (const p of ["p0", "p1", "p2", "p3", "p1", "p2"]) {
+      skift(["update", elsewhere.n[0].reference, "--priority", p, "-p", elsewhere.project]);
+      await page.waitForTimeout(500);
+    }
+    await page.waitForTimeout(1500);
+    expect(reads.forAdded).toBe(settled);
+  });
+
+  test("a comment added while the search includes comments is found without a reload", async ({ page }) => {
+    // The other half of console#138: an event in the texts' own project
+    // still reads them again.
+    const { project, n } = await cameraProject("live-comment", ["quiet a", "quiet b"], [[0, 1]]);
+    await page.goto(`${state.baseURL}/projects/${project}?filter=1&q=wombat&qComments=1`);
+    const count = page.getByTestId("filter-count");
+    await expect(count).toHaveText("0 of 2 drawn match");
+
+    skift(["comment", n[1].reference, "a wombat in a comment, for project-graph.spec.ts", "-p", project]);
+    await expect(count).toHaveText("1 of 2 drawn match", { timeout: 5000 });
+    await expect(dimFlagOf(page, n[1])).toHaveAttribute("data-dimmed", "false");
+  });
+
   test("while the comments load, the count says it isn't final, and the graph's footer and canvas stay as they were", async ({ page }) => {
     // Hold each full read until the test lets it go, so the wait can be
     // checked as long as it lasts. The service is real; only its answers
