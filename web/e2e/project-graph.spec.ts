@@ -7475,6 +7475,10 @@ test.describe("copy the focused node's reference (console#130)", () => {
     await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
     await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    // The clipboard outlives the test (one per browser, not per context), so
+    // each test starts it empty: a copy that writes nothing fails. (Where a
+    // test refuses every write, there is nothing to clear.)
+    await page.evaluate(() => navigator.clipboard.writeText("").catch(() => {}));
     return page.getByTestId("node-reference");
   }
   const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
@@ -7508,14 +7512,15 @@ test.describe("copy the focused node's reference (console#130)", () => {
     await expect(ref).toHaveAccessibleName(`Copy ${g.b.reference}`);
   });
 
-  test("Enter on the focused reference copies too", async ({ page }) => {
-    const ref = await openPanel(page);
-    await page.evaluate(() => navigator.clipboard.writeText("nothing yet"));
-    await ref.focus();
-    await page.keyboard.press("Enter");
-    await expect.poll(() => clipboard(page)).toBe(g.b.reference);
-    await expect(toasts(page)).toHaveText(success(g.b.reference));
-  });
+  for (const key of ["Enter", "Space"]) {
+    test(`${key} on the focused reference copies too`, async ({ page }) => {
+      const ref = await openPanel(page);
+      await ref.focus();
+      await page.keyboard.press(key);
+      await expect.poll(() => clipboard(page)).toBe(g.b.reference);
+      await expect(toasts(page)).toHaveText(success(g.b.reference));
+    });
+  }
 
   test("the toast's X closes it at once", async ({ page }) => {
     const ref = await openPanel(page);
@@ -7546,6 +7551,18 @@ test.describe("copy the focused node's reference (console#130)", () => {
     await expect(toasts(page)).toHaveText(`Couldn't copy ${g.b.reference} to the clipboard.`);
     await expect(toasts(page)).toHaveAttribute("data-type", "error");
     await expect(page).toHaveURL(new RegExp(`[?&]focus=${g.b.number}(&|$)`));
+  });
+
+  test("no clipboard at all is an error toast too", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "clipboard", { get: () => undefined });
+    });
+    await page.clock.install();
+    await page.goto(`${state.baseURL}/projects/${slug}?focus=${g.b.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    await page.getByTestId("node-reference").click();
+    await expect(toasts(page)).toHaveText(`Couldn't copy ${g.b.reference} to the clipboard.`);
+    await expect(toasts(page)).toHaveAttribute("data-type", "error");
   });
 
   // The toast's focus handoff (console#129's audit, N11), through its
@@ -7587,8 +7604,9 @@ test.describe("copy the focused node's reference (console#130)", () => {
     await expect(toasts(page)).toHaveCount(3);
     await page.keyboard.press("Shift");
     await toasts(page).first().getByRole("button", { name: "Dismiss notification" }).focus();
-    // Copy twice more without moving focus: the two oldest are pushed out
-    // together, the focused one among them.
+    // Copy twice more without moving focus: the two oldest are pushed out,
+    // the focused one among them (in one render or two, as the writes
+    // resolve).
     await ref.evaluate((el: HTMLElement) => {
       el.click();
       el.click();
