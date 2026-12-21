@@ -5148,9 +5148,10 @@ test.describe("filter results", () => {
   // node then has to move and zoom the camera. Linked last to first, so the
   // canvas draws it right to left by number, and the list's order can't
   // pass for number order. Three "fruit" cards are drawn; a done one and
-  // one with no edges match but aren't.
+  // one with no edges match but aren't. A done one with no edges, labeled
+  // "seed" alone, is hidden by both toggles.
   const chain = ["red apple", "plain one", "red berry", "plain two", "plain three", "red cherry", "plain four", "plain five"];
-  const r = {} as Record<"apple" | "berry" | "cherry" | "two" | "date" | "elder" | "fig", Filed>;
+  const r = {} as Record<"apple" | "berry" | "cherry" | "two" | "date" | "elder" | "fig" | "grape", Filed>;
   let n: Filed[] = [];
   test.beforeAll(() => {
     skift(["project", "create", rp, "--slug", rp]);
@@ -5168,6 +5169,9 @@ test.describe("filter results", () => {
     // "pick" too (--label sets the whole list): exactly three matches, all drawn.
     for (const x of [r.apple, r.berry, r.cherry]) skift(["update", x.reference, "--label", "fruit", "--label", "pick", "-p", rp]);
     skift(["complete", r.date.reference, "--result", "eaten, for project-graph.spec.ts", "-p", rp]);
+    r.grape = create("red grape", undefined, rp);
+    skift(["update", r.grape.reference, "--label", "seed", "-p", rp]);
+    skift(["complete", r.grape.reference, "--result", "eaten, for project-graph.spec.ts", "-p", rp]);
     // A word found nowhere but this comment.
     skift(["comment", r.two.reference, "a quokka was seen here, for project-graph.spec.ts", "-p", rp]);
   });
@@ -5332,6 +5336,40 @@ test.describe("filter results", () => {
     await expect(line).toHaveCount(0);
     // The done match is still hidden, by Show done alone.
     await expect(page.getByTestId("filter-hidden-done")).toBeVisible();
+  });
+
+  test("Scenario: Unconnected first. The line for hits hidden by Show unconnected comes before the line for hits hidden by Show done", async ({ page }) => {
+    await visit(page, "?filter=1&labels=fruit");
+    await expect(page.getByLabel("show unconnected")).not.toBeChecked();
+    await expect(page.getByLabel("show done")).not.toBeChecked();
+    await expect(page.getByTestId(/^filter-hidden-/)).toHaveCount(2);
+    expect(await page.getByTestId(/^filter-hidden-/).evaluateAll((els) => els.map((el) => el.dataset.testid))).toEqual([
+      "filter-hidden-unconnected",
+      "filter-hidden-done",
+    ]);
+  });
+
+  test("a hit hidden by both toggles is named in rail order, Show unconnected and Show done, on the last line", async ({ page }) => {
+    await visit(page, "?filter=1&labels=fruit,seed");
+    const both = page.getByTestId("filter-hidden-both");
+    await expect(both).toHaveText(/^1 more node matches but is hidden by Show unconnected and Show done\./);
+    await expect(both.getByRole("button")).toHaveText("Turn both on");
+    expect(await page.getByTestId(/^filter-hidden-/).evaluateAll((els) => els.map((el) => el.dataset.testid))).toEqual([
+      "filter-hidden-unconnected",
+      "filter-hidden-done",
+      "filter-hidden-both",
+    ]);
+  });
+
+  test("at the panel's narrowest, no toggle's name on a hidden-hits line breaks: Show stays with its thing", async ({ page }) => {
+    await visit(page, "?filter=1&labels=fruit,seed");
+    await page.getByTestId("panel-resize").focus();
+    await page.keyboard.press("Home");
+    await expect(page.getByTestId("panel-resize")).toHaveAttribute("aria-valuenow", "280");
+    const names = page.getByTestId("filter-toggle-name");
+    await expect(names).toHaveText(["Show unconnected", "Show done", "Show unconnected", "Show done"]);
+    // A span that wraps draws one box per line.
+    expect(await names.evaluateAll((els) => els.map((el) => el.getClientRects().length))).toEqual([1, 1, 1, 1]);
   });
 
   test("a text match in a comment says so, with the snippet and the match marked", async ({ page }) => {

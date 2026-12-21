@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useId, useRef, useState, type ReactNode } from "react";
 import { CircleCheckBig, FileText, MessageSquare, type LucideIcon } from "lucide-react";
 import { isClosed, nodeState, type ProjectGraph } from "@/domain/graph";
 import { textOptions, type GraphFilter, type HiddenBy, type NodeTexts } from "@/domain/filter";
@@ -14,10 +14,10 @@ import { cn } from "@/components/ui/cn";
 export type MatchedIn = "body" | "result" | "comments";
 
 // What each line of undrawn hits names, and the toggles its button turns on.
-const hiddenLines: { by: HiddenBy; toggle: string }[] = [
-  { by: "done", toggle: "Show done" },
-  { by: "unconnected", toggle: "Show unconnected" },
-  { by: "both", toggle: "Show done and Show unconnected" },
+const hiddenLines: { by: HiddenBy; toggles: string[] }[] = [
+  { by: "unconnected", toggles: ["Show unconnected"] },
+  { by: "done", toggles: ["Show done"] },
+  { by: "both", toggles: ["Show unconnected", "Show done"] },
 ];
 
 export interface FilterResultsProps {
@@ -78,14 +78,24 @@ export function FilterResults({ graph, filter, hits, outside = [], focused, hidd
         </div>
       )}
       {outside.length > 0 && <Outside graph={graph} filter={filter} texts={texts} outside={outside} focused={focused} more={hits.length > 0} onLocate={onLocate} onOpen={onOpen} onHover={onHover} onFocusRow={onFocusRow} />}
-      {hiddenLines.map(({ by, toggle }) => {
+      {hiddenLines.map(({ by, toggles }) => {
         const n = hidden[by].length;
         if (n === 0) return null;
         return (
           <p key={by} data-testid={`filter-hidden-${by}`} className="mt-1 px-1.5 text-[11px] text-faint">
             {/* "More" only beside matches the list already shows. */}
             {n} {hits.length > 0 && "more "}
-            {n === 1 ? "node matches but is" : "nodes match but are"} hidden by {toggle}.{" "}
+            {n === 1 ? "node matches but is" : "nodes match but are"} hidden by{" "}
+            {/* A toggle's name never breaks: "Show" stays with its thing. */}
+            {toggles.map((t, i) => (
+              <Fragment key={t}>
+                {i > 0 && " and "}
+                <span data-testid="filter-toggle-name" className="whitespace-nowrap">
+                  {t}
+                </span>
+              </Fragment>
+            ))}
+            .{" "}
             <button data-testid={`filter-show-${by}`} onClick={() => onShow(by)} className="text-accent hover:underline">
               Turn {by === "both" ? "both" : "it"} on
             </button>
