@@ -99,9 +99,10 @@ export function KindIcon({ node, className }: { node: Node; className?: string }
 // shift as the focus moves between nodes of different kinds.
 //
 // With onLabel (the side panel only, console#131), each label is a button
-// that asks for the nodes carrying it; the popover and cards keep plain
-// tags. Priority and kind stay plain either way.
-export function NodeTags({ node, className, onLabel }: { node: Node; className?: string; onLabel?: (label: string) => void }) {
+// that asks for the nodes carrying it: a click (Enter, Space) for that
+// label alone, with Shift to add it to the search. The popover and cards
+// keep plain tags. Priority and kind stay plain either way.
+export function NodeTags({ node, className, onLabel }: { node: Node; className?: string; onLabel?: (label: string, add: boolean) => void }) {
   return (
     <div className={cn("flex flex-wrap gap-1", className)} data-testid="node-tags">
       <PriorityTag priority={node.priority} className="py-px" />
@@ -113,8 +114,18 @@ export function NodeTags({ node, className, onLabel }: { node: Node; className?:
             type="button"
             data-testid="label-tag"
             aria-label={`Filter by label ${l}`}
-            title={`Filter by label ${l}`}
-            onClick={() => onLabel(l)}
+            aria-keyshortcuts="Shift+Enter Shift+Space"
+            title={`Filter by label ${l}\nShift+click to add it to the filter`}
+            // Shift+click would extend the page's text selection.
+            onMouseDown={(e) => e.shiftKey && e.preventDefault()}
+            onClick={(e) => onLabel(l, e.shiftKey)}
+            // From the keyboard, a click carries no Shift: Shift+Enter and
+            // Shift+Space are taken here, and the click they'd make skipped.
+            onKeyDown={(e) => {
+              if (!e.shiftKey || (e.key !== "Enter" && e.key !== " ")) return;
+              e.preventDefault();
+              onLabel(l, true);
+            }}
             className={cn(
               tagStyle(true),
               "cursor-pointer outline-none hover:border-accent hover:bg-accent/10 focus-visible:ring-2 focus-visible:ring-accent",

@@ -68,10 +68,11 @@ export interface FilterPanelProps {
   // loading, or the read failed. Either way a word only in one can't match
   // yet, so the count says so (console#13, console#123).
   texts?: "loading" | "failed";
-  // Bumped when the cursor is wanted in the text box; takeTextFocus says
-  // whether it still is (an explicit open asked), once.
-  textFocus: number;
-  takeTextFocus: () => boolean;
+  // Bumped when the cursor is wanted in the panel; takeCursor says where,
+  // once, if it still is (an explicit open asked): the text box, or the
+  // Labels box for a label tag (console#131).
+  cursor: number;
+  takeCursor: () => CursorTarget | undefined;
   // The text box's text while it waits out its debounce, for a navigation
   // leaving filter mode to write first.
   pendingText: RefObject<string | undefined>;
@@ -90,17 +91,28 @@ export interface FilterPanelProps {
   headRef?: Ref<HTMLDivElement>;
 }
 
+// Where an explicit open puts the cursor.
+export type CursorTarget = "text" | "labels";
+
 // The side panel in filter mode (console#12): the filter's controls, every
 // one of them a view of the address. The results list goes below them.
 export function FilterPanel(props: FilterPanelProps) {
   const stored = useCollapsed("filter");
   const [collapsed, toggle] = props.fold ?? stored;
   const text = useRef<HTMLInputElement>(null);
+  const labels = useRef<HTMLInputElement>(null);
   // An explicit open ("/" or the button) puts the cursor in the text box,
   // at once so no keystroke is lost; folded, it unfolds first and the
-  // cursor follows a frame later. Coming back by Back does neither.
-  const { textFocus, takeTextFocus } = props;
-  const focusWhenOpen = useRef(false);
+  // cursor follows a frame later. Coming back by Back does neither. A label
+  // tag puts it in the Labels box instead, or, with the Filters section or
+  // the Labels group folded away, in the text box: those folds are the
+  // reader's, kept on this device, and a tag doesn't undo them.
+  const { cursor, takeCursor } = props;
+  const focusWhenOpen = useRef<CursorTarget | undefined>(undefined);
+  const place = (target: CursorTarget) => {
+    if (target === "labels") labels.current?.focus();
+    if (target === "text" || document.activeElement !== labels.current) text.current?.focus();
+  };
   // Unfolding always shows the controls (console#125): with a focused node
   // below, the panel may be scrolled far past where they open, so it comes
   // back until they start right under the sticky header.
@@ -117,25 +129,29 @@ export function FilterPanel(props: FilterPanelProps) {
     if (hidden > 0) panel.scrollTop -= hidden;
   }, [collapsed]);
   useEffect(() => {
-    if (!takeTextFocus()) return;
-    if (!collapsed) return text.current?.focus();
-    focusWhenOpen.current = true;
+    const target = takeCursor();
+    if (!target) return;
+    if (!collapsed) return place(target);
+    focusWhenOpen.current = target;
     toggle();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [textFocus]);
+  }, [cursor]);
   // The unfold has rendered: the text box can take the cursor now.
   useLayoutEffect(() => {
-    if (collapsed || !focusWhenOpen.current) return;
-    focusWhenOpen.current = false;
-    text.current?.focus();
+    const target = focusWhenOpen.current;
+    if (collapsed || !target) return;
+    focusWhenOpen.current = undefined;
+    place(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collapsed]);
-  return <FilterPanelBody {...props} collapsed={collapsed} toggle={toggle} textRef={text} />;
+  return <FilterPanelBody {...props} collapsed={collapsed} toggle={toggle} textRef={text} labelsRef={labels} />;
 }
 
-function FilterPanelBody({ graph, filter, hits, drawn, texts, textFocus, takeTextFocus, pendingText, cancelText, onEdit, onReset, onClose, headRef, collapsed, toggle, textRef }: FilterPanelProps & {
+function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cancelText, onEdit, onReset, onClose, headRef, collapsed, toggle, textRef, labelsRef }: FilterPanelProps & {
   collapsed: boolean;
   toggle: () => void;
   textRef: RefObject<HTMLInputElement | null>;
+  labelsRef: RefObject<HTMLInputElement | null>;
 }) {
   const nodes = useMemo(() => [...graph.nodes.values()], [graph]);
   const epics = useMemo(
@@ -246,6 +262,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, textFocus, takeTex
                   noun={{ one: "label", many: "labels" }}
                   options={opts as Option<string>[]}
                   facet={filter.labels}
+                  inputRef={labelsRef}
                   extra={<LabelsModePicker value={filter.labels.mode} onChange={(m) => onEdit((f) => (f.labels.mode = m))} />}
                   onSet={(v, mode) => onEdit((f) => setMode(f.labels, v, mode))}
                 />
@@ -568,6 +585,7 @@ function DropdownGroup<T extends string | number>({
   options: opts,
   facet,
   extra,
+  inputRef,
   onSet,
 }: {
   id: string;
@@ -576,10 +594,13 @@ function DropdownGroup<T extends string | number>({
   options: Option<T>[];
   facet: Facet<T>;
   extra?: ReactNode;
+  // The box, for the panel to put the cursor in (console#131).
+  inputRef?: RefObject<HTMLInputElement | null>;
   onSet: Parameters<typeof FacetDropdown<T>>[0]["onSet"];
 }) {
   const view = useGroupView(id, false);
-  const input = useRef<HTMLInputElement>(null);
+  const ownInput = useRef<HTMLInputElement>(null);
+  const input = inputRef ?? ownInput;
   // Focus once the last chip goes: the box, or the group's fold toggle while
   // the group is folded and the box can't take it: the button that
   // controls the group's body. One function for the group's life, as the
@@ -588,7 +609,7 @@ function DropdownGroup<T extends string | number>({
     const box = input.current;
     box?.focus();
     if (document.activeElement !== box) document.querySelector<HTMLElement>(`[aria-controls="filter-group-${CSS.escape(id)}"]`)?.focus();
-  }, [id]);
+  }, [id, input]);
   const included = facet.include.length;
   const excluded = facet.exclude.length;
   const summary = [String(opts.length), included > 0 && `${included} included`, excluded > 0 && `${excluded} excluded`].filter(Boolean).join(" · ");

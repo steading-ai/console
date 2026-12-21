@@ -36,6 +36,7 @@ import {
   hiddenBy,
   isEmpty,
   matches,
+  modeOf,
   nextHitsFit,
   orderHits,
   type HiddenBy,
@@ -46,7 +47,7 @@ import {
   type FilterSearch,
   type GraphFilter,
 } from "@/domain/filter";
-import { FilterPanel } from "@/components/graph/FilterPanel";
+import { FilterPanel, type CursorTarget } from "@/components/graph/FilterPanel";
 import { FilterResults, type MatchedIn } from "@/components/graph/FilterResults";
 import { CommentList } from "@/components/graph/CommentList";
 import { PanelFrame, usePanelWidth } from "@/components/graph/PanelFrame";
@@ -441,14 +442,14 @@ function ProjectPage() {
       search: (s) => ({ ...s, nodeTab: tab === "body" ? undefined : tab, hlSeen: s.filter && (s.q ?? "").trim() !== "" && (picked || s.hlSeen) ? true : undefined }),
       replace: true,
     });
-  // Asking for the cursor in the filter's text box: set by an explicit open
-  // (the button, "/"), taken once by the text box. Coming back to filter
-  // mode by Back doesn't move the cursor.
-  const [textFocus, setTextFocus] = useState(0);
-  const wantText = useRef(false);
-  const takeText = () => {
-    const want = wantText.current;
-    wantText.current = false;
+  // Asking for the cursor in the filter panel: set by an explicit open (the
+  // button, "/": the text box; a label tag: the Labels box), taken once by
+  // the panel. Coming back to filter mode by Back doesn't move the cursor.
+  const [cursor, setCursor] = useState(0);
+  const wantCursor = useRef<CursorTarget | undefined>(undefined);
+  const takeCursor = () => {
+    const want = wantCursor.current;
+    wantCursor.current = undefined;
     return want;
   };
   // Text typed but not yet in the address (the text box's debounce).
@@ -479,12 +480,12 @@ function ProjectPage() {
   // unfolds for it (the text box asks to), leaving the stored fold alone.
   // `edit`, if given, changes the filter as it opens, or as it stands if the
   // search is open already: a way in with a filter in hand.
-  const askText = () => {
-    wantText.current = true;
-    setTextFocus((k) => k + 1);
+  const askCursor = (at: CursorTarget) => {
+    wantCursor.current = at;
+    setCursor((k) => k + 1);
   };
-  const openFilter = (edit?: (f: GraphFilter) => void) => {
-    askText();
+  const openFilter = (edit?: (f: GraphFilter) => void, at: CursorTarget = "text") => {
+    askCursor(at);
     spendArrival();
     if (open) {
       if (edit) editFilter(edit);
@@ -501,15 +502,27 @@ function ProjectPage() {
       },
     });
   };
-  // A label tag in the focused panel (console#131) asks what else carries
-  // that label, across the project: the focus clears (its tab with it, as
-  // "clear focus" does) and the search starts over on that label alone,
-  // whatever it held. One history entry, so Back returns to the focus and
-  // the search as they were, text still typing included. The cursor goes
-  // to the text box, as on any explicit open.
-  const filterByLabel = (label: string) =>
+  // A label tag in the focused panel (console#131); the cursor goes to the
+  // Labels box either way.
+  // A click asks what else carries that label, across the project: the
+  // focus clears (its tab with it, as "clear focus" does) and the search
+  // starts over on that label alone, whatever it held. One history entry,
+  // so Back returns to the focus and the search as they were, text still
+  // typing included.
+  // Shift adds instead, through openFilter, so the focus stays: open, the
+  // label is included alongside what is chosen (switched from excluded, or
+  // left be if included); closed, the search opens on that label alone.
+  const filterByLabel = (label: string, add: boolean) => {
+    if (add) {
+      if (!open)
+        return openFilter((f) => {
+          Object.assign(f, emptyFilter());
+          setMode(f.labels, label, "include");
+        }, "labels");
+      return openFilter(modeOf(filter.labels, label) === "include" ? undefined : (f) => setMode(f.labels, label, "include"), "labels");
+    }
     void flushText().then(() => {
-      askText();
+      askCursor("labels");
       spendArrival();
       return navigate({
         search: (s) => {
@@ -522,6 +535,7 @@ function ProjectPage() {
         },
       });
     });
+  };
   // Closing clears the whole filter (console#126): text, facets, the
   // Include toggles and the labels mode all leave the address, so reopening
   // starts empty. It adds a history entry, and pending text is written into
@@ -749,8 +763,8 @@ function ProjectPage() {
                       hits={lit?.hits.size}
                       texts={textsState}
                       drawn={(grouping?.ids ?? ids).size}
-                      textFocus={textFocus}
-                      takeTextFocus={takeText}
+                      cursor={cursor}
+                      takeCursor={takeCursor}
                       pendingText={pendingText}
                       onEdit={editFilter}
                       cancelText={cancelText}
@@ -1361,7 +1375,7 @@ function FocusPanel({
   search?: PanelSearch;
   tab?: PanelTab;
   onTab: (tab: PanelTab, picked?: boolean) => void;
-  onLabel: (label: string) => void;
+  onLabel: (label: string, add: boolean) => void;
   // The height of what sticks above it: the search's header (console#125).
   top?: number;
 }) {
