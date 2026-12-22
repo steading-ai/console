@@ -9352,6 +9352,186 @@ test.describe("panel footer", () => {
   });
 });
 
+// console#141: the node references in a focused node's title, body, result
+// and comments are links to the node each names. A project of its own,
+// and a second one for a reference across projects:
+//   src: titled "follows #t1"; its body names t2 in full, t1 bare, x1 in
+//        the other project, and things that aren't node references (code,
+//        a GitHub PR, "PR #t3", a number the graph doesn't hold); a
+//        comment names t2, and src itself.
+//   done: done, its result "Merged as PR #t3, fixing #t2."
+test.describe("node references link to their node (console#141)", () => {
+  const rp = `${slug}-refs`;
+  const rx = `${slug}-refs-x`;
+  const r = {} as Record<"t1" | "t2" | "t3" | "src" | "done" | "held" | "x1", Filed>;
+  // A number no node in rp has: the project holds six.
+  const missing = 9999;
+  test.beforeAll(() => {
+    skift(["project", "create", rp, "--slug", rp]);
+    skift(["project", "create", rx, "--slug", rx]);
+    r.t1 = create("the first target", undefined, rp);
+    r.t2 = create("the second target", undefined, rp);
+    r.t3 = create("a node a PR number matches", undefined, rp);
+    r.src = create("the source", undefined, rp);
+    r.done = create("a finished node", undefined, rp);
+    r.x1 = create("a node in the other project", undefined, rx);
+    skift(["update", r.src.reference, "--title", `follows #${r.t1.number}`, "-p", rp]);
+    const body = [
+      `Waits on ${r.t2.reference}, and see #${r.t1.number}.`,
+      `Elsewhere: ${r.x1.reference}.`,
+      `Not links: \`skift show #${r.t1.number}\`, steading-ai/console#116, PR #${r.t3.number}, and #${missing}.`,
+      // Escaped, as the writer's "literal" (decoded in the browser, as the
+      // page decodes it).
+      `Escaped: &amp; \\#${r.t2.number} and &fjlig; \\#${r.t1.number}.`,
+    ].join("\n\n");
+    skift(["update", r.src.reference, "--body", body, "-p", rp]);
+    skift(["comment", r.src.reference, `see #${r.t2.number} for the rest; this is #${r.src.number} itself`, "-p", rp]);
+    skift(["complete", r.done.reference, "--result", `Merged as PR #${r.t3.number}, fixing #${r.t2.number}.`, "-p", rp]);
+    r.held = create("a held node", undefined, rp);
+    skift(["hold", r.held.reference, "--reason", `parked until #${r.t1.number} lands`, "-p", rp]);
+  });
+
+  const focus = async (page: Page, n: Filed, extra = "", project = rp) => {
+    await page.goto(`${state.baseURL}/projects/${project}?focus=${n.number}${extra}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+  };
+  const links = (where: Locator) => where.getByTestId("node-ref-link");
+  const link = (where: Locator, text: string) => links(where).filter({ hasText: new RegExp(`^${text}$`) });
+  const focusedIs = async (page: Page, n: Filed, title: string, project = rp) => {
+    await expect(page).toHaveURL(new RegExp(`/projects/${project}\\?(.*&)?focus=${n.number}(&|$)`));
+    await expect(page.getByTestId("node-title")).toHaveText(title);
+  };
+  // Clicks a reference, checks it focused `to`, and that Back returns.
+  const follow = async (page: Page, ref: Locator, to: Filed, title: string, back: { n: Filed; title: string }) => {
+    await ref.click();
+    await focusedIs(page, to, title);
+    await page.goBack();
+    await focusedIs(page, back.n, back.title);
+  };
+
+  test("Follow a reference in a node's body: the full reference focuses its node, and Back returns", async ({ page }) => {
+    await focus(page, r.src);
+    const body = page.getByTestId("node-body");
+    await follow(page, link(body, r.t2.reference), r.t2, "the second target", { n: r.src, title: `follows #${r.t1.number}` });
+    await follow(page, link(body, `#${r.t1.number}`), r.t1, "the first target", { n: r.src, title: `follows #${r.t1.number}` });
+  });
+
+  test("Follow a reference in a result", async ({ page }) => {
+    await focus(page, r.done, "&nodeTab=result");
+    await follow(page, link(page.getByTestId("node-result"), `#${r.t2.number}`), r.t2, "the second target", { n: r.done, title: "a finished node" });
+  });
+
+  test("Follow a reference in a comment; one naming the focused node itself changes nothing", async ({ page }) => {
+    await focus(page, r.src, "&nodeTab=comments");
+    const comment = page.getByTestId("comment-body");
+    const self = link(comment, `#${r.src.number}`);
+    await expect(self).toHaveAttribute("aria-current", "page");
+    const before = await page.evaluate(() => [location.href, history.length]);
+    await self.click();
+    await page.waitForTimeout(200);
+    expect(await page.evaluate(() => [location.href, history.length])).toEqual(before);
+    await follow(page, link(comment, `#${r.t2.number}`), r.t2, "the second target", { n: r.src, title: `follows #${r.t1.number}` });
+  });
+
+  test("Follow a reference in a title", async ({ page }) => {
+    await focus(page, r.src);
+    await follow(page, link(page.getByTestId("node-title"), `#${r.t1.number}`), r.t1, "the first target", { n: r.src, title: `follows #${r.t1.number}` });
+  });
+
+  test("a reference to another project's node opens that project's page with it focused", async ({ page }) => {
+    await focus(page, r.src);
+    await link(page.getByTestId("node-body"), r.x1.reference).click();
+    await focusedIs(page, r.x1, "a node in the other project", rx);
+  });
+
+  test("Code and foreign references stay text: only the references to nodes link, each to its focus's address, titled with its node", async ({ page }) => {
+    await focus(page, r.src);
+    const body = page.getByTestId("node-body");
+    const found = await links(body).evaluateAll((as) =>
+      as.map((a) => {
+        const url = new URL((a as HTMLAnchorElement).href);
+        return { text: a.textContent, path: url.pathname, focus: url.searchParams.get("focus"), title: a.getAttribute("title"), target: a.getAttribute("target") };
+      }),
+    );
+    expect(found).toEqual([
+      { text: r.t2.reference, path: `/projects/${rp}`, focus: String(r.t2.number), title: "the second target", target: null },
+      { text: `#${r.t1.number}`, path: `/projects/${rp}`, focus: String(r.t1.number), title: "the first target", target: null },
+      { text: r.x1.reference, path: `/projects/${rx}`, focus: String(r.x1.number), title: r.x1.reference, target: null },
+    ]);
+    // What didn't link is still there, as text.
+    await expect(body).toContainText(`skift show #${r.t1.number}`);
+    await expect(body).toContainText("steading-ai/console#116");
+    await expect(body).toContainText(`PR #${r.t3.number}`);
+    await expect(body).toContainText(`#${missing}`);
+    await expect(body).toContainText(`Escaped: & #${r.t2.number} and fj #${r.t1.number}.`);
+  });
+
+  test("A pull request number is not a node reference, even when the graph holds that number", async ({ page }) => {
+    await focus(page, r.done, "&nodeTab=result");
+    const result = page.getByTestId("node-result");
+    await expect(result).toHaveText(`Merged as PR #${r.t3.number}, fixing #${r.t2.number}.`);
+    expect(await links(result).allTextContents()).toEqual([`#${r.t2.number}`]);
+    const href = await link(result, `#${r.t2.number}`).evaluate((a) => new URL((a as HTMLAnchorElement).href));
+    expect([href.pathname, href.searchParams.get("focus")]).toEqual([`/projects/${rp}`, String(r.t2.number)]);
+  });
+
+  test("a hold's reason links its references too", async ({ page }) => {
+    await focus(page, r.held);
+    await follow(page, link(page.getByTestId("node-hold"), `#${r.t1.number}`), r.t1, "the first target", { n: r.held, title: "a held node" });
+  });
+
+  test("in filter mode, a reference's href is the address its click goes to, the search kept, one history entry on", async ({ page }) => {
+    await focus(page, r.src, "&filter=1&q=follows");
+    const ref = link(page.getByTestId("node-body"), `#${r.t1.number}`);
+    const href = await ref.evaluate((a) => (a as HTMLAnchorElement).href);
+    expect(new URL(href).searchParams.get("q")).toBe("follows");
+    expect(new URL(href).searchParams.get("filter")).toBe("true");
+    const before = await page.evaluate(() => history.length);
+    await ref.click();
+    await focusedIs(page, r.t1, "the first target");
+    expect(page.url()).toBe(href);
+    expect(await page.evaluate(() => history.length)).toBe(before + 1);
+  });
+
+  test("text typed into the search just before a click to another project is kept for Back", async ({ page }) => {
+    await focus(page, r.src, "&filter=1&q=follow");
+    // With a node focused, the search's controls are folded under its toggle.
+    await page.getByTestId("filter-panel").getByRole("button", { name: "Search / filter" }).click();
+    await page.getByTestId("filter-text").fill("follows");
+    await link(page.getByTestId("node-body"), r.x1.reference).click();
+    await focusedIs(page, r.x1, "a node in the other project", rx);
+    await page.goBack();
+    await focusedIs(page, r.src, `follows #${r.t1.number}`);
+    await expect(page).toHaveURL(/[?&]q=follows(&|$)/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("follows");
+  });
+
+  test("a Cmd/Ctrl-click opens the reference in a new tab and leaves this one where it was", async ({ page, context }) => {
+    await focus(page, r.src);
+    const opened = context.waitForEvent("page");
+    await link(page.getByTestId("node-body"), `#${r.t1.number}`).click({ modifiers: ["ControlOrMeta"] });
+    const tab = await opened;
+    await tab.waitForLoadState();
+    expect(new URL(tab.url()).searchParams.get("focus")).toBe(String(r.t1.number));
+    await focusedIs(page, r.src, `follows #${r.t1.number}`);
+    await tab.close();
+  });
+
+  test("a search term inside a title's reference is still marked inside the link", async ({ page }) => {
+    await focus(page, r.src, `&filter=1&q=${encodeURIComponent(`#${r.t1.number}`)}&qBody=false`);
+    const marks = () =>
+      page.evaluate(() =>
+        [...(CSS.highlights.get("panel-search") ?? [])].map((x) => ({
+          text: x.toString(),
+          in: (x as Range).startContainer.parentElement?.closest("[data-testid]")?.getAttribute("data-testid"),
+          title: !!(x as Range).startContainer.parentElement?.closest('[data-testid="node-title"]'),
+        })),
+      );
+    await expect(link(page.getByTestId("node-title"), `#${r.t1.number}`)).toBeVisible();
+    await expect.poll(marks).toContainEqual({ text: `#${r.t1.number}`, in: "node-ref-link", title: true });
+  });
+});
+
 // console#142: Markdown's element overrides are made once, so a re-render
 // updates a node's body in place. A graph refresh (a watch event for the
 // project re-renders the side panel) used to replace every code block and

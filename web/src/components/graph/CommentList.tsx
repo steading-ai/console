@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { ChevronRight } from "lucide-react";
 import type { Comment } from "@/gen/skift/v1/skift_pb";
-import { Markdown } from "@/components/ui/Markdown";
+import { Markdown, type MarkdownNodeRefs } from "@/components/ui/Markdown";
 import { readPref, usePref } from "@/components/ui/prefs";
 import { cn } from "@/components/ui/cn";
 import { exactTime, timeAgo, toMs, ulidMs } from "@/domain/time";
@@ -46,18 +46,31 @@ function useFoldedComments() {
 
 // A node's comments, each with who wrote it, when, when it was last
 // edited, and a fold of its own.
-export function CommentList({ comments }: { comments: readonly Comment[] }) {
+// nodeRefs links the node references in each body (console#141).
+export function CommentList({ comments, nodeRefs }: { comments: readonly Comment[]; nodeRefs?: MarkdownNodeRefs }) {
   const { isFolded, setFolded } = useFoldedComments();
   return (
     <ol data-testid="node-comments" className="flex flex-col gap-2">
       {comments.map((c, i) => (
-        <CommentItem key={c.id} comment={c} at={`${i + 1} of ${comments.length}`} folded={isFolded(c.id)} onFold={(fold) => setFolded(c.id, fold)} />
+        <CommentItem key={c.id} comment={c} at={`${i + 1} of ${comments.length}`} folded={isFolded(c.id)} onFold={(fold) => setFolded(c.id, fold)} nodeRefs={nodeRefs} />
       ))}
     </ol>
   );
 }
 
-function CommentItem({ comment: c, at, folded, onFold }: { comment: Comment; at: string; folded: boolean; onFold: (fold: boolean) => void }) {
+function CommentItem({
+  comment: c,
+  at,
+  folded,
+  onFold,
+  nodeRefs,
+}: {
+  comment: Comment;
+  at: string;
+  folded: boolean;
+  onFold: (fold: boolean) => void;
+  nodeRefs?: MarkdownNodeRefs;
+}) {
   // skift serves no creation time for a comment: when it was written is in
   // its id, a ULID the server assigns. Its revisions are the bodies it had
   // before each edit, each stamped with when that body was replaced (skift's
@@ -114,7 +127,7 @@ function CommentItem({ comment: c, at, folded, onFold }: { comment: Comment; at:
         </p>
       )}
       <div ref={body} id={bodyId} data-testid="comment-body" className="mt-0.5 text-xs leading-relaxed text-text">
-        <Markdown text={c.body} />
+        <Markdown text={c.body} nodeRefs={nodeRefs} />
       </div>
     </li>
   );

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
 import { Search as SearchIcon } from "lucide-react";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { Switcher, type SwitcherItem } from "@/components/ui/Switcher";
 import type { Node } from "@/gen/skift/v1/skift_pb";
 import { AssigneeIcon, KindIcon, NodeTags, Principal } from "@/components/graph/attributes";
@@ -53,6 +53,8 @@ import { CommentList } from "@/components/graph/CommentList";
 import { PanelFrame, usePanelWidth } from "@/components/graph/PanelFrame";
 import { PanelTabs, parsePanelTab, tabId, tabPanelId, type PanelTab } from "@/components/graph/PanelTabs";
 import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
+import { RefText, markdownRefs, type RefLinker } from "@/components/graph/RefLinks";
+import type { NodeRefMatch } from "@/domain/nodeRefs";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { nodeTextsScope, useNodeDetail, useNodeTexts, useProjectGraph, useProjects } from "@/services/skift/graph";
 import { useSkiftWatchState } from "@/services/skift/watch";
@@ -143,6 +145,22 @@ function withoutFilter(s: Search): Search {
   delete out.filter;
   delete out.hlIn;
   delete out.hlSeen;
+  return out;
+}
+
+// The address a focus on node n produces from the address s, before any
+// search visit's marks: in filter mode the search stays (console#125),
+// outside it the filter goes. The whole project has no tabs, so clearing
+// the focus drops the tab, and a node focused from the search alone starts
+// on Body; a walk from one focus to the next keeps the tab, as it does
+// without a search. A node reference's link (console#141) points
+// here, and focusNumber starts from it.
+// No n clears the focus, and with it the tab.
+function focusSearch(s: Search, n: number | undefined): Search {
+  const out: Search = s.filter ? { ...s, focus: n } : { ...withoutFilter(s), focus: n };
+  delete out.hlIn;
+  delete out.hlSeen;
+  if (!n || (s.filter && !s.focus)) delete out.nodeTab;
   return out;
 }
 
@@ -408,15 +426,10 @@ function ProjectPage() {
         search: (s) => {
           const target = n ? byNumber.get(n) : undefined;
           const hit = !!graph && !!target && matches(target, filterFromSearch(s), { graph, texts });
-          const out: Search = s.filter ? { ...s, focus: n } : { ...withoutFilter(s), focus: n };
-          delete out.hlIn;
-          delete out.hlSeen;
+          // The tab follows focusSearch's rule: a node focused from the
+          // search alone starts on Body unless a match opens another.
+          const out = focusSearch(s, n);
           if (s.filter && at && hit && (s.q ?? "").trim() !== "") out.hlIn = at;
-          // The whole project has no tabs, so clearing the focus drops the
-          // tab, and a node focused from the search alone starts on Body
-          // unless a match opens another. A walk from one focus to the next
-          // keeps the tab, as it does without a search.
-          if (!n || (s.filter && !s.focus)) delete out.nodeTab;
           again = !!out.hlIn && s.focus === n && s.hlIn === out.hlIn;
           return out;
         },
@@ -819,6 +832,7 @@ function ProjectPage() {
                 tab={search.nodeTab}
                 onTab={setTab}
                 onLabel={filterByLabel}
+                beforeLeave={flushText}
                 top={open ? searchHead + DIVIDER : 0}
               />
             ) : (
@@ -1359,6 +1373,52 @@ function StreamState() {
   );
 }
 
+// Node references in the focused node's text, linked (console#141). A
+// bare "#7" names a node of this project, and links only if the graph
+// holds it; "slug#7" one of a project the console lists, and
+// "<org>/slug#7" one in the node's own organization (skift's reads name it
+// by id). A plain click on one of this project's focuses it as any focus
+// does (onFocus, so focusNumber); one of another project's opens that
+// project's page with it focused, once pending search text is written
+// (beforeLeave), as a focus writes it.
+function useRefLinker(graph: ProjectGraph, node: Node, onFocus: (id: string) => void, beforeLeave: () => Promise<void>): RefLinker {
+  const { slug } = Route.useParams();
+  const search = Route.useSearch();
+  const router = useRouter();
+  const { data: listed } = useProjects();
+  const byNumber = useMemo(() => {
+    const m = new Map<number, Node>();
+    for (const n of graph.nodes.values()) m.set(Number(n.number), n);
+    return m;
+  }, [graph]);
+  const projects = useMemo(() => new Set(listed?.projects.map((p) => p.slug)), [listed]);
+  const org = node.orgId;
+  const scope = useMemo(() => ({ slug, org, projects }), [slug, org, projects]);
+  const links = useCallback((m: NodeRefMatch) => m.slug !== slug || byNumber.has(m.number), [slug, byNumber]);
+  return {
+    scope,
+    links,
+    target: ({ slug: to, number }) => {
+      if (to === slug) {
+        const target = byNumber.get(number);
+        return {
+          href: router.buildLocation({ to: "/projects/$slug", params: { slug }, search: focusSearch(search, number) }).href,
+          title: target?.title ?? `${slug}#${number}`,
+          current: search.focus === number,
+          go: () => target && onFocus(target.id),
+        };
+      }
+      const location = { to: "/projects/$slug", params: { slug: to }, search: { focus: number } } as const;
+      return {
+        href: router.buildLocation(location).href,
+        title: `${to}#${number}`,
+        current: false,
+        go: () => void beforeLeave().then(() => router.navigate(location)),
+      };
+    },
+  };
+}
+
 function FocusPanel({
   graph,
   node,
@@ -1368,12 +1428,15 @@ function FocusPanel({
   tab,
   onTab,
   onLabel,
+  beforeLeave,
   top = 0,
 }: {
   graph: ProjectGraph;
   node: Node;
   chain: string[];
   onFocus: (id: string | undefined) => void;
+  // Writes pending search text, before a reference leaves the page.
+  beforeLeave: () => Promise<void>;
   search?: PanelSearch;
   tab?: PanelTab;
   onTab: (tab: PanelTab, picked?: boolean) => void;
@@ -1405,6 +1468,8 @@ function FocusPanel({
   // header renders at once and the rest fills in.
   const detail = useNodeDetail(node.reference);
   const full = detail.data?.node ?? node;
+  const refs = useRefLinker(graph, node, onFocus, beforeLeave);
+  const mdRefs = markdownRefs(refs);
   const created = toMs(full.createdAt);
   const result = state === "done" ? detail.data?.result?.body : undefined;
   // The tabs this node has: Result once done (shown while its details load,
@@ -1622,7 +1687,7 @@ function FocusPanel({
           <button onClick={() => onFocus(undefined)} className="ml-auto text-faint hover:text-text">clear focus ✕</button>
         </div>
         <h2 data-testid="node-title" data-clamp title={tall ? node.title : undefined} className={cn("mt-1 text-sm font-semibold leading-snug", tall && "line-clamp-2")}>
-          {node.title}
+          <RefText text={node.title} linker={refs} />
         </h2>
       </div>
       {/* The rest of the header: stuck beneath the name, unless compact. */}
@@ -1656,7 +1721,7 @@ function FocusPanel({
             </div>
             {full.hold.reason && (
               <p data-clamp title={tall ? full.hold.reason : undefined} className={cn("mt-0.5 text-text", tall && "line-clamp-1")}>
-                {full.hold.reason}
+                <RefText text={full.hold.reason} linker={refs} />
               </p>
             )}
           </div>
@@ -1693,7 +1758,7 @@ function FocusPanel({
           <div className="px-4 pt-2.5 pb-3">
             {full.body ? (
               <div data-testid="node-body" className="text-xs leading-relaxed text-text">
-                <Markdown text={full.body} />
+                <Markdown text={full.body} nodeRefs={mdRefs} />
               </div>
             ) : (
               // The graph's own read carries the body: none there is none.
@@ -1707,7 +1772,7 @@ function FocusPanel({
           <div className="px-4 pt-2.5 pb-3">
             {result ? (
               <div data-testid="node-result" className="text-xs leading-relaxed text-text">
-                <Markdown text={result} />
+                <Markdown text={result} nodeRefs={mdRefs} />
               </div>
             ) : (
               <p className="text-xs text-faint">{loaded ? "No result." : "Loading…"}</p>
@@ -1746,7 +1811,7 @@ function FocusPanel({
         {shown === "comments" && (
           <div className="px-4 pt-2.5 pb-3">
             {comments.length > 0 ? (
-              <CommentList comments={comments} />
+              <CommentList comments={comments} nodeRefs={mdRefs} />
             ) : (
               <p data-testid="node-comments-empty" className="text-xs text-faint">
                 {loaded ? "No comments yet." : detail.isError ? "Couldn't read the details." : "Loading…"}
