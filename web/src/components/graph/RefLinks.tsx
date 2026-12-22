@@ -1,5 +1,6 @@
 import type { MouseEvent, ReactNode } from "react";
 import type { MarkdownNodeRefs } from "@/components/ui/Markdown";
+import { HoverCard } from "@/components/ui/HoverCard";
 import { findNodeRefs, type NodeRefMatch, type RefScope } from "@/domain/nodeRefs";
 
 // Node references in a node's own text, as links to the node each names
@@ -11,11 +12,18 @@ export interface RefTarget {
   // The address the reference's focus produces: a real link, so a
   // Cmd/Ctrl-click or a middle-click opens it in a new tab.
   href: string;
-  // The tooltip: the node's title when the page knows it.
+  // The tooltip: the node's title when the page knows it. Shown only
+  // without a card, so the two never show at once.
   title: string;
+  // The node's hover popover (console#143), as its card on the canvas has:
+  // rendered only once the popover opens, so a card that reads the node
+  // reads nothing for links merely drawn. None for the node already
+  // focused, whose panel this is.
+  card?: ReactNode;
   // The node is the one already focused: a click changes nothing.
   current: boolean;
-  // Follows the reference in place, on a plain click.
+  // Follows the reference in place, on a plain click or the popover's
+  // Open.
   go: () => void;
 }
 
@@ -25,18 +33,29 @@ export interface RefLinker {
   // its graph holds that number.
   links: (m: NodeRefMatch) => boolean;
   target: (ref: { slug: string; number: number }) => RefTarget;
+  // Changes whenever what the links stand in may change under them (the
+  // focused node, by project and number): every open popover closes, as
+  // the canvas's do when its cards move. A link the next node's text puts
+  // in the same place is kept by React, popover and all, and would show
+  // another node.
+  closeKey?: unknown;
 }
 
 // A click the browser would otherwise follow in this tab: the primary
 // button, no modifier asking for a new tab or window.
 const plain = (e: MouseEvent) => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 
+// The link, and around it the node's popover, opened and closed as a card's
+// is on the canvas (GraphCanvas's Card): the same pause, and the same delay
+// before closing so the pointer can cross into it.
 export function RefLink({ linker, to, children }: { linker: RefLinker; to: { slug: string; number: number }; children: ReactNode }) {
   const t = linker.target(to);
-  return (
+  const link = (
     <a
       href={t.href}
-      title={t.title}
+      // Empty rather than absent beside a popover: a parent's own title (a
+      // clamped heading's) would show through otherwise.
+      title={t.card ? "" : t.title}
       data-testid="node-ref-link"
       data-node-ref={`${to.slug}#${to.number}`}
       aria-current={t.current ? "page" : undefined}
@@ -49,6 +68,12 @@ export function RefLink({ linker, to, children }: { linker: RefLinker; to: { slu
     >
       {children}
     </a>
+  );
+  if (!t.card) return link;
+  return (
+    <HoverCard delay={300} closeDelay={150} closeKey={linker.closeKey} closeOnScroll card={t.card}>
+      {link}
+    </HoverCard>
   );
 }
 

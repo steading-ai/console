@@ -185,6 +185,11 @@ export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEnt
           aria-label={collapsed ? label : undefined}
           aria-expanded={flyout ? open : undefined}
           aria-controls={flyout && open ? id : undefined}
+          // What handles Escape itself is marked data-escape-first, so an
+          // open popover elsewhere leaves that Escape to it (HoverCard): the
+          // item while its flyout is open, and either panel. The sheet's
+          // chevron has no Escape of its own, and isn't.
+          data-escape-first={flyout && open ? "" : undefined}
           onKeyDown={onItemKey}
           onClick={onItemClick}
           className={cn("flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 text-muted hover:bg-surface-2 hover:text-text", collapsed && "justify-center px-0")}
@@ -209,7 +214,7 @@ export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEnt
         )}
       </div>
       {More && open && sheet && (
-        <div id={id} role="group" aria-label={label} ref={panel} onKeyDown={onPanelKey} className="mt-0.5 mb-1 ml-6 border-l border-border pl-2">
+        <div id={id} role="group" aria-label={label} ref={panel} onKeyDown={onPanelKey} data-escape-first="" className="mt-0.5 mb-1 ml-6 border-l border-border pl-2">
           <More onDone={done} />
         </div>
       )}
@@ -222,6 +227,7 @@ export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEnt
           role="group"
           aria-label={label}
           onKeyDown={onPanelKey}
+          data-escape-first=""
           data-testid="nav-flyout"
           tabIndex={-1}
           className="fixed z-50 outline-none flex w-72 flex-col rounded-md border border-border-strong bg-surface p-1 text-xs shadow-xl"

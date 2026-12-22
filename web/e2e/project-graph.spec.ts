@@ -9444,7 +9444,7 @@ test.describe("node references link to their node (console#141)", () => {
     await focusedIs(page, r.x1, "a node in the other project", rx);
   });
 
-  test("Code and foreign references stay text: only the references to nodes link, each to its focus's address, titled with its node", async ({ page }) => {
+  test("Code and foreign references stay text: only the references to nodes link, each to its focus's address, with no tooltip beside its popover", async ({ page }) => {
     await focus(page, r.src);
     const body = page.getByTestId("node-body");
     const found = await links(body).evaluateAll((as) =>
@@ -9454,9 +9454,11 @@ test.describe("node references link to their node (console#141)", () => {
       }),
     );
     expect(found).toEqual([
-      { text: r.t2.reference, path: `/projects/${rp}`, focus: String(r.t2.number), title: "the second target", target: null },
-      { text: `#${r.t1.number}`, path: `/projects/${rp}`, focus: String(r.t1.number), title: "the first target", target: null },
-      { text: r.x1.reference, path: `/projects/${rx}`, focus: String(r.x1.number), title: r.x1.reference, target: null },
+      // Each has the node's popover (console#143), so an empty title: no
+      // tooltip of its own, and none of a parent's showing through.
+      { text: r.t2.reference, path: `/projects/${rp}`, focus: String(r.t2.number), title: "", target: null },
+      { text: `#${r.t1.number}`, path: `/projects/${rp}`, focus: String(r.t1.number), title: "", target: null },
+      { text: r.x1.reference, path: `/projects/${rx}`, focus: String(r.x1.number), title: "", target: null },
     ]);
     // What didn't link is still there, as text.
     await expect(body).toContainText(`skift show #${r.t1.number}`);
@@ -9587,5 +9589,416 @@ test.describe("a graph refresh leaves a node's body in place (console#142)", () 
       };
     });
     expect(after).toEqual({ preConnected: true, tableConnected: true, samePre: true, sameTable: true, scrollLeft: scrolled });
+  });
+});
+
+// console#143: a node reference's link in the side panel shows the node's
+// hover popover, as its card on the canvas does: the same NodeSummary in
+// the same HoverCard, after the same pause. One of this project's nodes
+// comes from the graph's own read; another project's is read once its
+// popover opens.
+//   src: titled "see #t1"; its body names t1 and x1 (in the other
+//        project); a comment names t1 and src itself.
+//   done: done, its result "fixed #t1".
+test.describe("a node reference's link shows the node's popover (console#143)", () => {
+  const pp = `${slug}-refpop`;
+  const px = `${slug}-refpop-x`;
+  const r = {} as Record<"t1" | "src" | "done" | "x1" | "epic" | "kid" | "a" | "b" | "tall", Filed>;
+  // A number no node in the other project has.
+  const missing = 999;
+  test.beforeAll(() => {
+    skift(["project", "create", pp, "--slug", pp]);
+    skift(["project", "create", px, "--slug", px]);
+    r.t1 = create("the popover's target", undefined, pp);
+    r.src = create("the source", undefined, pp);
+    r.done = create("a finished node", undefined, pp);
+    r.x1 = create("a node in the other project", undefined, px);
+    r.epic = create("an epic with a child", undefined, pp);
+    r.kid = create("the epic's child", r.epic, pp);
+    skift(["update", r.src.reference, "--title", `see #${r.t1.number}`, "-p", pp]);
+    skift(["update", r.src.reference, "--body", `Names #${r.t1.number}.\n\nAnd elsewhere, ${r.x1.reference}, and missing there, ${px}#${missing}.\n\nAn epic: #${r.epic.number}.`, "-p", pp]);
+    // The target's own body names a node: its popover's excerpt links nothing.
+    skift(["update", r.t1.reference, "--body", `Its excerpt mentions #${r.src.number}.`, "-p", pp]);
+    // Two nodes whose bodies name each other in the same place: following
+    // one's link leaves the same link slot in the other's body (M1).
+    r.a = create("node a", undefined, pp);
+    r.b = create("node b", undefined, pp);
+    const long = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}.`).join("\n\n");
+    skift(["update", r.a.reference, "--body", `Names #${r.b.number} here.\n\n${long}`, "-p", pp]);
+    skift(["update", r.b.reference, "--body", `Names #${r.a.number} here.`, "-p", pp]);
+    // A title long enough to clamp in a short window, naming a node.
+    r.tall = create(`follows #${r.t1.number}: ${"a title long enough to need its two lines and more, ".repeat(4)}`, undefined, pp);
+    skift(["comment", r.src.reference, `see #${r.t1.number}; this is #${r.src.number} itself`, "-p", pp]);
+    skift(["complete", r.done.reference, "--result", `fixed #${r.t1.number}`, "-p", pp]);
+  });
+
+  const focus = async (page: Page, n: Filed, extra = "") => {
+    await page.goto(`${state.baseURL}/projects/${pp}?focus=${n.number}${extra}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+  };
+  const link = (where: Locator, text: string) => where.getByTestId("node-ref-link").filter({ hasText: new RegExp(`^${text}$`) });
+  const popover = (page: Page) => page.getByTestId("node-popover");
+  // The popover names the node it shows.
+  const shows = async (page: Page, n: Filed, title: string) => {
+    await expect(popover(page)).toHaveCount(1);
+    await expect(popover(page).getByTestId("node-popover-title")).toHaveText(title);
+    await expect(popover(page).getByTestId("node-popover-reference")).toContainText(n.reference);
+  };
+  const closed = async (page: Page) => {
+    await page.waitForTimeout(600);
+    await expect(popover(page)).toHaveCount(0);
+  };
+  // GetNode reads in full, by the reference each asked for.
+  const readsOf = (page: Page) => {
+    const refs: string[] = [];
+    page.on("request", (request) => {
+      if (!request.url().endsWith("/skift.v1.GraphService/GetNode")) return;
+      const body = request.postDataBuffer();
+      if (body) refs.push(fromBinary(GetNodeRequestSchema, new Uint8Array(body)).node);
+    });
+    return refs;
+  };
+
+  test("Preview a reference before following it: hovering a link in the body opens the node's popover, and Open focuses it", async ({ page }) => {
+    await focus(page, r.src);
+    await link(page.getByTestId("node-body"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+    // Its state, as its card shows it.
+    await expect(popover(page)).toContainText("ready");
+    await popover(page).getByTestId("node-popover-open").click();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${r.t1.number}(&|$)`));
+    await expect(page.getByTestId("node-title")).toHaveText("the popover's target");
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${r.src.number}(&|$)`));
+    await expect(page.getByTestId("node-title")).toHaveText(`see #${r.t1.number}`);
+  });
+
+  // Round 1 of console#143's audit, L5.
+  test("a same-project popover reads nothing, links nothing in its excerpt, and counts an epic's children", async ({ page }) => {
+    const reads = readsOf(page);
+    await focus(page, r.src);
+    const before = reads.length;
+    await link(page.getByTestId("node-body"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+    await expect(popover(page).getByTestId("node-popover-excerpt")).toContainText(`#${r.src.number}`);
+    await page.waitForTimeout(300);
+    expect(reads.slice(before), "no read for the hover").toEqual([]);
+    expect(await popover(page).locator("a").count(), "no link inside the popover").toBe(0);
+    await page.mouse.move(0, 0);
+    await expect(popover(page)).toHaveCount(0);
+    await link(page.getByTestId("node-body"), `#${r.epic.number}`).hover();
+    await shows(page, r.epic, "an epic with a child");
+    await expect(popover(page).getByTestId("node-popover-children")).toBeVisible();
+  });
+
+  // M1: following a link closes its popover, even where the next node's
+  // text puts a link in the same place, and nothing reopens under a
+  // resting pointer.
+  // The click case closes in headless Chromium even without the fix (the
+  // text under the pointer changes width); the tap test below is the one
+  // that fails without it.
+  for (const how of ["Open", "a click on the link"] as const) {
+    test(`following a link by ${how} closes its popover, though the next node's link sits in the same place`, async ({ page }) => {
+      await focus(page, r.a);
+      const ref = link(page.getByTestId("node-body"), `#${r.b.number}`);
+      await ref.hover();
+      await shows(page, r.b, "node b");
+      if (how === "Open") await popover(page).getByTestId("node-popover-open").click();
+      else await ref.click();
+      await expect(page.getByTestId("node-title")).toHaveText("node b");
+      await closed(page);
+    });
+  }
+
+  // Round 2 of the audit, M3: into another project's node with the same
+  // number, its graph already read, so React keeps the panel and the link
+  // in the same place. Two projects whose first nodes are both #1:
+  //   qa#1 "qa one, see qb#1"; qb#1 "qb one, see #2", its body back to qa#1.
+  test.describe("into another project's node of the same number", () => {
+    const qa = `${slug}-refpop-qa`;
+    const qb = `${slug}-refpop-qb`;
+    const q = {} as Record<"a1" | "b1" | "b2", Filed>;
+    test.beforeAll(() => {
+      skift(["project", "create", qa, "--slug", qa]);
+      skift(["project", "create", qb, "--slug", qb]);
+      q.a1 = create("qa one", undefined, qa);
+      q.b1 = create("qb one", undefined, qb);
+      q.b2 = create("qb two", undefined, qb);
+      skift(["update", q.a1.reference, "--title", `qa one, see ${q.b1.reference}`, "-p", qa]);
+      skift(["update", q.b1.reference, "--title", `qb one, see #${q.b2.number}`, "--body", `Back to ${q.a1.reference}.`, "-p", qb]);
+    });
+
+    test("following by Open closes the popover", async ({ page }) => {
+      expect(q.a1.number).toBe(q.b1.number);
+      await page.goto(`${state.baseURL}/projects/${qb}?focus=${q.b1.number}`);
+      await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+      // To qa in the page, so qb's graph stays read.
+      await link(page.getByTestId("node-body"), q.a1.reference).click();
+      await expect(page.getByTestId("node-title")).toHaveText(`qa one, see ${q.b1.reference}`);
+      await link(page.getByTestId("node-title"), q.b1.reference).hover();
+      await shows(page, q.b1, `qb one, see #${q.b2.number}`);
+      await popover(page).getByTestId("node-popover-open").click();
+      await expect(page).toHaveURL(new RegExp(`/projects/${qb}\\?(.*&)?focus=${q.b1.number}(&|$)`));
+      await expect(page.getByTestId("node-title")).toHaveText(`qb one, see #${q.b2.number}`);
+      await closed(page);
+    });
+  });
+
+  // M1 on a touch screen: a tap on a link follows it, and no popover is
+  // left open over the panel (a touch has no mouseleave to close one).
+  test.describe("on a touch screen", () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 1280, height: 800 } });
+    test("a tap on a link follows it and leaves no popover open", async ({ page }) => {
+      await focus(page, r.a);
+      await link(page.getByTestId("node-body"), `#${r.b.number}`).tap();
+      await expect(page.getByTestId("node-title")).toHaveText("node b");
+      await page.waitForTimeout(1000);
+      await expect(popover(page)).toHaveCount(0);
+    });
+  });
+
+  // M2: a clamped title carries a tooltip of its own; a link in it with a
+  // popover carries an empty one, so the heading's doesn't show through.
+  test("in a clamped title, a link's popover shows without the heading's tooltip", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await focus(page, r.tall);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-tall", "true");
+    const ref = link(page.getByTestId("node-title"), `#${r.t1.number}`);
+    expect(await ref.evaluate((el) => ({ own: el.closest("[title]") === el, title: el.getAttribute("title") }))).toEqual({ own: true, title: "" });
+    await ref.hover();
+    await shows(page, r.t1, "the popover's target");
+  });
+
+  // L1: a popover opened by keyboard focus closes when the panel scrolls.
+  test("a popover closes when the panel scrolls", async ({ page }) => {
+    await focus(page, r.a);
+    await link(page.getByTestId("node-body"), `#${r.b.number}`).focus();
+    await shows(page, r.b, "node b");
+    await page.getByTestId("graph-panel").evaluate((panel) => {
+      const scroller = [panel, ...panel.querySelectorAll<HTMLElement>("*")].find((el) => el.scrollHeight > el.clientHeight + 100 && getComputedStyle(el).overflowY !== "visible")!;
+      scroller.scrollTop += 300;
+    });
+    await expect(popover(page)).toHaveCount(0);
+  });
+
+  // L3: Escape closes a popover, however it opened, and goes no further.
+  test("Escape closes a link's popover, opened by hover or by keyboard focus", async ({ page }) => {
+    await focus(page, r.src);
+    const ref = link(page.getByTestId("node-body"), `#${r.t1.number}`);
+    await ref.hover();
+    await shows(page, r.t1, "the popover's target");
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await ref.focus();
+    await shows(page, r.t1, "the popover's target");
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    // Still the same focus: the Escape went no further.
+    await expect(page).toHaveURL(new RegExp(`[?&]focus=${r.src.number}(&|$)`));
+  });
+
+  test("Escape closes a card's popover on the canvas too, and only the popover: the search stays open", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${pp}?filter=1&isolated=1`);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    await card(page, r.t1).hover();
+    await shows(page, r.t1, "the popover's target");
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+    // With nothing open, Escape is the page's again: it closes the search.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+  });
+
+  // Round 3, M4: a disclosure toggle is expanded too, but has no Escape of
+  // its own: with focus on one, Escape still closes the popover, and goes
+  // no further.
+  // Clicks a toggle until it is expanded, then puts keyboard focus on it.
+  const expandAndFocus = async (toggle: Locator) => {
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.focus();
+    await expect(toggle).toBeFocused();
+  };
+  test("with focus on an expanded section toggle of the search, Escape closes a card's popover and leaves the search open", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${pp}?filter=1&isolated=1`);
+    await expandAndFocus(page.getByTestId("filter-panel").getByTestId("filter-facets-toggle"));
+    await card(page, r.t1).hover();
+    await shows(page, r.t1, "the popover's target");
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+  });
+
+  test("with focus on an unfolded comment's fold toggle, Escape closes a link's popover in it", async ({ page }) => {
+    await focus(page, r.src, "&nodeTab=comments");
+    await expandAndFocus(page.getByTestId("comment-fold"));
+    await link(page.getByTestId("comment-body"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+  });
+
+  // Round 3, L10 and L11: an IME composition's Escape leaves the popover
+  // open, whether it says so (isComposing) or only by keyCode 229 (WebKit).
+  test("an Escape that ends an IME composition leaves the popover open; the next Escape closes it", async ({ page }) => {
+    await focus(page, r.src);
+    await link(page.getByTestId("node-body"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await page.evaluate((i) => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...i })), init);
+      await page.waitForTimeout(100);
+      await expect(popover(page), JSON.stringify(init)).toHaveCount(1);
+    }
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+  });
+
+  // Round 4, L12: an open nav flyout takes Escape first too, with focus in
+  // its panel or on its item.
+  for (const where of ["in its panel", "on its item"] as const) {
+    test(`with a card's popover open, Escape with focus ${where} closes the nav flyout first, then the popover`, async ({ page }) => {
+      await page.goto(`${state.baseURL}/projects/${pp}?isolated=1`);
+      await card(page, r.t1).hover();
+      await shows(page, r.t1, "the popover's target");
+      const item = page.getByTestId("sidebar").getByRole("link", { name: "Projects", exact: true });
+      const flyout = page.getByTestId("nav-flyout");
+      await item.focus();
+      await page.keyboard.press("ArrowRight");
+      await expect(flyout).toBeVisible();
+      await expect(flyout.getByRole("link").first()).toBeFocused();
+      if (where === "on its item") {
+        await page.keyboard.press("Shift+Tab");
+        await expect(item).toBeFocused();
+        await expect(flyout).toBeVisible();
+      }
+      await page.keyboard.press("Escape");
+      await expect(flyout).toHaveCount(0);
+      await expect(popover(page)).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(popover(page)).toHaveCount(0);
+    });
+  }
+
+  // Round 2, L6: an open control with focus takes Escape first.
+  test("with a card's popover open, Escape in the open project switcher closes the switcher first, then the popover", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${pp}?isolated=1`);
+    await card(page, r.t1).hover();
+    await shows(page, r.t1, "the popover's target");
+    // The mouse stays on the card; the keyboard opens the switcher.
+    await page.getByRole("heading", { level: 1 }).getByRole("button").focus();
+    await page.keyboard.press("Enter");
+    const box = page.getByRole("combobox", { name: "Switch project" });
+    await expect(box).toBeFocused();
+    await page.keyboard.type("x");
+    await page.keyboard.press("Escape");
+    await expect(box).toHaveCount(0);
+    await expect(popover(page)).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+  });
+
+  test("the same from a link in the title, the result and a comment", async ({ page }) => {
+    await focus(page, r.src);
+    await link(page.getByTestId("node-title"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+    await page.mouse.move(0, 0);
+    await expect(popover(page)).toHaveCount(0);
+
+    await focus(page, r.src, "&nodeTab=comments");
+    await link(page.getByTestId("comment-body"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+    await page.mouse.move(0, 0);
+
+    await focus(page, r.done, "&nodeTab=result");
+    await link(page.getByTestId("node-result"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+  });
+
+  test("keyboard focus on a link opens its popover too", async ({ page }) => {
+    await focus(page, r.src);
+    await link(page.getByTestId("node-body"), `#${r.t1.number}`).focus();
+    await shows(page, r.t1, "the popover's target");
+  });
+
+  test("Preview a node in another project: read when its popover opens, never before, and Open goes to its project", async ({ page }) => {
+    const reads = readsOf(page);
+    await focus(page, r.src);
+    const ref = link(page.getByTestId("node-body"), r.x1.reference);
+    await expect(ref).toBeVisible();
+    // Drawn, and given time: nothing read for it.
+    await page.waitForTimeout(500);
+    expect(reads).not.toContain(r.x1.reference);
+    await ref.hover();
+    await shows(page, r.x1, "a node in the other project");
+    expect(reads.filter((x) => x === r.x1.reference).length).toBeGreaterThanOrEqual(1);
+    await popover(page).getByTestId("node-popover-open").click();
+    await expect(page).toHaveURL(new RegExp(`/projects/${px}\\?(.*&)?focus=${r.x1.number}(&|$)`));
+    await expect(page.getByTestId("node-title")).toHaveText("a node in the other project");
+  });
+
+  test("another project's popover says it is reading while it reads, and that it couldn't when the read fails", async ({ page }) => {
+    const reads = readsOf(page);
+    // The read of x1 is held, then failed, every time it is asked.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route("**/skift.v1.GraphService/GetNode", async (route) => {
+      const body = route.request().postDataBuffer();
+      const req = body ? fromBinary(GetNodeRequestSchema, new Uint8Array(body)) : undefined;
+      if (req?.node !== r.x1.reference) return route.continue();
+      await held;
+      return route.abort();
+    });
+    await focus(page, r.src);
+    await link(page.getByTestId("node-body"), r.x1.reference).hover();
+    await expect(popover(page).getByTestId("node-popover-status")).toHaveText(`Reading ${r.x1.reference}…`);
+    // Open is offered while it reads.
+    await expect(popover(page).getByTestId("node-popover-open")).toBeVisible();
+    release();
+    // After the read's one retry.
+    await expect(popover(page).getByTestId("node-popover-status")).toHaveText(`Couldn't read ${r.x1.reference}.`, { timeout: 10_000 });
+    await expect(popover(page).getByTestId("node-popover-open")).toBeVisible();
+    // Round 2, L9: one read and its one retry, no more.
+    await page.waitForTimeout(500);
+    expect(reads.filter((x) => x === r.x1.reference)).toHaveLength(2);
+  });
+
+  // Round 1 of console#143's audit, L2: a node that doesn't exist isn't
+  // retried.
+  test("another project's missing node says it couldn't be read at once, not after retries", async ({ page }) => {
+    const reads = readsOf(page);
+    await focus(page, r.src);
+    await link(page.getByTestId("node-body"), `${px}#${missing}`).hover();
+    await expect(popover(page).getByTestId("node-popover-status")).toHaveText(`Couldn't read ${px}#${missing}.`, { timeout: 3_000 });
+    expect(reads.filter((x) => x === `${px}#${missing}`)).toHaveLength(1);
+  });
+
+  test("No popover for the node already focused", async ({ page }) => {
+    await focus(page, r.src, "&nodeTab=comments");
+    const self = link(page.getByTestId("comment-body"), `#${r.src.number}`);
+    await expect(self).toHaveAttribute("aria-current", "page");
+    await self.hover();
+    await page.waitForTimeout(800);
+    await expect(popover(page)).toHaveCount(0);
+    // The other link in the same comment does open one.
+    await link(page.getByTestId("comment-body"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+  });
+
+  test("a quick pass of the pointer over a link opens nothing", async ({ page }) => {
+    await focus(page, r.src);
+    const box = (await link(page.getByTestId("node-body"), `#${r.t1.number}`).boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(100);
+    // Away to the page's corner, over no link: a spot just below this one
+    // may hold another link, whose own popover would open.
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(600);
+    await expect(popover(page)).toHaveCount(0);
+    // Resting on it for the pause does.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await shows(page, r.t1, "the popover's target");
   });
 });

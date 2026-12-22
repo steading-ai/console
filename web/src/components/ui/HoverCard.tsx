@@ -76,6 +76,24 @@ export function noteRest(): void {
 // With `keepPinch`, a pinch (a wheel with ctrlKey) over the open popover
 // doesn't zoom the page: for a popover floating over a canvas that zooms on
 // a pinch itself (console#119).
+//
+// With `closeOnScroll`, a scroll anywhere but inside the popover closes it:
+// it is placed once, at a fixed position, so an anchor in a scrolling list
+// (the side panel's reference links, console#143) would leave it behind.
+//
+// Escape closes an open popover, however it opened, and the Escape goes
+// no further: with a popover open, Escape dismisses it and nothing behind
+// it (WCAG 1.4.13). Like a close signal, it stays shut until the pointer
+// leaves and comes back, or focus does. Two Escapes it leaves alone: one
+// that ends an IME composition, and one for an open control elsewhere with
+// focus in it that handles Escape itself, which closes that control first:
+// an expanded combobox (the project switcher, a facet's dropdown), or
+// anything marked data-escape-first (an open nav flyout). A disclosure
+// toggle (a section's fold) is expanded too, but has no Escape of its own:
+// Escape closes the popover with focus on one.
+// Controls that handle Escape themselves while open (above).
+const ESCAPE_FIRST = '[role="combobox"][aria-expanded="true"], [data-escape-first]';
+
 export function HoverCard({
   children,
   card,
@@ -85,6 +103,7 @@ export function HoverCard({
   moving = false,
   disabled = false,
   keepPinch = false,
+  closeOnScroll = false,
   className,
 }: {
   children: ReactNode;
@@ -95,6 +114,7 @@ export function HoverCard({
   moving?: boolean;
   disabled?: boolean;
   keepPinch?: boolean;
+  closeOnScroll?: boolean;
   className?: string;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -165,6 +185,46 @@ export function HoverCard({
     el.addEventListener("wheel", keep, { passive: false });
     return () => el.removeEventListener("wheel", keep);
   }, [open, keepPinch]);
+  // Closes at once, and drops any open that was due: a close signal, an
+  // Escape, a scroll.
+  const dismiss = () => {
+    window.clearTimeout(timer.current);
+    wanted.current = false;
+    deferred.current = false;
+    setOpen(false);
+  };
+  // Escape, while open: on the window, in capture, so it is seen wherever
+  // focus is (a popover opened by hover leaves it elsewhere), and stopped
+  // there, before the page's own Escape handlers.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      // An IME composition's Escape: WebKit ends the composition before
+      // the keydown, which then carries only keyCode 229.
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      // Focus in an open control elsewhere that handles Escape itself:
+      // its Escape closes that first, and the next one this popover
+      // (console#143's audits, L6 and M4).
+      const active = document.activeElement;
+      const own = active && (anchor.current?.contains(active) || popover.current?.contains(active));
+      if (!own && active?.closest(ESCAPE_FIRST)) return;
+      e.stopPropagation();
+      dismiss();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [open]);
+  // A scroll, while open, with closeOnScroll: scroll events don't bubble,
+  // so in capture on the document, which sees every scroller's.
+  useEffect(() => {
+    if (!open || !closeOnScroll) return;
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && popover.current?.contains(e.target)) return;
+      dismiss();
+    };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", onScroll, { capture: true });
+  }, [open, closeOnScroll]);
   const enter = (e: MouseEvent) => {
     if (nearRest(e)) return;
     show();
@@ -183,10 +243,7 @@ export function HoverCard({
   useEffect(() => {
     if (Object.is(closeKeyRef.current, closeKey)) return;
     closeKeyRef.current = closeKey;
-    window.clearTimeout(timer.current);
-    wanted.current = false;
-    deferred.current = false;
-    setOpen(false);
+    dismiss();
   }, [closeKey]);
   // Disabled: close at once, and drop any open that was due.
   useEffect(() => {

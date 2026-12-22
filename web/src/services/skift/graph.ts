@@ -272,7 +272,10 @@ export function useNodeTexts(project: string, graphNodes: readonly Node[] | unde
 // hovered, never for every node in the graph. Pass no reference to read
 // nothing. The stream invalidates it with its project's events (watch.ts),
 // so the panel keeps up with the canvas.
-export function useNodeDetail(reference: string | undefined) {
+// `retry` overrides the client's default for this reader only (the cache
+// entry is shared): the reference popover gives up at once on a node that
+// doesn't exist (console#143).
+export function useNodeDetail(reference: string | undefined, { retry }: { retry?: (failures: number, error: Error) => boolean } = {}) {
   const { skift } = useTransports();
   return useQuery({
     ...createQueryOptions(
@@ -281,6 +284,7 @@ export function useNodeDetail(reference: string | undefined) {
       { transport: skift },
     ),
     enabled: !!reference,
+    ...(retry ? { retry } : {}),
   });
 }
 
