@@ -29,21 +29,29 @@ export interface RefScope {
 // org is the ULID skift reads as an organization, or a name: any run of
 // letters, digits and hyphens. A slug is skift's: lowercase letters,
 // digits and hyphens.
-const TOKEN = /(?:([A-Za-z0-9][A-Za-z0-9-]*)\/)?(?:([a-z0-9](?:[a-z0-9-]*[a-z0-9])?))?#([0-9]+)/g;
+// It starts only where nothing glues it to what comes before: not after a
+// character that would make it part of a longer word, path, URL or entity
+// ("abc#7" read as one word, "x/y#7", "&#39;", "a.b#7", "_#7"). The one
+// exception is a "-" or "/" right after another reference: "#7-#9",
+// "#7/#8" and "console#7/console#8" name both. The boundary is in the
+// pattern itself, so a long word is tried once, from its start, rather
+// than from every letter in it (console#141's audit, M1).
+const TOKEN =
+  /(?:(?<![A-Za-z0-9_\-/.&#@:=?])|(?<=#[0-9]+[-/]))(?:([A-Za-z0-9][A-Za-z0-9-]*)\/)?(?:([a-z0-9](?:[a-z0-9-]*[a-z0-9])?))?#([0-9]+)/g;
 
-// What may come right before a reference: anything but a character that
-// would make it part of a longer word, path, URL or entity ("abc#7" read
-// as one word, "x/y#7", "&#39;", "a.b#7", "_#7").
-const GLUED_BEFORE = /[A-Za-z0-9_\-/.&#@:=?]/;
 // What may not come right after its number: more of a word ("#7a", "#7_"),
-// or a decimal ("#1.5").
-const GLUED_AFTER = /^(?:[A-Za-z0-9_]|\.[0-9])/;
+// or a decimal ("#1.5"). Sticky: tested at the token's end.
+const GLUED_AFTER = /[A-Za-z0-9_]|\.[0-9]/y;
 
 // A pull request's number is not a node's: a bare "#n" right after "PR"
-// or "pull request", or any number of a list right after them ("PRs #115,
-// #116 and #117"), stays text. Matched against the text before the "#".
-// A list continues with commas, "and", "or", "&" or "/" between numbers.
-const PR_BEFORE = /(?:^|[^A-Za-z0-9_])(?:prs?|pull\s+requests?)\s*(?:#[0-9]+\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+|&\s*|\/\s*))*$/i;
+// or "pull request", with or without a colon ("PR: #117"), or any number
+// of a list right after them ("PRs #115, #116 and #117"), stays text.
+// Matched against the text before the "#". A list continues with commas,
+// "and", "or", "&", "/" or a dash between numbers ("PRs #115–#116").
+const PR_BEFORE = /(?:^|[^A-Za-z0-9_])(?:prs?|pull\s+requests?)\s*:?\s*(?:#[0-9]+\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+|[&/\-–—]\s*))*$/i;
+// How far back PR_BEFORE looks: a PR word and a list of numbers fit well
+// inside, and a long text isn't searched again for every reference in it.
+const PR_REACH = 200;
 
 // findNodeRefs lists the references in `text` that `scope` lets name a
 // node, in order. `before` is the text that precedes `text` where it is
@@ -59,18 +67,17 @@ export function findNodeRefs(text: string, scope: RefScope, before = ""): NodeRe
     const [token, org, slug, digits] = m;
     const start = m.index;
     const end = start + token.length;
-    // A token starting inside a glued word is no reference: "abc#7" when
-    // abc isn't a slug the scope lists still starts at "a", so "#7" must
-    // not be retried on its own (it is glued to "c").
-    if (start > 0 && GLUED_BEFORE.test(whole[start - 1])) continue;
-    if (GLUED_AFTER.test(whole.slice(end))) continue;
+    // "abc#7" when abc isn't a slug the scope lists is skipped whole
+    // below: TOKEN's boundary keeps "#7" from being retried on its own.
+    GLUED_AFTER.lastIndex = end;
+    if (GLUED_AFTER.test(whole)) continue;
     const number = Number(digits);
     if (!Number.isSafeInteger(number) || number < 1) continue;
-    if (org !== undefined) {
-      if (!slug || !scope.org || org.toLowerCase() !== scope.org.toLowerCase()) continue;
-    } else if (slug !== undefined) {
-      if (slug !== scope.slug && !scope.projects?.has(slug)) continue;
-    } else if (PR_BEFORE.test(whole.slice(0, start))) continue;
+    // An org is compared exactly, as skift compares it. And whichever
+    // form names a project, it must be one the console lists.
+    if (org !== undefined && (!slug || org !== scope.org)) continue;
+    if (slug !== undefined && slug !== scope.slug && !scope.projects?.has(slug)) continue;
+    if (slug === undefined && PR_BEFORE.test(whole.slice(Math.max(0, start - PR_REACH), start))) continue;
     out.push({ start: start - offset, end: end - offset, slug: slug ?? scope.slug, number });
   }
   return out;

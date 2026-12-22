@@ -64,6 +64,16 @@ describe("Markdown's node references (console#141)", () => {
     expect(html("a PR\n\n#7")).toBe('<p>a PR</p>\n<p><ref to="console#7">#7</ref></p>');
   });
 
+  it("leaves a reference whose # is escaped, or a character reference, as text", () => {
+    expect(html("\\#7 is literal")).toBe("<p>#7 is literal</p>");
+    expect(html("&#35;7 and &#x23;8 and &num;9")).toBe("<p>#7 and #8 and #9</p>");
+    // An escape or reference elsewhere in the text doesn't stop one that isn't.
+    expect(html("\\* then #7, &amp; #8, &#128512; #9")).toBe(
+      '<p>* then <ref to="console#7">#7</ref>, &amp; <ref to="console#8">#8</ref>, 😀 <ref to="console#9">#9</ref></p>',
+    );
+    expect(html("\\#7 but #8")).toBe('<p>#7 but <ref to="console#8">#8</ref></p>');
+  });
+
   it("renders as before without nodeRefs", () => {
     expect(html("Blocked by #7, see `console#20`", null)).toBe("<p>Blocked by #7, see <code>console#20</code></p>");
   });

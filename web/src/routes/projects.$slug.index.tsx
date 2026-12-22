@@ -53,7 +53,7 @@ import { CommentList } from "@/components/graph/CommentList";
 import { PanelFrame, usePanelWidth } from "@/components/graph/PanelFrame";
 import { PanelTabs, parsePanelTab, tabId, tabPanelId, type PanelTab } from "@/components/graph/PanelTabs";
 import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
-import { RefText, useMarkdownRefs, type RefLinker } from "@/components/graph/RefLinks";
+import { RefText, markdownRefs, type RefLinker } from "@/components/graph/RefLinks";
 import type { NodeRefMatch } from "@/domain/nodeRefs";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { nodeTextsScope, useNodeDetail, useNodeTexts, useProjectGraph, useProjects } from "@/services/skift/graph";
@@ -832,6 +832,7 @@ function ProjectPage() {
                 tab={search.nodeTab}
                 onTab={setTab}
                 onLabel={filterByLabel}
+                beforeLeave={flushText}
                 top={open ? searchHead + DIVIDER : 0}
               />
             ) : (
@@ -1378,8 +1379,9 @@ function StreamState() {
 // "<org>/slug#7" one in the node's own organization (skift's reads name it
 // by id). A plain click on one of this project's focuses it as any focus
 // does (onFocus, so focusNumber); one of another project's opens that
-// project's page with it focused.
-function useRefLinker(graph: ProjectGraph, node: Node, onFocus: (id: string) => void): RefLinker {
+// project's page with it focused, once pending search text is written
+// (beforeLeave), as a focus writes it.
+function useRefLinker(graph: ProjectGraph, node: Node, onFocus: (id: string) => void, beforeLeave: () => Promise<void>): RefLinker {
   const { slug } = Route.useParams();
   const search = Route.useSearch();
   const router = useRouter();
@@ -1411,7 +1413,7 @@ function useRefLinker(graph: ProjectGraph, node: Node, onFocus: (id: string) => 
         href: router.buildLocation(location).href,
         title: `${to}#${number}`,
         current: false,
-        go: () => void router.navigate(location),
+        go: () => void beforeLeave().then(() => router.navigate(location)),
       };
     },
   };
@@ -1426,12 +1428,15 @@ function FocusPanel({
   tab,
   onTab,
   onLabel,
+  beforeLeave,
   top = 0,
 }: {
   graph: ProjectGraph;
   node: Node;
   chain: string[];
   onFocus: (id: string | undefined) => void;
+  // Writes pending search text, before a reference leaves the page.
+  beforeLeave: () => Promise<void>;
   search?: PanelSearch;
   tab?: PanelTab;
   onTab: (tab: PanelTab, picked?: boolean) => void;
@@ -1463,8 +1468,8 @@ function FocusPanel({
   // header renders at once and the rest fills in.
   const detail = useNodeDetail(node.reference);
   const full = detail.data?.node ?? node;
-  const refs = useRefLinker(graph, node, onFocus);
-  const mdRefs = useMarkdownRefs(refs);
+  const refs = useRefLinker(graph, node, onFocus, beforeLeave);
+  const mdRefs = markdownRefs(refs);
   const created = toMs(full.createdAt);
   const result = state === "done" ? detail.data?.result?.body : undefined;
   // The tabs this node has: Result once done (shown while its details load,

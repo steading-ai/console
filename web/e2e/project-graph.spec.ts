@@ -9363,7 +9363,7 @@ test.describe("panel footer", () => {
 test.describe("node references link to their node (console#141)", () => {
   const rp = `${slug}-refs`;
   const rx = `${slug}-refs-x`;
-  const r = {} as Record<"t1" | "t2" | "t3" | "src" | "done" | "x1", Filed>;
+  const r = {} as Record<"t1" | "t2" | "t3" | "src" | "done" | "held" | "x1", Filed>;
   // A number no node in rp has: the project holds six.
   const missing = 9999;
   test.beforeAll(() => {
@@ -9384,6 +9384,8 @@ test.describe("node references link to their node (console#141)", () => {
     skift(["update", r.src.reference, "--body", body, "-p", rp]);
     skift(["comment", r.src.reference, `see #${r.t2.number} for the rest; this is #${r.src.number} itself`, "-p", rp]);
     skift(["complete", r.done.reference, "--result", `Merged as PR #${r.t3.number}, fixing #${r.t2.number}.`, "-p", rp]);
+    r.held = create("a held node", undefined, rp);
+    skift(["hold", r.held.reference, "--reason", `parked until #${r.t1.number} lands`, "-p", rp]);
   });
 
   const focus = async (page: Page, n: Filed, extra = "", project = rp) => {
@@ -9465,6 +9467,39 @@ test.describe("node references link to their node (console#141)", () => {
     const result = page.getByTestId("node-result");
     await expect(result).toHaveText(`Merged as PR #${r.t3.number}, fixing #${r.t2.number}.`);
     expect(await links(result).allTextContents()).toEqual([`#${r.t2.number}`]);
+    const href = await link(result, `#${r.t2.number}`).evaluate((a) => new URL((a as HTMLAnchorElement).href));
+    expect([href.pathname, href.searchParams.get("focus")]).toEqual([`/projects/${rp}`, String(r.t2.number)]);
+  });
+
+  test("a hold's reason links its references too", async ({ page }) => {
+    await focus(page, r.held);
+    await follow(page, link(page.getByTestId("node-hold"), `#${r.t1.number}`), r.t1, "the first target", { n: r.held, title: "a held node" });
+  });
+
+  test("in filter mode, a reference's href is the address its click goes to, the search kept, one history entry on", async ({ page }) => {
+    await focus(page, r.src, "&filter=1&q=follows");
+    const ref = link(page.getByTestId("node-body"), `#${r.t1.number}`);
+    const href = await ref.evaluate((a) => (a as HTMLAnchorElement).href);
+    expect(new URL(href).searchParams.get("q")).toBe("follows");
+    expect(new URL(href).searchParams.get("filter")).toBe("true");
+    const before = await page.evaluate(() => history.length);
+    await ref.click();
+    await focusedIs(page, r.t1, "the first target");
+    expect(page.url()).toBe(href);
+    expect(await page.evaluate(() => history.length)).toBe(before + 1);
+  });
+
+  test("text typed into the search just before a click to another project is kept for Back", async ({ page }) => {
+    await focus(page, r.src, "&filter=1&q=follow");
+    // With a node focused, the search's controls are folded under its toggle.
+    await page.getByTestId("filter-panel").getByRole("button", { name: "Search / filter" }).click();
+    await page.getByTestId("filter-text").fill("follows");
+    await link(page.getByTestId("node-body"), r.x1.reference).click();
+    await focusedIs(page, r.x1, "a node in the other project", rx);
+    await page.goBack();
+    await focusedIs(page, r.src, `follows #${r.t1.number}`);
+    await expect(page).toHaveURL(/[?&]q=follows(&|$)/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("follows");
   });
 
   test("a Cmd/Ctrl-click opens the reference in a new tab and leaves this one where it was", async ({ page, context }) => {

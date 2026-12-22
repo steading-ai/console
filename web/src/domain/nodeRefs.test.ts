@@ -23,7 +23,11 @@ describe("findNodeRefs (console#141)", () => {
 
   it("finds org/slug#7 only in the console's own organization", () => {
     expect(refs(`${ORG}/console#7`)).toEqual([{ text: `${ORG}/console#7`, names: "console#7" }]);
-    expect(refs(`${ORG.toLowerCase()}/musaic#2`)).toEqual([{ text: `${ORG.toLowerCase()}/musaic#2`, names: "musaic#2" }]);
+    expect(refs(`${ORG}/musaic#2`)).toEqual([{ text: `${ORG}/musaic#2`, names: "musaic#2" }]);
+    // Compared exactly, as skift compares it: a lowercased id names no org.
+    none(`${ORG.toLowerCase()}/console#7`);
+    // And the project must be one the console lists, as for slug#7.
+    none(`${ORG}/nope#7`);
     // A GitHub pull request, not a node, and not console#116 either.
     none("steading-ai/console#116");
     none("merged as steading-ai/console#116.");
@@ -48,6 +52,28 @@ describe("findNodeRefs (console#141)", () => {
     none("#1.5");
     none("#0");
     none("x/#7");
+  });
+
+  it("names both references joined by a dash or a slash", () => {
+    expect(refs("#7-#9")).toEqual([
+      { text: "#7", names: "console#7" },
+      { text: "#9", names: "console#9" },
+    ]);
+    expect(refs("#7/#8")).toEqual([
+      { text: "#7", names: "console#7" },
+      { text: "#8", names: "console#8" },
+    ]);
+    expect(refs("console#7/console#8")).toEqual([
+      { text: "console#7", names: "console#7" },
+      { text: "console#8", names: "console#8" },
+    ]);
+    expect(refs("#7–#9")).toEqual([
+      { text: "#7", names: "console#7" },
+      { text: "#9", names: "console#9" },
+    ]);
+    // Only after a reference: a word or a path before the dash still glues.
+    none("x-#7");
+    none("a/#7");
   });
 
   it("never reads a URL's fragment", () => {
@@ -85,6 +111,15 @@ describe("findNodeRefs (console#141)", () => {
       none("PRs #115, #116, and #117");
       none("pull requests #1, #2");
       none("PRs #1 & #2 or #3");
+      none("PRs #115–#116");
+      none("PRs #115-#116");
+      none("PRs #1/#2");
+    });
+
+    it("with a colon after the PR word", () => {
+      none("PR: #117");
+      none("PRs: #1, #2");
+      none("pull request: #3");
     });
 
     it("but a slug makes it skift's, and the rule stops where the list does", () => {
@@ -101,6 +136,22 @@ describe("findNodeRefs (console#141)", () => {
       expect(refs(" #117", scope, "PR")).toEqual([]);
       expect(refs(" #116", scope, "see PRs #115 and")).toEqual([]);
     });
+  });
+
+  // console#141's audit, M1: a long word was tried from every letter in
+  // it, each try running to its end. Well under a frame now, at a size
+  // that took seconds.
+  describe("takes linear time", () => {
+    const quick = (text: string) => {
+      const t0 = performance.now();
+      findNodeRefs(text, scope);
+      return performance.now() - t0;
+    };
+    it("on a long word", () => expect(quick("a".repeat(200_000))).toBeLessThan(100));
+    it("on a long base64-like run", () => expect(quick("QUJDREVGR0hJSktMTU5PUA".repeat(10_000))).toBeLessThan(100));
+    it("on a long hyphenated run", () => expect(quick("a-".repeat(100_000))).toBeLessThan(100));
+    it("on many pull request numbers", () => expect(quick("PR #1 x ".repeat(10_000))).toBeLessThan(250));
+    it("on many references", () => expect(quick("#7 ".repeat(50_000))).toBeLessThan(250));
   });
 
   it("finds every node's own reference in the paper-test workload, whole", () => {

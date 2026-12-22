@@ -1,4 +1,4 @@
-import { useMemo, type MouseEvent, type ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import type { MarkdownNodeRefs } from "@/components/ui/Markdown";
 import { findNodeRefs, type NodeRefMatch, type RefScope } from "@/domain/nodeRefs";
 
@@ -72,10 +72,16 @@ export function RefText({ text, linker }: { text: string; linker: RefLinker }) {
 }
 
 // The same linker as Markdown's nodeRefs, for a body, result or comment.
-export function useMarkdownRefs(linker: RefLinker): MarkdownNodeRefs {
-  const { scope, links } = linker;
-  return useMemo(
-    () => ({ scope, links, render: (to, children) => <RefLink linker={linker} to={to}>{children}</RefLink> }),
-    [scope, links, linker],
-  );
+// Markdown keys its parse on scope and links, which the page keeps stable;
+// render is read afresh on every render.
+export function markdownRefs(linker: RefLinker): MarkdownNodeRefs {
+  return {
+    scope: linker.scope,
+    links: linker.links,
+    render: (to, children) => (
+      <RefLink linker={linker} to={to}>
+        {children}
+      </RefLink>
+    ),
+  };
 }
