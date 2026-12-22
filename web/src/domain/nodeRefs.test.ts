@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findNodeRefs, type RefScope } from "./nodeRefs";
+import { BEFORE_REACH, findNodeRefs, type RefScope } from "./nodeRefs";
 import { workload } from "./testdata/workload";
 
 const ORG = "01M7VXCDNGERFKGPREJXPT78DQ";
@@ -7,7 +7,7 @@ const scope: RefScope = { slug: "console", org: ORG, projects: new Set(["console
 
 // What findNodeRefs found, as the text it covers and the node it names.
 const refs = (text: string, s = scope, before = "") =>
-  findNodeRefs(text, s, before).map((m) => ({ text: text.slice(m.start, m.end), names: `${m.slug}#${m.number}` }));
+  findNodeRefs(text, s, { before }).map((m) => ({ text: text.slice(m.start, m.end), names: `${m.slug}#${m.number}` }));
 const none = (text: string) => expect(refs(text), text).toEqual([]);
 
 describe("findNodeRefs (console#141)", () => {
@@ -76,6 +76,23 @@ describe("findNodeRefs (console#141)", () => {
     none("a/#7");
   });
 
+  // console#141's audit, L9: a "-" or "/" joins only after a reference
+  // found and taken, not after any "#digits".
+  it("doesn't join after a number that named nothing", () => {
+    none("steading-ai/console#116-#117");
+    none("steading-ai/console#115/#116");
+    none("x/y#7/#8");
+    none("https://x.com/a#7/#8");
+    none("abc#7-#9");
+    none("C#7-#8");
+    none("x-#7-#9");
+    none("&#35-#7");
+    none("#0-#8");
+    // Nor after one the caller didn't take.
+    expect(findNodeRefs("#7-#9", scope, { accept: (m) => m.number !== 7 })).toEqual([]);
+    expect(findNodeRefs("#7-#9", scope, { accept: (m) => m.number !== 9 }).map((m) => m.number)).toEqual([7]);
+  });
+
   it("never reads a URL's fragment", () => {
     none("https://x/y#7");
     none("https://example.com/#7");
@@ -93,7 +110,7 @@ describe("findNodeRefs (console#141)", () => {
   });
 
   it("reports ranges into the text, not into what came before it", () => {
-    expect(findNodeRefs("then #7", scope, "first ")).toEqual([{ start: 5, end: 7, slug: "console", number: 7 }]);
+    expect(findNodeRefs("then #7", scope, { before: "first " })).toEqual([{ start: 5, end: 7, slug: "console", number: 7 }]);
   });
 
   it("reads what came before for the boundary: a reference glued to the text before isn't one", () => {
@@ -132,6 +149,21 @@ describe("findNodeRefs (console#141)", () => {
       expect(refs("SPR #3")).toEqual([{ text: "#3", names: "console#3" }]);
     });
 
+    // console#141's audit, L10: however long the list, and wherever the
+    // look-back window falls.
+    it("through a list longer than the look-back", () => {
+      const list = Array.from({ length: 60 }, (_, i) => `#${101 + i}`).join(", ");
+      none(`PRs ${list}`);
+      expect(refs(`PRs ${list} close #7`)).toEqual([{ text: "#7", names: "console#7" }]);
+    });
+
+    it("not when the look-back window cuts a longer word down to PR", () => {
+      for (let k = 25; k <= 40; k++) {
+        const text = `SUPR #10, ${"#100, ".repeat(k)}#7`;
+        expect(refs(text).length, `k=${k}`).toBe(k + 2);
+      }
+    });
+
     it("across what came before (formatting splitting the text)", () => {
       expect(refs(" #117", scope, "PR")).toEqual([]);
       expect(refs(" #116", scope, "see PRs #115 and")).toEqual([]);
@@ -152,6 +184,15 @@ describe("findNodeRefs (console#141)", () => {
     it("on a long hyphenated run", () => expect(quick("a-".repeat(100_000))).toBeLessThan(100));
     it("on many pull request numbers", () => expect(quick("PR #1 x ".repeat(10_000))).toBeLessThan(250));
     it("on many references", () => expect(quick("#7 ".repeat(50_000))).toBeLessThan(250));
+    // L11: a caller passing a long paragraph's whole text before each piece
+    // pays only for its end.
+    it("on a long text before", () => {
+      const before = "a b ".repeat(250_000);
+      const t0 = performance.now();
+      for (let i = 0; i < 1000; i++) findNodeRefs(" #7", scope, { before });
+      expect(performance.now() - t0).toBeLessThan(250);
+      expect(findNodeRefs(" #7", scope, { before })).toEqual(findNodeRefs(" #7", scope, { before: before.slice(-BEFORE_REACH - 1) }));
+    });
   });
 
   it("finds every node's own reference in the paper-test workload, whole", () => {

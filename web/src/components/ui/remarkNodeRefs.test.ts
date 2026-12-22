@@ -74,6 +74,45 @@ describe("Markdown's node references (console#141)", () => {
     expect(html("\\#7 but #8")).toBe('<p>#7 but <ref to="console#8">#8</ref></p>');
   });
 
+  // console#141's audit, M2: the source and the value still line up past
+  // what the value drops or decodes.
+  describe("an escape stays text wherever it falls in its text", () => {
+    for (const [name, text] of [
+      ["on a list item's continuation line", "- item\n  cont \\#1"],
+      ["on a blockquote's continuation line", "> quote\n> line \\#1"],
+      ["on a nested blockquote's", "> > quote\n> > line \\#1"],
+      ["after a line's trailing space", "a \nb \\#7"],
+      ["after &amp;", "&amp; then \\#1"],
+      ["after &#38;", "&#38; then \\#1"],
+      ["after a named reference of two units", "&Afr;&#35;7"],
+      ["after a named reference of two characters", "&fjlig; \\#7"],
+      ["after an out-of-range numeric reference", "&#1114112; \\#7"],
+      ["after a literal &", "a & b \\#7"],
+      ["after an & that names nothing", "&foo; \\#7"],
+    ] as const)
+      it(name, () => expect(html(text)).not.toContain("<ref"));
+
+    it("and what isn't escaped there still links", () => {
+      expect(html("- item\n  cont #1")).toContain('<ref to="console#1">#1</ref>');
+      expect(html("> quote\n> line #1")).toContain('<ref to="console#1">#1</ref>');
+      expect(html("&amp; then #1")).toContain('<ref to="console#1">#1</ref>');
+      expect(html("&fjlig; \\#7 #8")).toContain('<ref to="console#8">#8</ref>');
+    });
+
+    it("and an escaped reference opens no join for the next (L9)", () => {
+      expect(html("\\#7-#9")).not.toContain("<ref");
+    });
+  });
+
+  // console#141's audit, L11: each piece of a long paragraph is given only
+  // the end of the text before it, and the rules that read it still hold.
+  it("reads a long paragraph of many pieces the same way, cut to what each needs", () => {
+    const filler = "*a* b ".repeat(200);
+    expect(html(`${filler}**PR** #117 fixes #7`)).toContain('<strong>PR</strong> #117 fixes <ref to="console#7">#7</ref>');
+    expect(html(`${filler}*PRs* #1, ${"#2, ".repeat(80)}#3`)).not.toContain("<ref");
+    expect(html(`${filler}*SUPR* #10, ${"#100, ".repeat(40)}#7`).match(/<ref /g)).toHaveLength(42);
+  });
+
   it("renders as before without nodeRefs", () => {
     expect(html("Blocked by #7, see `console#20`", null)).toBe("<p>Blocked by #7, see <code>console#20</code></p>");
   });

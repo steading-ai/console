@@ -1,4 +1,4 @@
-import { findNodeRefs, type NodeRefMatch, type RefScope } from "@/domain/nodeRefs";
+import { BEFORE_REACH, findNodeRefs, type NodeRefMatch, type RefScope } from "@/domain/nodeRefs";
 
 // The remark transform behind Markdown's nodeRefs (console#141): node
 // references in a text's prose become links, marked with the reference
@@ -44,39 +44,91 @@ const SKIPPED = new Set(["code", "html", "math", "yaml", "toml"]);
 const textOf = (n: MdNode): string => n.value ?? (n.children ?? []).map(textOf).join("");
 
 const ASCII_PUNCT = /[!-/:-@[-`{-~]/;
-const CHAR_REF = /&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/y;
+const CHAR_REF = /&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|[A-Za-z][A-Za-z0-9]{1,31});/y;
+// What a continuation line's source has before its text that the value
+// drops: a list item's indent, a blockquote's "> ".
+const LINE_PREFIX = /[ \t>]/;
+// The references that decode to "&".
+const AMP = /^&(?:amp|AMP|#0*38|#[xX]0*26);$/;
+
+// How many UTF-16 units a numeric character reference decodes to in the
+// value: by its code point, U+FFFD (one) when out of range.
+const numericWidth = (dec: string | undefined, hex: string | undefined): number => {
+  const code = dec !== undefined ? parseInt(dec, 10) : parseInt(hex!, 16);
+  return code > 0xffff && code <= 0x10ffff ? 2 : 1;
+};
 
 // The indexes in a text node's value of the characters its source wrote
-// as an escape ("\#") or a character reference ("&#35;"), read by
-// walking the value and the source side by side. Where the two stop
-// lining up (a blockquote's "> " inside a paragraph, say), what's left is
-// taken as written.
+// as an escape ("\#") or a character reference ("&#35;"), read by walking
+// the value and the source side by side. A continuation line's prefix and
+// a line's trailing spaces, which the value drops, are stepped over. A
+// named reference decodes to one UTF-16 unit or two ("&amp;", "&Afr;",
+// "&fjlig;"): the walk tries one, then two, and keeps whichever lets the
+// rest line up. Where the two still stop lining up, what's left is taken
+// as written (the user's call on console#141's audit, M2): it links.
 function escapedAt(value: string, source: string): Set<number> {
   const out = new Set<number>();
-  for (let i = 0, j = 0; i < source.length && j < value.length; ) {
-    if (source[i] === "\\" && ASCII_PUNCT.test(source[i + 1] ?? "") && value[j] === source[i + 1]) {
-      out.add(j);
-      i += 2;
-      j += 1;
-      continue;
+  // Positions (i, j) a walk from which was found not to line up to the end.
+  const dead = new Set<number>();
+  const key = (i: number, j: number) => i * (value.length + 1) + j;
+  // Walks from (i, j), adding to `into`; true when both run out together.
+  const walk = (i: number, j: number, into: Set<number>): boolean => {
+    while (i < source.length && j < value.length) {
+      if (source[i] === "\\" && ASCII_PUNCT.test(source[i + 1] ?? "") && value[j] === source[i + 1]) {
+        into.add(j);
+        i += 2;
+        j += 1;
+        continue;
+      }
+      if (source[i] === "&") {
+        CHAR_REF.lastIndex = i;
+        const ref = CHAR_REF.exec(source);
+        // An "&" the value kept is the source's own, unless the reference
+        // is one that decodes to "&".
+        if (ref && !(value[j] === "&" && !AMP.test(ref[0]))) {
+          const [text, dec, hex] = ref;
+          const widths = dec !== undefined || hex !== undefined ? [numericWidth(dec, hex)] : [1, 2];
+          for (const w of widths) {
+            if (j + w > value.length || dead.has(key(i + text.length, j + w))) continue;
+            const rest = new Set<number>();
+            if (walk(i + text.length, j + w, rest)) {
+              for (let k = 0; k < w; k++) into.add(j + k);
+              for (const k of rest) into.add(k);
+              return true;
+            }
+            dead.add(key(i + text.length, j + w));
+          }
+          // Neither lines up to the end: keep the first width's reading
+          // as far as it goes.
+          const w = widths[0];
+          for (let k = 0; k < w; k++) into.add(j + k);
+          i += text.length;
+          j += w;
+          continue;
+        }
+      }
+      if (source[i] === value[j]) {
+        i += 1;
+        j += 1;
+        continue;
+      }
+      // Trailing spaces before a line break, and a continuation line's
+      // prefix after one.
+      if (value[j] === "\n" && (source[i] === " " || source[i] === "\t")) {
+        i += 1;
+        continue;
+      }
+      if (j > 0 && value[j - 1] === "\n" && LINE_PREFIX.test(source[i])) {
+        i += 1;
+        continue;
+      }
+      return false;
     }
-    if (source[i] === value[j]) {
-      i += 1;
-      j += 1;
-      continue;
-    }
-    CHAR_REF.lastIndex = i;
-    const ref = source[i] === "&" && CHAR_REF.exec(source);
-    if (!ref) break;
-    // A numeric reference past the BMP is two UTF-16 units in the value;
-    // a named one is taken as one character.
-    const hex = /^&#[xX]/.test(ref[0]);
-    const code = ref[0].startsWith("&#") ? parseInt(ref[0].slice(hex ? 3 : 2, -1), hex ? 16 : 10) : 0;
-    const width = code > 0xffff ? 2 : 1;
-    for (let k = 0; k < width; k++) out.add(j + k);
-    i += ref[0].length;
-    j += width;
-  }
+    // Trailing spaces the value dropped at the very end.
+    while (i < source.length && /[ \t]/.test(source[i])) i += 1;
+    return i >= source.length && j >= value.length;
+  };
+  walk(0, 0, out);
   return out;
 }
 
@@ -89,18 +141,22 @@ const linkNode = (m: NodeRefMatch, children: MdNode[]): MdNode => ({
 
 export function remarkNodeRefs(opts: NodeRefLinks) {
   let source = "";
-  const find = (text: string, before: string) => findNodeRefs(text, opts.scope, before).filter(opts.links);
-  // The references in a text node, less those whose "#" was escaped.
+  // The references in a text node, less those whose "#" was written as an
+  // escape or a character reference.
   const findInText = (node: MdNode, before: string) => {
     const text = node.value ?? "";
-    const found = find(text, before);
     const from = node.position?.start.offset;
     const to = node.position?.end.offset;
-    if (found.length === 0 || from === undefined || to === undefined) return found;
-    const raw = source.slice(from, to);
-    if (raw === text) return found;
-    const escaped = escapedAt(text, raw);
-    return found.filter((m) => !escaped.has(text.indexOf("#", m.start)));
+    const raw = from !== undefined && to !== undefined ? source.slice(from, to) : text;
+    const escaped = raw === text || !text.includes("#") ? undefined : escapedAt(text, raw);
+    const accept = (m: NodeRefMatch) => opts.links(m) && !escaped?.has(text.indexOf("#", m.start));
+    return findNodeRefs(text, opts.scope, { before, accept });
+  };
+  // Only what findNodeRefs reads of the text before (BEFORE_REACH): a long
+  // paragraph in many pieces isn't read again from its start for each.
+  const extend = (ctx: { before: string }, text: string) => {
+    const next = ctx.before + text;
+    ctx.before = next.length > 2 * BEFORE_REACH ? next.slice(-BEFORE_REACH - 1) : next;
   };
   // The children of one parent, the text before them in their paragraph
   // carried in `ctx` and extended as they are read.
@@ -122,18 +178,18 @@ export function remarkNodeRefs(opts: NodeRefLinks) {
         }
         if (found.length === 0) out.push(child);
         else if (at < text.length) out.push({ type: "text", value: text.slice(at) });
-        ctx.before += text;
+        extend(ctx, text);
       } else if (child.type === "inlineCode") {
         const text = child.value ?? "";
-        const [m] = find(text, ctx.before);
+        const [m] = findNodeRefs(text, opts.scope, { before: ctx.before, accept: opts.links });
         out.push(m && m.start === 0 && m.end === text.length ? linkNode(m, [child]) : child);
-        ctx.before += text;
+        extend(ctx, text);
       } else if (child.type === "break") {
         out.push(child);
-        ctx.before += "\n";
+        extend(ctx, "\n");
       } else if (OPAQUE.has(child.type)) {
         out.push(child);
-        ctx.before += textOf(child);
+        extend(ctx, textOf(child));
       } else if (INLINE_PARENTS.has(child.type)) {
         visit(child, ctx);
         out.push(child);

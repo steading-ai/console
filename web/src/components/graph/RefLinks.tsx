@@ -54,7 +54,7 @@ export function RefLink({ linker, to, children }: { linker: RefLinker; to: { slu
 
 // Plain text (a title, a hold's reason) with its references linked.
 export function RefText({ text, linker }: { text: string; linker: RefLinker }) {
-  const found = findNodeRefs(text, linker.scope).filter(linker.links);
+  const found = findNodeRefs(text, linker.scope, { accept: linker.links });
   if (found.length === 0) return <>{text}</>;
   const out: ReactNode[] = [];
   let at = 0;
@@ -72,8 +72,8 @@ export function RefText({ text, linker }: { text: string; linker: RefLinker }) {
 }
 
 // The same linker as Markdown's nodeRefs, for a body, result or comment.
-// Markdown keys its parse on scope and links, which the page keeps stable;
-// render is read afresh on every render.
+// Markdown keys its plugins on scope and links, which the page keeps
+// stable; render is read afresh on every render.
 export function markdownRefs(linker: RefLinker): MarkdownNodeRefs {
   return {
     scope: linker.scope,
