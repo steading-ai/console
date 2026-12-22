@@ -9856,6 +9856,32 @@ test.describe("a node reference's link shows the node's popover (console#143)", 
     await expect(popover(page)).toHaveCount(0);
   });
 
+  // Round 4, L12: an open nav flyout takes Escape first too, with focus in
+  // its panel or on its item.
+  for (const where of ["in its panel", "on its item"] as const) {
+    test(`with a card's popover open, Escape with focus ${where} closes the nav flyout first, then the popover`, async ({ page }) => {
+      await page.goto(`${state.baseURL}/projects/${pp}?isolated=1`);
+      await card(page, r.t1).hover();
+      await shows(page, r.t1, "the popover's target");
+      const item = page.getByTestId("sidebar").getByRole("link", { name: "Projects", exact: true });
+      const flyout = page.getByTestId("nav-flyout");
+      await item.focus();
+      await page.keyboard.press("ArrowRight");
+      await expect(flyout).toBeVisible();
+      await expect(flyout.getByRole("link").first()).toBeFocused();
+      if (where === "on its item") {
+        await page.keyboard.press("Shift+Tab");
+        await expect(item).toBeFocused();
+        await expect(flyout).toBeVisible();
+      }
+      await page.keyboard.press("Escape");
+      await expect(flyout).toHaveCount(0);
+      await expect(popover(page)).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(popover(page)).toHaveCount(0);
+    });
+  }
+
   // Round 2, L6: an open control with focus takes Escape first.
   test("with a card's popover open, Escape in the open project switcher closes the switcher first, then the popover", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${pp}?isolated=1`);

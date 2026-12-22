@@ -184,10 +184,11 @@ function holdsAny(data: Cached | undefined, nodes: ReadonlySet<string>): boolean
 //   invalidated by any project's events, a node whose read fails would be
 //   read again, retries and all, for every change anywhere in the org, and
 //   its failure would never settle (console#140). With no graph cached for
-//   the slug (a run page's node, another project's node in a reference's
-//   popover, console#143), its project is the one the cached project list
-//   gives that slug. With neither, it still can't be told, and is
-//   invalidated as before.
+//   the slug, or an empty one, its project is the one the cached project
+//   list gives that slug: always cached beside a reference's popover of
+//   another project's node (console#143); elsewhere, as on a run page,
+//   only if something read it this session. With neither, it still can't
+//   be told, and is invalidated as before.
 // - ListNodes, GetProject, ListProjects: all of them; they are cheap and
 //   rarely on screen.
 // - The project graph: those in the event's project, or whose project is
