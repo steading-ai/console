@@ -9992,7 +9992,9 @@ test.describe("a node reference's link shows the node's popover (console#143)", 
     const box = (await link(page.getByTestId("node-body"), `#${r.t1.number}`).boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.waitForTimeout(100);
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height + 80);
+    // Away to the page's corner, over no link: a spot just below this one
+    // may hold another link, whose own popover would open.
+    await page.mouse.move(0, 0);
     await page.waitForTimeout(600);
     await expect(popover(page)).toHaveCount(0);
     // Resting on it for the pause does.
