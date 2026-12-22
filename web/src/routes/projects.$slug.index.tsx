@@ -54,6 +54,8 @@ import { PanelFrame, usePanelWidth } from "@/components/graph/PanelFrame";
 import { PanelTabs, parsePanelTab, tabId, tabPanelId, type PanelTab } from "@/components/graph/PanelTabs";
 import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
 import { RefText, markdownRefs, type RefLinker } from "@/components/graph/RefLinks";
+import { OtherProjectSummary } from "@/components/graph/RefPopover";
+import { NodeSummary } from "@/components/graph/NodeSummary";
 import type { NodeRefMatch } from "@/domain/nodeRefs";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { nodeTextsScope, useNodeDetail, useNodeTexts, useProjectGraph, useProjects } from "@/services/skift/graph";
@@ -1401,19 +1403,30 @@ function useRefLinker(graph: ProjectGraph, node: Node, onFocus: (id: string) => 
     target: ({ slug: to, number }) => {
       if (to === slug) {
         const target = byNumber.get(number);
+        const current = search.focus === number;
+        const go = () => target && onFocus(target.id);
         return {
           href: router.buildLocation({ to: "/projects/$slug", params: { slug }, search: focusSearch(search, number) }).href,
           title: target?.title ?? `${slug}#${number}`,
-          current: search.focus === number,
-          go: () => target && onFocus(target.id),
+          current,
+          go,
+          // Its card's popover, from the graph's own read: hovering fetches
+          // nothing (console#143). None for the focused node itself.
+          card:
+            target && !current ? (
+              <NodeSummary node={target} state={nodeState(target)} children={childCount(graph, target.id)} onOpen={go} />
+            ) : undefined,
         };
       }
       const location = { to: "/projects/$slug", params: { slug: to }, search: { focus: number } } as const;
+      const go = () => void beforeLeave().then(() => router.navigate(location));
       return {
         href: router.buildLocation(location).href,
         title: `${to}#${number}`,
         current: false,
-        go: () => void beforeLeave().then(() => router.navigate(location)),
+        go,
+        // Read only once its popover opens (console#143).
+        card: <OtherProjectSummary reference={`${to}#${number}`} onOpen={go} />,
       };
     },
   };
