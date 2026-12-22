@@ -1,3 +1,4 @@
+import { decodeNamedCharacterReference } from "decode-named-character-reference";
 import { BEFORE_REACH, findNodeRefs, type NodeRefMatch, type RefScope } from "@/domain/nodeRefs";
 
 // The remark transform behind Markdown's nodeRefs (console#141): node
@@ -44,91 +45,70 @@ const SKIPPED = new Set(["code", "html", "math", "yaml", "toml"]);
 const textOf = (n: MdNode): string => n.value ?? (n.children ?? []).map(textOf).join("");
 
 const ASCII_PUNCT = /[!-/:-@[-`{-~]/;
-const CHAR_REF = /&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|[A-Za-z][A-Za-z0-9]{1,31});/y;
+const CHAR_REF = /&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/y;
 // What a continuation line's source has before its text that the value
 // drops: a list item's indent, a blockquote's "> ".
 const LINE_PREFIX = /[ \t>]/;
-// The references that decode to "&".
-const AMP = /^&(?:amp|AMP|#0*38|#[xX]0*26);$/;
 
 // How many UTF-16 units a numeric character reference decodes to in the
-// value: by its code point, U+FFFD (one) when out of range.
+// value: two for a character past the BMP, one otherwise, U+FFFD included
+// (micromark's decoding: anything out of range or a noncharacter is
+// U+FFFD).
 const numericWidth = (dec: string | undefined, hex: string | undefined): number => {
   const code = dec !== undefined ? parseInt(dec, 10) : parseInt(hex!, 16);
-  return code > 0xffff && code <= 0x10ffff ? 2 : 1;
+  return code > 0xffff && code <= 0x10ffff && (code & 0xffff) < 0xfffe ? 2 : 1;
 };
 
 // The indexes in a text node's value of the characters its source wrote
-// as an escape ("\#") or a character reference ("&#35;"), read by walking
-// the value and the source side by side. A continuation line's prefix and
-// a line's trailing spaces, which the value drops, are stepped over. A
-// named reference decodes to one UTF-16 unit or two ("&amp;", "&Afr;",
-// "&fjlig;"): the walk tries one, then two, and keeps whichever lets the
-// rest line up. Where the two still stop lining up, what's left is taken
-// as written (the user's call on console#141's audit, M2): it links.
+// as an escape ("\#") or a character reference ("&#35;", "&amp;"), read by
+// walking the value and the source side by side, once. A named reference
+// is decoded as micromark decodes it, so the walk knows exactly what it
+// stands for in the value; one that names nothing is the source's own
+// text. A continuation line's prefix and a line's trailing spaces, which
+// the value drops, are stepped over. Where the two still stop lining up,
+// what's left is taken as written (the user's call on console#141's
+// audit, M2): it links.
 function escapedAt(value: string, source: string): Set<number> {
   const out = new Set<number>();
-  // Positions (i, j) a walk from which was found not to line up to the end.
-  const dead = new Set<number>();
-  const key = (i: number, j: number) => i * (value.length + 1) + j;
-  // Walks from (i, j), adding to `into`; true when both run out together.
-  const walk = (i: number, j: number, into: Set<number>): boolean => {
-    while (i < source.length && j < value.length) {
-      if (source[i] === "\\" && ASCII_PUNCT.test(source[i + 1] ?? "") && value[j] === source[i + 1]) {
-        into.add(j);
-        i += 2;
-        j += 1;
-        continue;
-      }
-      if (source[i] === "&") {
-        CHAR_REF.lastIndex = i;
-        const ref = CHAR_REF.exec(source);
-        // An "&" the value kept is the source's own, unless the reference
-        // is one that decodes to "&".
-        if (ref && !(value[j] === "&" && !AMP.test(ref[0]))) {
-          const [text, dec, hex] = ref;
-          const widths = dec !== undefined || hex !== undefined ? [numericWidth(dec, hex)] : [1, 2];
-          for (const w of widths) {
-            if (j + w > value.length || dead.has(key(i + text.length, j + w))) continue;
-            const rest = new Set<number>();
-            if (walk(i + text.length, j + w, rest)) {
-              for (let k = 0; k < w; k++) into.add(j + k);
-              for (const k of rest) into.add(k);
-              return true;
-            }
-            dead.add(key(i + text.length, j + w));
-          }
-          // Neither lines up to the end: keep the first width's reading
-          // as far as it goes.
-          const w = widths[0];
-          for (let k = 0; k < w; k++) into.add(j + k);
+  for (let i = 0, j = 0; i < source.length && j < value.length; ) {
+    if (source[i] === "\\" && ASCII_PUNCT.test(source[i + 1] ?? "") && value[j] === source[i + 1]) {
+      out.add(j);
+      i += 2;
+      j += 1;
+      continue;
+    }
+    if (source[i] === "&") {
+      CHAR_REF.lastIndex = i;
+      const ref = CHAR_REF.exec(source);
+      if (ref) {
+        const [text, dec, hex, name] = ref;
+        const named = name !== undefined ? decodeNamedCharacterReference(name) : undefined;
+        const width = name === undefined ? numericWidth(dec, hex) : named && value.startsWith(named, j) ? named.length : 0;
+        if (width > 0) {
+          for (let k = 0; k < width; k++) out.add(j + k);
           i += text.length;
-          j += w;
+          j += width;
           continue;
         }
       }
-      if (source[i] === value[j]) {
-        i += 1;
-        j += 1;
-        continue;
-      }
-      // Trailing spaces before a line break, and a continuation line's
-      // prefix after one.
-      if (value[j] === "\n" && (source[i] === " " || source[i] === "\t")) {
-        i += 1;
-        continue;
-      }
-      if (j > 0 && value[j - 1] === "\n" && LINE_PREFIX.test(source[i])) {
-        i += 1;
-        continue;
-      }
-      return false;
     }
-    // Trailing spaces the value dropped at the very end.
-    while (i < source.length && /[ \t]/.test(source[i])) i += 1;
-    return i >= source.length && j >= value.length;
-  };
-  walk(0, 0, out);
+    if (source[i] === value[j]) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    // Trailing spaces before a line break (LF or CRLF), and a continuation
+    // line's prefix after one.
+    if ((value[j] === "\n" || value[j] === "\r") && (source[i] === " " || source[i] === "\t")) {
+      i += 1;
+      continue;
+    }
+    if (j > 0 && value[j - 1] === "\n" && LINE_PREFIX.test(source[i])) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
   return out;
 }
 

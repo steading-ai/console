@@ -99,6 +99,22 @@ describe("Markdown's node references (console#141)", () => {
       expect(html("&fjlig; \\#7 #8")).toContain('<ref to="console#8">#8</ref>');
     });
 
+    it("after a line's trailing space before CRLF", () => expect(html("a \r\nb \\#7")).not.toContain("<ref"));
+
+    // Round 3, M3 and L12: the walk is one pass, whatever the text holds.
+    it("over thousands of character references, without running out of stack", () => {
+      expect(html(`${"&amp; ".repeat(10_000)}\\#7`)).not.toContain("<ref");
+      expect(html(`${"&lt;b&gt; ".repeat(5_000)}#7`)).toContain('<ref to="console#7">#7</ref>');
+    });
+
+    it("over a long run of named references, quickly, lined up or not", () => {
+      for (const text of [`${"&fjlig;".repeat(2_000)}\\#7`, `${"&nbsp;".repeat(2_000)}\\#7 a \r\nb`, `${"&copy;".repeat(2_000)}#7 x\r\n y`]) {
+        const t0 = performance.now();
+        html(text);
+        expect(performance.now() - t0, text.slice(0, 12)).toBeLessThan(150);
+      }
+    });
+
     it("and an escaped reference opens no join for the next (L9)", () => {
       expect(html("\\#7-#9")).not.toContain("<ref");
     });

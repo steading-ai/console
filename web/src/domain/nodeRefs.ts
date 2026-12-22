@@ -90,8 +90,10 @@ export interface FindOptions {
 // node and the caller accepts, in order.
 export function findNodeRefs(text: string, scope: RefScope, { before = "", accept }: FindOptions = {}): NodeRefMatch[] {
   const out: NodeRefMatch[] = [];
-  const cut = before.length > BEFORE_REACH;
-  const kept = cut ? before.slice(-BEFORE_REACH) : before;
+  // Cut to what's read. A cut before is BEFORE_REACH long, so no reference
+  // in text starts within PR_REACH of its start: only an uncut one can put
+  // the window at the start of the text.
+  const kept = before.slice(-BEFORE_REACH);
   const whole = kept + text;
   const offset = kept.length;
   let at = offset;
@@ -128,7 +130,7 @@ export function findNodeRefs(text: string, scope: RefScope, { before = "", accep
       const window = whole.slice(from, start);
       const pr =
         (prEnd >= 0 && PR_NEXT.test(whole.slice(prEnd, start))) ||
-        (from === 0 && !cut ? PR_AT_START : PR_WITHIN).test(from === 0 ? window : whole.slice(from - 1, start));
+        (from === 0 ? PR_AT_START : PR_WITHIN).test(from === 0 ? window : whole.slice(from - 1, start));
       if (pr) {
         prEnd = end;
         continue;

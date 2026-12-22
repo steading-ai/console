@@ -9380,6 +9380,9 @@ test.describe("node references link to their node (console#141)", () => {
       `Waits on ${r.t2.reference}, and see #${r.t1.number}.`,
       `Elsewhere: ${r.x1.reference}.`,
       `Not links: \`skift show #${r.t1.number}\`, steading-ai/console#116, PR #${r.t3.number}, and #${missing}.`,
+      // Escaped, as the writer's "literal" (decoded in the browser, as the
+      // page decodes it).
+      `Escaped: &amp; \\#${r.t2.number} and &fjlig; \\#${r.t1.number}.`,
     ].join("\n\n");
     skift(["update", r.src.reference, "--body", body, "-p", rp]);
     skift(["comment", r.src.reference, `see #${r.t2.number} for the rest; this is #${r.src.number} itself`, "-p", rp]);
@@ -9460,6 +9463,7 @@ test.describe("node references link to their node (console#141)", () => {
     await expect(body).toContainText("steading-ai/console#116");
     await expect(body).toContainText(`PR #${r.t3.number}`);
     await expect(body).toContainText(`#${missing}`);
+    await expect(body).toContainText(`Escaped: & #${r.t2.number} and fj #${r.t1.number}.`);
   });
 
   test("A pull request number is not a node reference, even when the graph holds that number", async ({ page }) => {
