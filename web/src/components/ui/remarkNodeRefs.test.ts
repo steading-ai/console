@@ -1,0 +1,70 @@
+import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { Markdown, type MarkdownNodeRefs } from "./Markdown";
+
+// Markdown with node references (console#141), rendered to HTML: no DOM
+// needed. A reference's link renders as <ref to="slug#7">text</ref>, so
+// the HTML shows exactly which text linked and where to.
+const nodeRefs: MarkdownNodeRefs = {
+  scope: { slug: "console", projects: new Set(["console", "musaic"]) },
+  // Node 404 isn't in the graph: it stays text.
+  links: (m) => !(m.slug === "console" && m.number === 404),
+  render: (ref, children: ReactNode) => createElement("ref", { to: `${ref.slug}#${ref.number}` }, children),
+};
+// The HTML inside the prose wrapper, without the classes Markdown styles
+// its elements with.
+const html = (text: string, refs: MarkdownNodeRefs | null = nodeRefs) =>
+  renderToStaticMarkup(createElement(Markdown, { text, nodeRefs: refs ?? undefined }))
+    .replace(/^<div class="prose-run">/, "")
+    .replace(/<\/div>$/, "")
+    .replace(/<(pre|table|th|td) class="[^"]*"/g, "<$1");
+
+describe("Markdown's node references (console#141)", () => {
+  it("links references in prose, keeping their text as written", () => {
+    expect(html("Blocked by #7 and console#8; see musaic#2.")).toBe(
+      '<p>Blocked by <ref to="console#7">#7</ref> and <ref to="console#8">console#8</ref>; see <ref to="musaic#2">musaic#2</ref>.</p>',
+    );
+  });
+
+  it("links them inside formatting, lists, headings and tables", () => {
+    expect(html("**#7** and _console#8_")).toBe('<p><strong><ref to="console#7">#7</ref></strong> and <em><ref to="console#8">console#8</ref></em></p>');
+    expect(html("- one #1\n- two #2")).toBe('<ul>\n<li>one <ref to="console#1">#1</ref></li>\n<li>two <ref to="console#2">#2</ref></li>\n</ul>');
+    expect(html("## After #3")).toBe('<h2>After <ref to="console#3">#3</ref></h2>');
+    expect(html("| a |\n|---|\n| #4 |")).toContain('<td><ref to="console#4">#4</ref></td>');
+  });
+
+  it("leaves fenced and indented code blocks alone", () => {
+    expect(html("```\nskift show #7\n```")).toBe("<pre><code>skift show #7\n</code></pre>");
+    expect(html("para\n\n    skift show console#7\n")).toBe("<p>para</p>\n<pre><code>skift show console#7\n</code></pre>");
+  });
+
+  it("links an inline code span only when it is one reference and nothing else", () => {
+    expect(html("see `console#20`")).toBe('<p>see <ref to="console#20"><code>console#20</code></ref></p>');
+    expect(html("see `#20`.")).toBe('<p>see <ref to="console#20"><code>#20</code></ref>.</p>');
+    expect(html("run `skift show console#120`")).toBe("<p>run <code>skift show console#120</code></p>");
+  });
+
+  it("leaves an existing link's text and href alone", () => {
+    expect(html("[see #7](https://example.com/x)")).toBe('<p><a href="https://example.com/x" target="_blank" rel="noreferrer" class="text-accent hover:underline">see #7</a></p>');
+    // An autolinked URL whose path ends in a reference is the URL's.
+    expect(html("https://example.com/console#7")).toBe('<p><a href="https://example.com/console#7" target="_blank" rel="noreferrer" class="text-accent hover:underline">https://example.com/console#7</a></p>');
+  });
+
+  it("leaves a reference the caller won't link, and a foreign one, as text", () => {
+    expect(html("gone: #404")).toBe("<p>gone: #404</p>");
+    expect(html("merged as steading-ai/console#116")).toBe("<p>merged as steading-ai/console#116</p>");
+  });
+
+  it("reads a pull request's number across the formatting that splits it", () => {
+    expect(html("**PR** #117")).toBe("<p><strong>PR</strong> #117</p>");
+    expect(html("PR `#117`")).toBe("<p>PR <code>#117</code></p>");
+    expect(html("Merged as PR #117, fixing #118.")).toBe('<p>Merged as PR #117, fixing <ref to="console#118">#118</ref>.</p>');
+    // A new paragraph starts afresh.
+    expect(html("a PR\n\n#7")).toBe('<p>a PR</p>\n<p><ref to="console#7">#7</ref></p>');
+  });
+
+  it("renders as before without nodeRefs", () => {
+    expect(html("Blocked by #7, see `console#20`", null)).toBe("<p>Blocked by #7, see <code>console#20</code></p>");
+  });
+});
