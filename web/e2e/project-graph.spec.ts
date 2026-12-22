@@ -9531,3 +9531,61 @@ test.describe("node references link to their node (console#141)", () => {
     await expect.poll(marks).toContainEqual({ text: `#${r.t1.number}`, in: "node-ref-link", title: true });
   });
 });
+
+// console#142: Markdown's element overrides are made once, so a re-render
+// updates a node's body in place. A graph refresh (a watch event for the
+// project re-renders the side panel) used to replace every code block and
+// table in it, losing the reader's scroll position, and a test measuring
+// one between locating and reading it read a detached element.
+test.describe("a graph refresh leaves a node's body in place (console#142)", () => {
+  const mp = `${slug}-md-stable`;
+  let n: Filed;
+  test.beforeAll(() => {
+    skift(["project", "create", mp, "--slug", mp]);
+    n = create("a body with a code block and a table", undefined, mp);
+    const body = [
+      "Before the code.",
+      "```",
+      `a command long enough to scroll sideways in the panel: ${"--flag ".repeat(30)}`,
+      "```",
+      "| a | b |\n|---|---|\n| 1 | 2 |",
+    ].join("\n\n");
+    skift(["update", n.reference, "--body", body, "-p", mp]);
+  });
+
+  test("A graph refresh leaves a node's body in place: the same code block and table, the code block still scrolled", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${mp}?focus=${n.number}`);
+    await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+    const body = page.getByTestId("node-body");
+    await expect(body.locator("pre")).toBeVisible();
+    await expect(body.locator("table")).toBeVisible();
+    // Scrolled sideways, and both elements kept to compare after.
+    const scrolled = await page.evaluate(() => {
+      const root = document.querySelector('[data-testid="node-body"]')!;
+      const pre = root.querySelector("pre")!;
+      pre.scrollLeft = 60;
+      Object.assign(window, { __pre: pre, __table: root.querySelector("table") });
+      return pre.scrollLeft;
+    });
+    expect(scrolled, "the code block scrolls").toBeGreaterThan(0);
+
+    // Another node filed in the project, waiting on this one: the graph
+    // refreshes, and its card in the neighborhood says it has.
+    const other = create("filed while the body is open", undefined, mp);
+    skift(["link", n.reference, other.reference, "-p", mp]);
+    await expect(card(page, other)).toBeVisible();
+
+    const after = await page.evaluate(() => {
+      const w = window as unknown as { __pre: HTMLElement; __table: HTMLElement };
+      const root = document.querySelector('[data-testid="node-body"]')!;
+      return {
+        preConnected: w.__pre.isConnected,
+        tableConnected: w.__table.isConnected,
+        samePre: root.querySelector("pre") === w.__pre,
+        sameTable: root.querySelector("table") === w.__table,
+        scrollLeft: w.__pre.scrollLeft,
+      };
+    });
+    expect(after).toEqual({ preConnected: true, tableConnected: true, samePre: true, sameTable: true, scrollLeft: scrolled });
+  });
+});
