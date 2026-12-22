@@ -9694,6 +9694,9 @@ test.describe("a node reference's link shows the node's popover (console#143)", 
   // M1: following a link closes its popover, even where the next node's
   // text puts a link in the same place, and nothing reopens under a
   // resting pointer.
+  // The click case closes in headless Chromium even without the fix (the
+  // text under the pointer changes width); the tap test below is the one
+  // that fails without it.
   for (const how of ["Open", "a click on the link"] as const) {
     test(`following a link by ${how} closes its popover, though the next node's link sits in the same place`, async ({ page }) => {
       await focus(page, r.a);
@@ -9706,6 +9709,40 @@ test.describe("a node reference's link shows the node's popover (console#143)", 
       await closed(page);
     });
   }
+
+  // Round 2 of the audit, M3: into another project's node with the same
+  // number, its graph already read, so React keeps the panel and the link
+  // in the same place. Two projects whose first nodes are both #1:
+  //   qa#1 "qa one, see qb#1"; qb#1 "qb one, see #2", its body back to qa#1.
+  test.describe("into another project's node of the same number", () => {
+    const qa = `${slug}-refpop-qa`;
+    const qb = `${slug}-refpop-qb`;
+    const q = {} as Record<"a1" | "b1" | "b2", Filed>;
+    test.beforeAll(() => {
+      skift(["project", "create", qa, "--slug", qa]);
+      skift(["project", "create", qb, "--slug", qb]);
+      q.a1 = create("qa one", undefined, qa);
+      q.b1 = create("qb one", undefined, qb);
+      q.b2 = create("qb two", undefined, qb);
+      skift(["update", q.a1.reference, "--title", `qa one, see ${q.b1.reference}`, "-p", qa]);
+      skift(["update", q.b1.reference, "--title", `qb one, see #${q.b2.number}`, "--body", `Back to ${q.a1.reference}.`, "-p", qb]);
+    });
+
+    test("following by Open closes the popover", async ({ page }) => {
+      expect(q.a1.number).toBe(q.b1.number);
+      await page.goto(`${state.baseURL}/projects/${qb}?focus=${q.b1.number}`);
+      await expect(page.getByTestId("node-detail")).toHaveAttribute("data-loaded", "true");
+      // To qa in the page, so qb's graph stays read.
+      await link(page.getByTestId("node-body"), q.a1.reference).click();
+      await expect(page.getByTestId("node-title")).toHaveText(`qa one, see ${q.b1.reference}`);
+      await link(page.getByTestId("node-title"), q.b1.reference).hover();
+      await shows(page, q.b1, `qb one, see #${q.b2.number}`);
+      await popover(page).getByTestId("node-popover-open").click();
+      await expect(page).toHaveURL(new RegExp(`/projects/${qb}\\?(.*&)?focus=${q.b1.number}(&|$)`));
+      await expect(page.getByTestId("node-title")).toHaveText(`qb one, see #${q.b2.number}`);
+      await closed(page);
+    });
+  });
 
   // M1 on a touch screen: a tap on a link follows it, and no popover is
   // left open over the panel (a touch has no mouseleave to close one).
@@ -9774,6 +9811,24 @@ test.describe("a node reference's link shows the node's popover (console#143)", 
     await expect(page.getByTestId("filter-panel")).toHaveCount(0);
   });
 
+  // Round 2, L6: an open control with focus takes Escape first.
+  test("with a card's popover open, Escape in the open project switcher closes the switcher first, then the popover", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${pp}?isolated=1`);
+    await card(page, r.t1).hover();
+    await shows(page, r.t1, "the popover's target");
+    // The mouse stays on the card; the keyboard opens the switcher.
+    await page.getByRole("heading", { level: 1 }).getByRole("button").focus();
+    await page.keyboard.press("Enter");
+    const box = page.getByRole("combobox", { name: "Switch project" });
+    await expect(box).toBeFocused();
+    await page.keyboard.type("x");
+    await page.keyboard.press("Escape");
+    await expect(box).toHaveCount(0);
+    await expect(popover(page)).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+  });
+
   test("the same from a link in the title, the result and a comment", async ({ page }) => {
     await focus(page, r.src);
     await link(page.getByTestId("node-title"), `#${r.t1.number}`).hover();
@@ -9814,6 +9869,7 @@ test.describe("a node reference's link shows the node's popover (console#143)", 
   });
 
   test("another project's popover says it is reading while it reads, and that it couldn't when the read fails", async ({ page }) => {
+    const reads = readsOf(page);
     // The read of x1 is held, then failed, every time it is asked.
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -9833,6 +9889,9 @@ test.describe("a node reference's link shows the node's popover (console#143)", 
     // After the read's one retry.
     await expect(popover(page).getByTestId("node-popover-status")).toHaveText(`Couldn't read ${r.x1.reference}.`, { timeout: 10_000 });
     await expect(popover(page).getByTestId("node-popover-open")).toBeVisible();
+    // Round 2, L9: one read and its one retry, no more.
+    await page.waitForTimeout(500);
+    expect(reads.filter((x) => x === r.x1.reference)).toHaveLength(2);
   });
 
   // Round 1 of console#143's audit, L2: a node that doesn't exist isn't

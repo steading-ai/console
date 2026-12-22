@@ -34,7 +34,7 @@ export interface RefLinker {
   links: (m: NodeRefMatch) => boolean;
   target: (ref: { slug: string; number: number }) => RefTarget;
   // Changes whenever what the links stand in may change under them (the
-  // focused node): every open popover closes, as the canvas's do when its
+  // focused node, by project and number): every open popover closes, as the canvas's do when its
   // cards move. A link the next node's text puts in the same place is kept
   // by React, popover and all, and would show another node.
   closeKey?: unknown;

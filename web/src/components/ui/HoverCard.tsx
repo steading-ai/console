@@ -84,7 +84,9 @@ export function noteRest(): void {
 // Escape closes an open popover, however it opened, and the Escape goes
 // no further: with a popover open, Escape dismisses it and nothing behind
 // it (WCAG 1.4.13). Like a close signal, it stays shut until the pointer
-// leaves and comes back, or focus does.
+// leaves and comes back, or focus does. Two Escapes it leaves alone: one
+// that ends an IME composition, and one for a control elsewhere that is
+// open with focus in it (aria-expanded), which closes that control first.
 export function HoverCard({
   children,
   card,
@@ -190,7 +192,13 @@ export function HoverCard({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.isComposing) return;
+      // Focus in an open control of its own (a combobox's list, a
+      // dropdown) elsewhere on the page: its Escape closes that first, and
+      // the next one this popover (console#143's second audit, L6).
+      const active = document.activeElement;
+      const own = active && (anchor.current?.contains(active) || popover.current?.contains(active));
+      if (!own && active?.closest('[aria-expanded="true"]')) return;
       e.stopPropagation();
       dismiss();
     };

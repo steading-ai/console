@@ -1401,9 +1401,10 @@ function useRefLinker(graph: ProjectGraph, node: Node, onFocus: (id: string) => 
   return {
     scope,
     links,
-    // The focused node: following a reference closes every open popover
-    // (console#143).
-    closeKey: search.focus,
+    // The focused node, by project and number: following a reference
+    // closes every open popover (console#143), into another project's node
+    // of the same number too.
+    closeKey: `${slug}#${search.focus ?? ""}`,
     target: ({ slug: to, number }) => {
       if (to === slug) {
         const target = byNumber.get(number);
@@ -1411,7 +1412,10 @@ function useRefLinker(graph: ProjectGraph, node: Node, onFocus: (id: string) => 
         const go = () => {
           if (!target) return;
           // The text under the pointer is about to change: what arrives
-          // there opens no popover until the pointer moves (console#143).
+          // there opens no popover until the pointer moves (console#143),
+          // as the canvas does when its cards move. Headless Chromium sends
+          // no mouseenter for text laid out under a still pointer, so no
+          // test shows this; a real browser does send one.
           noteRest();
           onFocus(target.id);
         };
