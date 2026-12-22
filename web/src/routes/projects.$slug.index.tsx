@@ -56,6 +56,7 @@ import { GraphProjectContext, NodeRef } from "@/components/graph/NodeRef";
 import { RefText, markdownRefs, type RefLinker } from "@/components/graph/RefLinks";
 import { OtherProjectSummary } from "@/components/graph/RefPopover";
 import { NodeSummary } from "@/components/graph/NodeSummary";
+import { noteRest } from "@/components/ui/HoverCard";
 import type { NodeRefMatch } from "@/domain/nodeRefs";
 import { CollapsedSections, CollapseToggle, useCollapsed, useFoldedBody } from "@/components/graph/collapse";
 import { nodeTextsScope, useNodeDetail, useNodeTexts, useProjectGraph, useProjects } from "@/services/skift/graph";
@@ -1400,11 +1401,20 @@ function useRefLinker(graph: ProjectGraph, node: Node, onFocus: (id: string) => 
   return {
     scope,
     links,
+    // The focused node: following a reference closes every open popover
+    // (console#143).
+    closeKey: search.focus,
     target: ({ slug: to, number }) => {
       if (to === slug) {
         const target = byNumber.get(number);
         const current = search.focus === number;
-        const go = () => target && onFocus(target.id);
+        const go = () => {
+          if (!target) return;
+          // The text under the pointer is about to change: what arrives
+          // there opens no popover until the pointer moves (console#143).
+          noteRest();
+          onFocus(target.id);
+        };
         return {
           href: router.buildLocation({ to: "/projects/$slug", params: { slug }, search: focusSearch(search, number) }).href,
           title: target?.title ?? `${slug}#${number}`,
@@ -1419,7 +1429,10 @@ function useRefLinker(graph: ProjectGraph, node: Node, onFocus: (id: string) => 
         };
       }
       const location = { to: "/projects/$slug", params: { slug: to }, search: { focus: number } } as const;
-      const go = () => void beforeLeave().then(() => router.navigate(location));
+      const go = () => {
+        noteRest();
+        void beforeLeave().then(() => router.navigate(location));
+      };
       return {
         href: router.buildLocation(location).href,
         title: `${to}#${number}`,

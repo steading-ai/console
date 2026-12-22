@@ -76,6 +76,15 @@ export function noteRest(): void {
 // With `keepPinch`, a pinch (a wheel with ctrlKey) over the open popover
 // doesn't zoom the page: for a popover floating over a canvas that zooms on
 // a pinch itself (console#119).
+//
+// With `closeOnScroll`, a scroll anywhere but inside the popover closes it:
+// it is placed once, at a fixed position, so an anchor in a scrolling list
+// (the side panel's reference links, console#143) would leave it behind.
+//
+// Escape closes an open popover, however it opened, and the Escape goes
+// no further: with a popover open, Escape dismisses it and nothing behind
+// it (WCAG 1.4.13). Like a close signal, it stays shut until the pointer
+// leaves and comes back, or focus does.
 export function HoverCard({
   children,
   card,
@@ -85,6 +94,7 @@ export function HoverCard({
   moving = false,
   disabled = false,
   keepPinch = false,
+  closeOnScroll = false,
   className,
 }: {
   children: ReactNode;
@@ -95,6 +105,7 @@ export function HoverCard({
   moving?: boolean;
   disabled?: boolean;
   keepPinch?: boolean;
+  closeOnScroll?: boolean;
   className?: string;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -165,6 +176,38 @@ export function HoverCard({
     el.addEventListener("wheel", keep, { passive: false });
     return () => el.removeEventListener("wheel", keep);
   }, [open, keepPinch]);
+  // Closes at once, and drops any open that was due: a close signal, an
+  // Escape, a scroll.
+  const dismiss = () => {
+    window.clearTimeout(timer.current);
+    wanted.current = false;
+    deferred.current = false;
+    setOpen(false);
+  };
+  // Escape, while open: on the window, in capture, so it is seen wherever
+  // focus is (a popover opened by hover leaves it elsewhere), and stopped
+  // there, before the page's own Escape handlers.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      dismiss();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [open]);
+  // A scroll, while open, with closeOnScroll: scroll events don't bubble,
+  // so in capture on the document, which sees every scroller's.
+  useEffect(() => {
+    if (!open || !closeOnScroll) return;
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && popover.current?.contains(e.target)) return;
+      dismiss();
+    };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", onScroll, { capture: true });
+  }, [open, closeOnScroll]);
   const enter = (e: MouseEvent) => {
     if (nearRest(e)) return;
     show();
@@ -183,10 +226,7 @@ export function HoverCard({
   useEffect(() => {
     if (Object.is(closeKeyRef.current, closeKey)) return;
     closeKeyRef.current = closeKey;
-    window.clearTimeout(timer.current);
-    wanted.current = false;
-    deferred.current = false;
-    setOpen(false);
+    dismiss();
   }, [closeKey]);
   // Disabled: close at once, and drop any open that was due.
   useEffect(() => {

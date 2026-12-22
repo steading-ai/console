@@ -22,7 +22,8 @@ export interface RefTarget {
   card?: ReactNode;
   // The node is the one already focused: a click changes nothing.
   current: boolean;
-  // Follows the reference in place, on a plain click.
+  // Follows the reference in place, on a plain click or the popover's
+  // Open.
   go: () => void;
 }
 
@@ -32,6 +33,11 @@ export interface RefLinker {
   // its graph holds that number.
   links: (m: NodeRefMatch) => boolean;
   target: (ref: { slug: string; number: number }) => RefTarget;
+  // Changes whenever what the links stand in may change under them (the
+  // focused node): every open popover closes, as the canvas's do when its
+  // cards move. A link the next node's text puts in the same place is kept
+  // by React, popover and all, and would show another node.
+  closeKey?: unknown;
 }
 
 // A click the browser would otherwise follow in this tab: the primary
@@ -46,7 +52,9 @@ export function RefLink({ linker, to, children }: { linker: RefLinker; to: { slu
   const link = (
     <a
       href={t.href}
-      title={t.card ? undefined : t.title}
+      // Empty rather than absent beside a popover: a parent's own title (a
+      // clamped heading's) would show through otherwise.
+      title={t.card ? "" : t.title}
       data-testid="node-ref-link"
       data-node-ref={`${to.slug}#${to.number}`}
       aria-current={t.current ? "page" : undefined}
@@ -62,7 +70,7 @@ export function RefLink({ linker, to, children }: { linker: RefLinker; to: { slu
   );
   if (!t.card) return link;
   return (
-    <HoverCard delay={300} closeDelay={150} card={t.card}>
+    <HoverCard delay={300} closeDelay={150} closeKey={linker.closeKey} closeOnScroll card={t.card}>
       {link}
     </HoverCard>
   );
