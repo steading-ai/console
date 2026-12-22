@@ -97,13 +97,13 @@ function escapedAt(value: string, source: string): Set<number> {
       j += 1;
       continue;
     }
-    // Trailing spaces before a line break (LF or CRLF), and a continuation
-    // line's prefix after one.
+    // Trailing spaces before a line break (LF, CRLF or CR), and a
+    // continuation line's prefix after one.
     if ((value[j] === "\n" || value[j] === "\r") && (source[i] === " " || source[i] === "\t")) {
       i += 1;
       continue;
     }
-    if (j > 0 && value[j - 1] === "\n" && LINE_PREFIX.test(source[i])) {
+    if (j > 0 && (value[j - 1] === "\n" || value[j - 1] === "\r") && LINE_PREFIX.test(source[i])) {
       i += 1;
       continue;
     }

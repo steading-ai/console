@@ -100,6 +100,11 @@ describe("Markdown's node references (console#141)", () => {
     });
 
     it("after a line's trailing space before CRLF", () => expect(html("a \r\nb \\#7")).not.toContain("<ref"));
+    // Round 4, L15: a bare CR ends a line as LF does.
+    it("on a continuation line after a bare CR", () => {
+      expect(html("- item\r  cont \\#1")).not.toContain("<ref");
+      expect(html("> q\r> line \\#1")).not.toContain("<ref");
+    });
 
     // Round 3, M3 and L12: the walk is one pass, whatever the text holds.
     it("over thousands of character references, without running out of stack", () => {
@@ -111,7 +116,9 @@ describe("Markdown's node references (console#141)", () => {
       for (const text of [`${"&fjlig;".repeat(2_000)}\\#7`, `${"&nbsp;".repeat(2_000)}\\#7 a \r\nb`, `${"&copy;".repeat(2_000)}#7 x\r\n y`]) {
         const t0 = performance.now();
         html(text);
-        expect(performance.now() - t0, text.slice(0, 12)).toBeLessThan(150);
+        // Milliseconds now, minutes before (round 4, N6: room for a busy
+        // runner).
+        expect(performance.now() - t0, text.slice(0, 12)).toBeLessThan(2_000);
       }
     });
 

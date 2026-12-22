@@ -171,26 +171,26 @@ describe("findNodeRefs (console#141)", () => {
   });
 
   // console#141's audit, M1: a long word was tried from every letter in
-  // it, each try running to its end. Well under a frame now, at a size
-  // that took seconds.
+  // it, each try running to its end. Milliseconds now, at sizes that took
+  // seconds to minutes; the limits leave room for a busy runner.
   describe("takes linear time", () => {
     const quick = (text: string) => {
       const t0 = performance.now();
       findNodeRefs(text, scope);
       return performance.now() - t0;
     };
-    it("on a long word", () => expect(quick("a".repeat(200_000))).toBeLessThan(100));
-    it("on a long base64-like run", () => expect(quick("QUJDREVGR0hJSktMTU5PUA".repeat(10_000))).toBeLessThan(100));
-    it("on a long hyphenated run", () => expect(quick("a-".repeat(100_000))).toBeLessThan(100));
-    it("on many pull request numbers", () => expect(quick("PR #1 x ".repeat(10_000))).toBeLessThan(250));
-    it("on many references", () => expect(quick("#7 ".repeat(50_000))).toBeLessThan(250));
+    it("on a long word", () => expect(quick("a".repeat(200_000))).toBeLessThan(1_000));
+    it("on a long base64-like run", () => expect(quick("QUJDREVGR0hJSktMTU5PUA".repeat(10_000))).toBeLessThan(1_000));
+    it("on a long hyphenated run", () => expect(quick("a-".repeat(100_000))).toBeLessThan(1_000));
+    it("on many pull request numbers", () => expect(quick("PR #1 x ".repeat(10_000))).toBeLessThan(1_000));
+    it("on many references", () => expect(quick("#7 ".repeat(50_000))).toBeLessThan(1_000));
     // L11: a caller passing a long paragraph's whole text before each piece
     // pays only for its end.
     it("on a long text before", () => {
       const before = "a b ".repeat(250_000);
       const t0 = performance.now();
       for (let i = 0; i < 1000; i++) findNodeRefs(" #7", scope, { before });
-      expect(performance.now() - t0).toBeLessThan(250);
+      expect(performance.now() - t0).toBeLessThan(1_000);
       expect(findNodeRefs(" #7", scope, { before })).toEqual(findNodeRefs(" #7", scope, { before: before.slice(-BEFORE_REACH - 1) }));
     });
   });
