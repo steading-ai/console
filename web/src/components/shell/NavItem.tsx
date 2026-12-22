@@ -175,6 +175,9 @@ export function NavItem({ entry, collapsed, sheet, onNavigate }: { entry: NavEnt
       onPointerLeave={flyout ? (e) => canHover(e) && hide(false) : undefined}
       onKeyDown={flyout ? onWrapKey : undefined}
       onBlur={flyout ? onBlur : undefined}
+      // An open flyout handles Escape itself, on its item and in its panel:
+      // an open popover elsewhere leaves that Escape to it (HoverCard).
+      data-escape-first={flyout && open ? "" : undefined}
     >
       <div className="flex items-center">
         <Link

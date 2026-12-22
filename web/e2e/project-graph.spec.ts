@@ -9811,6 +9811,51 @@ test.describe("a node reference's link shows the node's popover (console#143)", 
     await expect(page.getByTestId("filter-panel")).toHaveCount(0);
   });
 
+  // Round 3, M4: a disclosure toggle is expanded too, but has no Escape of
+  // its own: with focus on one, Escape still closes the popover, and goes
+  // no further.
+  // Clicks a toggle until it is expanded, then puts keyboard focus on it.
+  const expandAndFocus = async (toggle: Locator) => {
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.focus();
+    await expect(toggle).toBeFocused();
+  };
+  test("with focus on an expanded section toggle of the search, Escape closes a card's popover and leaves the search open", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${pp}?filter=1&isolated=1`);
+    await expandAndFocus(page.getByTestId("filter-panel").getByTestId("filter-facets-toggle"));
+    await card(page, r.t1).hover();
+    await shows(page, r.t1, "the popover's target");
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await expect(page.getByTestId("filter-panel")).toBeVisible();
+  });
+
+  test("with focus on an unfolded comment's fold toggle, Escape closes a link's popover in it", async ({ page }) => {
+    await focus(page, r.src, "&nodeTab=comments");
+    await expandAndFocus(page.getByTestId("comment-fold"));
+    await link(page.getByTestId("comment-body"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+  });
+
+  // Round 3, L10 and L11: an IME composition's Escape leaves the popover
+  // open, whether it says so (isComposing) or only by keyCode 229 (WebKit).
+  test("an Escape that ends an IME composition leaves the popover open; the next Escape closes it", async ({ page }) => {
+    await focus(page, r.src);
+    await link(page.getByTestId("node-body"), `#${r.t1.number}`).hover();
+    await shows(page, r.t1, "the popover's target");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await page.evaluate((i) => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...i })), init);
+      await page.waitForTimeout(100);
+      await expect(popover(page), JSON.stringify(init)).toHaveCount(1);
+    }
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+  });
+
   // Round 2, L6: an open control with focus takes Escape first.
   test("with a card's popover open, Escape in the open project switcher closes the switcher first, then the popover", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${pp}?isolated=1`);

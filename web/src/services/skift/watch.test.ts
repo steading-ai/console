@@ -6,6 +6,8 @@ import { WatchEventsResponseSchema, type WatchEventsResponse } from "@/gen/skift
 import { EventSchema } from "@/gen/skift/v1/skift_pb";
 import type { Transport } from "@connectrpc/connect";
 import { ChangeLog, createSkiftWatch, GATE_TIMEOUT_MS, gateTransport, nodesOf, RESUME_GRACE_MS, RESYNC_NOTICE_MS, type SkiftWatchState } from "./watch";
+import { createConnectQueryKey } from "@connectrpc/connect-query";
+import { GraphService, ListProjectsResponseSchema } from "@/gen/skift/v1/service_pb";
 import { nodeKey } from "./queries";
 import { nodeTextsKey, projectGraphKey } from "./graph";
 
@@ -224,12 +226,26 @@ describe("createSkiftWatch", () => {
   // data of its own (console#140), beside the graph of project "slug" (id
   // p1) that holds the node as n1, blocked by n9 in project p2, and
   // slug#2 as n2, which no edge touches; n8, in p2, blocks n3.
-  async function failedNodeFetchesAfter(ev: Ev, withGraph = true, ref = "slug#1"): Promise<number> {
+  // `graph` "empty" caches a graph with no nodes, which names no project;
+  // `listed` caches the project list, which names slug's project, p1.
+  async function failedNodeFetchesAfter(ev: Ev, withGraph: boolean | "empty" = true, ref = "slug#1", listed = false): Promise<number> {
     const client = scriptedClient([{ items: [response("c0"), response("c1", ev)], delays: [0, 30] }]);
     const engine = createSkiftWatch({ client, queryClient });
     engine.start();
     await engine.opened();
-    const graph = withGraph
+    if (listed)
+      queryClient.setQueryData(
+        createConnectQueryKey({ schema: GraphService.method.listProjects, input: { includeArchived: false }, cardinality: "finite" }),
+        create(ListProjectsResponseSchema, {
+          projects: [
+            { id: "p1", slug: "slug" },
+            { id: "p2", slug: "other" },
+          ],
+        }),
+      );
+    const graph = withGraph === "empty"
+      ? observe(queryClient, projectGraphKey("slug"), async () => ({ nodes: [], edges: [] }))
+      : withGraph
       ? observe(queryClient, projectGraphKey("slug"), async () => ({
           nodes: [
             { id: "n1", projectId: "p1", reference: "slug#1" },
@@ -289,8 +305,30 @@ describe("createSkiftWatch", () => {
     expect(await failedNodeFetchesAfter({ id: "e2", node: "n8", project: "p2" }, true, "org/slug#1")).toBe(1);
   });
 
-  it("invalidates a node read that has only failed when no graph is cached for its slug, since its project can't be told", async () => {
+  it("invalidates a node read that has only failed when neither a graph nor the project list knows its slug, since its project can't be told", async () => {
     expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p2" }, false)).toBe(2);
+  });
+
+  // console#143: another project's node in a reference's popover, or a run
+  // page's node, has no graph cached; the project list names its project.
+  it("with no graph cached for its slug, knows a failed node read's project from the project list: another project's event leaves it alone", async () => {
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p2" }, false, "slug#1", true)).toBe(1);
+  });
+
+  it("with no graph cached for its slug, invalidates a failed node read for an event in the project the list names", async () => {
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p1" }, false, "slug#1", true)).toBe(2);
+  });
+
+  it("knows an org-qualified reference's project from the project list by its slug", async () => {
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p2" }, false, "org/slug#1", true)).toBe(1);
+  });
+
+  it("with an empty graph cached for its slug, which names no project, falls back to the project list", async () => {
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p2" }, "empty", "slug#1", true)).toBe(1);
+  });
+
+  it("with an empty graph cached for its slug and no project list, can't tell its project, and invalidates it", async () => {
+    expect(await failedNodeFetchesAfter({ id: "e1", node: "n9", project: "p2" }, "empty", "slug#1", false)).toBe(2);
   });
 
   it("flushes a burst of events as one invalidation", async () => {

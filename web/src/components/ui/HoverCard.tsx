@@ -85,8 +85,15 @@ export function noteRest(): void {
 // no further: with a popover open, Escape dismisses it and nothing behind
 // it (WCAG 1.4.13). Like a close signal, it stays shut until the pointer
 // leaves and comes back, or focus does. Two Escapes it leaves alone: one
-// that ends an IME composition, and one for a control elsewhere that is
-// open with focus in it (aria-expanded), which closes that control first.
+// that ends an IME composition, and one for an open control elsewhere with
+// focus in it that handles Escape itself, which closes that control first:
+// an expanded combobox (the project switcher, a facet's dropdown), or
+// anything marked data-escape-first (an open nav flyout). A disclosure
+// toggle (a section's fold) is expanded too, but has no Escape of its own:
+// Escape closes the popover with focus on one.
+// Controls that handle Escape themselves while open (above).
+const ESCAPE_FIRST = '[role="combobox"][aria-expanded="true"], [data-escape-first]';
+
 export function HoverCard({
   children,
   card,
@@ -192,13 +199,15 @@ export function HoverCard({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
-      // Focus in an open control of its own (a combobox's list, a
-      // dropdown) elsewhere on the page: its Escape closes that first, and
-      // the next one this popover (console#143's second audit, L6).
+      // An IME composition's Escape: WebKit ends the composition before
+      // the keydown, which then carries only keyCode 229.
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      // Focus in an open control elsewhere that handles Escape itself:
+      // its Escape closes that first, and the next one this popover
+      // (console#143's audits, L6 and M4).
       const active = document.activeElement;
       const own = active && (anchor.current?.contains(active) || popover.current?.contains(active));
-      if (!own && active?.closest('[aria-expanded="true"]')) return;
+      if (!own && active?.closest(ESCAPE_FIRST)) return;
       e.stopPropagation();
       dismiss();
     };

@@ -184,7 +184,9 @@ function holdsAny(data: Cached | undefined, nodes: ReadonlySet<string>): boolean
 //   invalidated by any project's events, a node whose read fails would be
 //   read again, retries and all, for every change anywhere in the org, and
 //   its failure would never settle (console#140). With no graph cached for
-//   the slug (usually a run page's node), it still can't be told, and is
+//   the slug (a run page's node, another project's node in a reference's
+//   popover, console#143), its project is the one the cached project list
+//   gives that slug. With neither, it still can't be told, and is
 //   invalidated as before.
 // - ListNodes, GetProject, ListProjects: all of them; they are cheap and
 //   rarely on screen.
@@ -208,6 +210,7 @@ function invalidateFor(
   projects: ReadonlySet<string>,
   nodes: ReadonlySet<string>,
   graph: (slug: string) => Cached | undefined,
+  projectId: (slug: string) => string | undefined,
 ): (query: Query) => boolean {
   const graphProject = (slug: unknown) => (typeof slug === "string" ? projectOf(graph(slug)) : undefined);
   return (query) => {
@@ -215,7 +218,7 @@ function invalidateFor(
     if (isMethod(query, GraphService.method.getProject)) return true;
     if (isMethod(query, GraphService.method.listProjects)) return true;
     if (isMethod(query, GraphService.method.getNode) || isGraphQuery(query, GRAPH_KEY)) {
-      const data = (query.state.data as Cached | undefined) ?? cachedNode(query, graph);
+      const data = (query.state.data as Cached | undefined) ?? cachedNode(query, graph, projectId);
       const project = projectOf(data);
       return project === undefined || projects.has(project) || holdsAny(data, nodes);
     }
@@ -233,9 +236,10 @@ function invalidateFor(
 // touch it (cross-project ones included), so an event naming a neighbor in
 // another project still counts, as it does for a read with data. When the
 // graph is cached but doesn't hold the node (one filed since), just the
-// project. Undefined when no graph is cached for the slug, or for any
-// other query.
-function cachedNode(query: Query, graph: (slug: string) => Cached | undefined): Cached | undefined {
+// project. With no graph cached for the slug (or an empty one), just the
+// project the project list gives the slug. Undefined when neither knows
+// it, or for any other query.
+function cachedNode(query: Query, graph: (slug: string) => Cached | undefined, projectOfSlug: (slug: string) => string | undefined): Cached | undefined {
   if (!isMethod(query, GraphService.method.getNode)) return undefined;
   const input = (query.queryKey[1] as { input?: { node?: unknown } } | undefined)?.input;
   const reference = typeof input?.node === "string" ? input.node : "";
@@ -246,7 +250,10 @@ function cachedNode(query: Query, graph: (slug: string) => Cached | undefined): 
   const slug = reference.slice(0, hash).split("/").pop()!;
   const cached = graph(slug);
   const projectId = cached?.nodes?.[0]?.projectId;
-  if (!cached?.nodes || !projectId) return undefined;
+  if (!cached?.nodes || !projectId) {
+    const listed = projectOfSlug(slug);
+    return listed ? { node: { projectId: listed } } : undefined;
+  }
   const short = `${slug}${reference.slice(hash)}`;
   const id = cached.nodes.find((n) => n.reference === short)?.id;
   if (!id) return { node: { projectId } };
@@ -326,10 +333,21 @@ export function createSkiftWatch({ client, queryClient }: CreateSkiftWatchOption
     return queryClient.getQueryCache().find({ queryKey: [...GRAPH_KEY, slug], exact: true })?.state.data as Cached | undefined;
   }
 
+  // The id of the project a slug names, from any cached project list.
+  function listedProject(slug: string): string | undefined {
+    for (const query of queryClient.getQueryCache().getAll()) {
+      if (!isMethod(query, GraphService.method.listProjects)) continue;
+      const projects = (query.state.data as { projects?: { id?: string; slug?: string }[] } | undefined)?.projects;
+      const id = projects?.find((p) => p.slug === slug)?.id;
+      if (id) return id;
+    }
+    return undefined;
+  }
+
   function flush() {
     flushTimer = undefined;
     if (pendingProjects.size === 0) return;
-    const predicate = invalidateFor(new Set(pendingProjects), new Set(pendingNodes), cachedGraph);
+    const predicate = invalidateFor(new Set(pendingProjects), new Set(pendingNodes), cachedGraph, listedProject);
     pendingProjects.clear();
     pendingNodes.clear();
     invalidate(predicate);
