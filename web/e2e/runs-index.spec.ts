@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
-import { stopByPid, waitForSocket } from "./services";
+import { spawnService, stopByPid, waitForSocket } from "./services";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-feature");
@@ -155,7 +155,7 @@ async function ensureSkiftAlive(): Promise<void> {
   } catch {
     // no matching process — fall through and restart it
   }
-  spawn("skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL], { stdio: ["ignore", "pipe", "pipe"] });
+  spawnService(state.servicesDir, "skift", "skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL]);
   await waitForSocket(state.skiftSocket, 15000);
 }
 
@@ -359,9 +359,7 @@ test.describe.serial("AC5: skift goes unreachable and recovers", () => {
     await expect(card.locator('a[href*="/projects/"]')).toHaveCount(0);
     await expect(skiftDot(page)).toHaveClass(/text-bad/);
 
-    restarted = spawn("skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    restarted = spawnService(state.servicesDir, "skift", "skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL]);
 
     await expect(card).toContainText(`Approve the plan for ${gated[0]}?`, { timeout: 15000 });
     await expect(skiftDot(page)).toHaveClass(/text-ok/, { timeout: 15000 });

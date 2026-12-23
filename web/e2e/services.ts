@@ -4,11 +4,11 @@
 // shared between checkouts: every name is randomised so two `make e2e`
 // invocations on one machine never collide.
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn, type SpawnOptions } from "node:child_process";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -26,6 +26,45 @@ function randomSuffix(): string {
 // cannot start (a spawn `error` event, such as a missing binary) or exits,
 // rather than waiting out the timeout: an `error` event nobody listens for
 // kills the whole Playwright runner before any teardown can run.
+// Where a run's services write their output: service-logs/ in its services
+// folder, one file per service, appended to by every process of it (a
+// restart writes on after the one it replaced).
+export const SERVICE_LOGS = "service-logs";
+
+// spawnService starts a long-lived service (skift serve, mill serve) with
+// its stdout and stderr going to <dir>/service-logs/<name>.log, never a pipe
+// (console#146). A pipe belongs to the process that spawned the service: a
+// spec's restart is spawned from a Playwright worker, which exits after any
+// test fails, and a Go server whose next log line meets that closed pipe
+// dies of SIGPIPE, leaving every spec after it without skift. A pipe nobody
+// reads fills, too, and then blocks the server's writes. The file outlives
+// both, and global teardown copies it out (copyServiceLogs).
+export function spawnService(dir: string, name: string, command: string, args: string[], options: SpawnOptions = {}): ChildProcess {
+  const logs = join(dir, SERVICE_LOGS);
+  mkdirSync(logs, { recursive: true });
+  const out = openSync(join(logs, `${name}.log`), "a");
+  try {
+    return spawn(command, args, { ...options, stdio: ["ignore", out, out] });
+  } finally {
+    // The child has its own copy now.
+    closeSync(out);
+  }
+}
+
+// copyServiceLogs copies a run's service logs out of its services folder,
+// which teardown deletes, to `to` (next to web/test-results), so a failed
+// run's skift and mill output is there to read, and CI's artifact carries
+// it. Best effort: a run that never started its services has none.
+export function copyServiceLogs(dir: string, to: string): void {
+  const from = join(dir, SERVICE_LOGS);
+  if (!existsSync(from)) return;
+  try {
+    cpSync(from, to, { recursive: true });
+  } catch (err) {
+    console.warn(`services: couldn't copy ${from} to ${to}: ${(err as Error).message}`);
+  }
+}
+
 export async function waitForSocket(path: string, timeoutMs: number, child?: ChildProcess): Promise<void> {
   const start = Date.now();
   let failed: Error | undefined;
@@ -547,15 +586,15 @@ export async function startServices(opts: StartOptions = {}): Promise<Services> 
 
     execFileSync(skiftBin, ["migrate", "--database-url", skiftURL]);
 
-    const skift = spawn(skiftBin, ["serve", "--socket", skiftSocket, "--database-url", skiftURL], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const skift = spawnService(dir, "skift", skiftBin, ["serve", "--socket", skiftSocket, "--database-url", skiftURL]);
     await waitForSocket(skiftSocket, 15000, skift);
 
     // mill migrates itself at start (mill serve --help), so no separate
     // migrate step is needed the way skift's is.
     const millLogDir = join(dir, "logs");
-    const mill = spawn(
+    const mill = spawnService(
+      dir,
+      "mill",
       millBin,
       [
         "serve",
@@ -582,7 +621,6 @@ export async function startServices(opts: StartOptions = {}): Promise<Services> 
         "--log-dir",
         millLogDir,
       ],
-      { stdio: ["ignore", "pipe", "pipe"] },
     );
     await waitForSocket(millSocket, 15000, mill);
 

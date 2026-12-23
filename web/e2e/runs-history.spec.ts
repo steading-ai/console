@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import type { State } from "./global-setup";
 import { callMill, waitForAbandoned } from "./lib/run";
-import { waitForSocket } from "./services";
+import { spawnService, waitForSocket } from "./services";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..");
@@ -86,7 +86,7 @@ async function ensureSkiftAlive(): Promise<void> {
   } catch {
     // no matching process — fall through and restart it
   }
-  spawn("skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL], { stdio: ["ignore", "pipe", "pipe"] });
+  spawnService(state.servicesDir, "skift", "skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL]);
   await waitForSocket(state.skiftSocket, 15000);
 }
 

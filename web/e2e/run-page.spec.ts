@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
-import { firstRunId as pollFirstRunId, stopByPid } from "./services";
+import { firstRunId as pollFirstRunId, spawnService, stopByPid } from "./services";
 import { waitForDone } from "./lib/run";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -313,11 +313,9 @@ test.describe.serial("when dagger goes unreachable", () => {
     await expect(page.getByTestId("round-3")).toBeVisible();
     await expect(page.getByTestId("round-3")).toContainText("caused by review/1");
 
-    restarted = spawn(
-      "skift",
-      ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
+    // Its output goes to a file, not a pipe to this worker: it outlives
+    // the worker, which exits after any later test fails (console#146).
+    restarted = spawnService(state.servicesDir, "skift", "skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL]);
 
     // Two of the page's own SKIFT_POLL_INTERVAL_MS (3s) ticks, plus room
     // for skift serve itself to bind and the page to refetch and re-render.
