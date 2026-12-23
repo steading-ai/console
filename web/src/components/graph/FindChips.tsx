@@ -12,6 +12,8 @@ export interface FindChip {
   id: string;
   // What its remove button calls it: "label ui".
   name: string;
+  // How "+N more" lists it while hidden: "Label: ui".
+  listed: string;
   label: string;
   icon?: ReactNode;
   count: number;
@@ -122,7 +124,7 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
           aria-label={`Labels, match ${labelsMode}`}
           title={`Labels: match ${labelsMode}`}
           className={cn(
-            "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-muted px-[3px] py-0.5",
+            "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-faint px-[3px] py-0.5",
             labelsMode === "any" && "border-dashed",
             wrap && "flex-wrap",
           )}
@@ -139,7 +141,7 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
           data-testid="find-more"
           aria-expanded={all}
           // What's hidden, a line each, so a look doesn't take a click.
-          title={all ? undefined : chips.slice(fit).map((c) => `${c.name}${c.mode === "exclude" ? " (excluded)" : ""}`).join("\n")}
+          title={all ? undefined : chips.slice(fit).map((c) => `${c.listed}${c.mode === "exclude" ? " (excluded)" : ""}`).join("\n")}
           onClick={() => setAll(!all)}
           className="w-14 shrink-0 text-left text-[11px] whitespace-nowrap text-accent hover:underline"
         >

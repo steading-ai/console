@@ -6834,20 +6834,20 @@ test.describe("labels dropdown", () => {
   });
 
   test("chips past Find's title line wait behind +N more, which wraps them all into view and back", async ({ page }) => {
-    await visit(page, "&priority=p0,p1,p2,-p3&labels=apple,banana,cherry");
+    await visit(page, "&gate=none&priority=p0,p1,p2,-p3&labels=apple,banana,cherry");
     const more = page.getByTestId("find-more");
     await expect(more).toHaveText(/^\+\d more$/);
     const shown = await headerIds(page);
     expect(shown.length).toBeGreaterThan(0);
-    await expect(more).toHaveText(`+${7 - shown.length} more`);
+    await expect(more).toHaveText(`+${8 - shown.length} more`);
     expect((await header(page).boundingBox())!.height).toBeLessThan(28);
     // Hovering names what's hidden, a line each.
-    const every = ["label apple", "label banana", "label cherry", "priority P0", "priority P1", "priority P2", "priority P3 (excluded)"];
+    const every = ["Label: apple", "Label: banana", "Label: cherry", "Priority: P0", "Priority: P1", "Priority: P2", "Priority: P3 (excluded)", "Gates: none"];
     await expect(more).toHaveAttribute("title", every.slice(shown.length).join("\n"));
     await more.click();
     await expect(more).toHaveText("fewer");
     await expect(more).not.toHaveAttribute("title");
-    expect(await headerIds(page)).toHaveLength(7);
+    expect(await headerIds(page)).toHaveLength(8);
     expect((await header(page).boundingBox())!.height).toBeGreaterThan(28);
     // This device's choice: it holds over a reload.
     await page.reload();

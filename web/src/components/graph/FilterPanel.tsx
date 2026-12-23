@@ -218,6 +218,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
         {
           id: `${key}-${o.value}`,
           name: `${one} ${o.label}`,
+          listed: `${capitalize(one)}: ${o.label}`,
           label: o.label,
           icon: icon?.(o.value),
           count: o.count,
@@ -237,6 +238,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
           {
             id: "gate",
             name: gate === "only" ? "gates only" : "no gates",
+            listed: gate === "only" ? "Gates: only" : "Gates: none",
             label: gate === "only" ? "gates only" : "no gates",
             count: nodes.filter((n) => isGate(n) === (gate === "only")).length,
             mode: "include",
