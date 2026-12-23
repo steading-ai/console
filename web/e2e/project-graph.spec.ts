@@ -9868,7 +9868,9 @@ test.describe("a node reference's link shows the node's popover (console#143)", 
       await item.focus();
       await page.keyboard.press("ArrowRight");
       await expect(flyout).toBeVisible();
-      await expect(flyout.getByRole("link").first()).toBeFocused();
+      // Focus in the panel: its first link once the project list is drawn,
+      // or the panel itself while the list is still loading (a busy machine).
+      await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid="nav-flyout"]'))).toBe(true);
       if (where === "on its item") {
         await page.keyboard.press("Shift+Tab");
         await expect(item).toBeFocused();

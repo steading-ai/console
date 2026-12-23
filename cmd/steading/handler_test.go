@@ -176,6 +176,33 @@ var _ = Describe("the mux", func() {
 			Expect(rec.Code).To(Equal(http.StatusNotFound), "a missing asset is a 404, never index.html parsed as script")
 		})
 
+		// console#145: a route's last segment can hold a dot. A worker's page
+		// is /workers/<user@host>, and a user or host name can have one.
+		It("serves index.html for a route whose last segment holds a dot", func() {
+			handler := server.NewHandler(localConfig(), assets)
+			for _, route := range []string{"/workers/jane.doe%40laptop", "/workers/runner@host.example", "/projects/steading/nodes/8.5"} {
+				req := httptest.NewRequest(http.MethodGet, route, nil)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				Expect(rec.Code).To(Equal(http.StatusOK), "%s", route)
+				Expect(rec.Body.String()).To(Equal("<html>the bundle</html>"), "%s", route)
+				Expect(rec.Header().Get("Content-Type")).To(HavePrefix("text/html"), "%s", route)
+				Expect(rec.Header().Get("Cache-Control")).To(Equal("no-cache"), "%s", route)
+				Expect(rec.Header().Get("Content-Security-Policy")).NotTo(BeEmpty(), "%s", route)
+			}
+		})
+
+		It("still 404s a missing file where the bundle keeps files: under assets/, or at the top with an extension", func() {
+			handler := server.NewHandler(localConfig(), assets)
+			for _, missing := range []string{"/assets/app-deadbeef.js", "/assets/fonts/plex", "/favicon.ico", "/robots.txt"} {
+				req := httptest.NewRequest(http.MethodGet, missing, nil)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				Expect(rec.Code).To(Equal(http.StatusNotFound), "%s", missing)
+				Expect(rec.Body.String()).NotTo(ContainSubstring("the bundle"), "%s", missing)
+			}
+		})
+
 		It("keeps /config.json and the proxies ahead of the fallback", func() {
 			handler := server.NewHandler(localConfig(), assets)
 			req := httptest.NewRequest(http.MethodGet, "/config.json", nil)

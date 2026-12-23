@@ -59,12 +59,26 @@ func bundleHandler(assets fs.FS) http.Handler {
 			files.ServeHTTP(w, r)
 			return
 		}
-		if path.Ext(name) != "" || !isRoute(r) {
+		if isFilePath(name) || !isRoute(r) {
 			http.NotFound(w, r)
 			return
 		}
 		serveIndex(w, r, assets)
 	})
+}
+
+// isFilePath says whether a path that names no file in the bundle is one
+// where the bundle keeps files, so it is a missing file, a 404, and never
+// index.html (a missing script answered with HTML would be parsed as
+// script). The bundle keeps them where Vite emits them: under assets/, or
+// at the top (a favicon, robots.txt), with an extension. Any other path is
+// a route, dots and all: a worker's page is /workers/<user@host>, and a
+// user or host name can hold a dot (console#145).
+func isFilePath(name string) bool {
+	if strings.HasPrefix(name, "assets/") {
+		return true
+	}
+	return !strings.Contains(name, "/") && path.Ext(name) != ""
 }
 
 // isRoute says whether a request that names no file is one the router
