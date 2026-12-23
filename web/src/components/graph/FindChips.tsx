@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { LabelsMode, ValueMode } from "@/domain/filter";
 import { cn } from "@/components/ui/cn";
@@ -24,6 +24,8 @@ export interface FindChip {
   onRemove: () => void;
 }
 
+const ALL_KEY = "steading.graph.findChipsAll";
+
 // Every chosen criterion, on Find's title line, folded or not. `labels`
 // come first, as their group does in the panel; two or more sit in a thin
 // rectangle, dashed when a node needs any of them, solid when all.
@@ -40,21 +42,49 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
 }) {
   const chips = [...labels, ...others];
   const grouped = labels.length > 1;
-  const [all, setAll] = usePref<boolean>("steading.graph.findChipsAll", false);
+  const [all, setAll] = usePref<boolean>(ALL_KEY, false);
   const [fit, setFit] = useState(chips.length);
   const box = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+
+  // Another tab chose otherwise: follow, as the filter groups do.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      // A null key: another tab cleared storage.
+      if (e.key === ALL_KEY || e.key === null) setAll(e.key !== null && e.newValue === "true");
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [setAll]);
 
   // Chips behind "+N more" aren't laid out, and a lone shown one may be cut
   // short, so data-measuring gives each its one-line width for the
-  // moment it takes to read them. Nothing paints in between.
+  // moment it takes to read them. Nothing paints in between, and the row
+  // keeps its height, so neither the panel nor the chips' own scroll moves.
   const measure = useCallback(() => {
     const el = box.current;
-    if (!el) return 0;
+    if (!el || !list.current) return 0;
+    const scrolled = list.current.scrollTop;
+    el.style.height = `${el.getBoundingClientRect().height}px`;
     el.dataset.measuring = "";
     const widths = [...el.querySelectorAll<HTMLElement>("[data-find-chip]")].map((c) => c.getBoundingClientRect().width);
     delete el.dataset.measuring;
+    el.style.height = "";
+    list.current.scrollTop = scrolled;
     return fitChips(widths, grouped, el.getBoundingClientRect().width);
   }, [grouped]);
+
+  // Takes a new fit. If it hides the chip that has focus (excluding it adds a
+  // minus, or a count grew),
+  // "+N more" takes the focus once it is drawn.
+  const toMore = useRef(false);
+  const settle = (next: number) => {
+    const focused = document.activeElement?.closest("[data-find-chip]");
+    const at = focused && box.current ? [...box.current.querySelectorAll("[data-find-chip]")].indexOf(focused) : -1;
+    if (!all && at >= next) toMore.current = true;
+    setFit(next);
+  };
 
   // The chip removed by keyboard: focus moves to the one that takes its
   // place, else the one before, once the address has let it go.
@@ -64,7 +94,11 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
   useLayoutEffect(() => {
     const next = measure();
     // Focus waits for the render that settles which chips show.
-    if (next !== fit) return setFit(next);
+    if (next !== fit) return settle(next);
+    if (toMore.current) {
+      toMore.current = false;
+      more.current?.focus();
+    }
     const from = refocus.current;
     if (!from || from.ids === ids) return;
     refocus.current = undefined;
@@ -74,13 +108,15 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
     else fallback();
   });
   // The panel dragged wider or narrower.
+  const resized = useRef(() => {});
+  resized.current = () => settle(measure());
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setFit(measure()));
+    const ro = new ResizeObserver(() => resized.current());
     ro.observe(el);
     return () => ro.disconnect();
-  }, [measure]);
+  }, []);
 
   const over = fit < chips.length;
   const wrap = all && over;
@@ -114,29 +150,39 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
       data-testid="find-chips"
       // Empty, it takes no room but stays mounted, to move focus on once the
       // last chip has gone.
-      className={cn("group/chips relative min-h-[26px] min-w-0 flex-1 items-center gap-1", chips.length > 0 ? "flex" : "hidden", wrap && "flex-wrap")}
+      className={cn("group/chips relative min-h-[26px] min-w-0 flex-1 gap-1", chips.length > 0 ? "flex" : "hidden", wrap ? "flex-col items-start" : "items-center")}
     >
-      {grouped ? (
-        <div
-          role="group"
-          data-testid="find-labels"
-          data-mode={labelsMode}
-          aria-label={`Labels, match ${labelsMode}`}
-          title={`Labels: match ${labelsMode}`}
-          className={cn(
-            "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-faint px-[3px] py-0.5",
-            labelsMode === "any" && "border-dashed",
-            wrap && "flex-wrap",
-          )}
-        >
-          {labels.map(draw)}
-        </div>
-      ) : (
-        labels.map(draw)
-      )}
-      {others.map((c, i) => draw(c, labels.length + i))}
+      {/* Wrapped, four rows at most, then the chips scroll: the header sticks,
+          so its height is taken from everything below. "fewer" stays out of
+          the scroll, always in view. */}
+      <div
+        ref={list}
+        data-testid="find-list"
+        className={cn("flex max-w-full min-w-0 items-center gap-1", wrap && "max-h-[98px] w-full flex-wrap overflow-y-auto")}
+      >
+        {grouped ? (
+          <div
+            role="group"
+            data-testid="find-labels"
+            data-mode={labelsMode}
+            aria-label={`Labels, match ${labelsMode}`}
+            title={`Labels: match ${labelsMode}`}
+            className={cn(
+              "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-faint px-[3px] py-0.5",
+              labelsMode === "any" && "border-dashed",
+              wrap && "flex-wrap",
+            )}
+          >
+            {labels.map(draw)}
+          </div>
+        ) : (
+          labels.map(draw)
+        )}
+        {others.map((c, i) => draw(c, labels.length + i))}
+      </div>
       {over && (
         <button
+          ref={more}
           type="button"
           data-testid="find-more"
           aria-expanded={all}
@@ -152,8 +198,8 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
   );
 }
 
-// One chosen value: its name (or
-// icon, the name then in the tooltip) and count, and an X that removes it.
+// One chosen value: its name (or icon, the name then in the tooltip) and
+// count, and an X that removes it.
 function ChosenChip({
   testId,
   mode,

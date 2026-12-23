@@ -6831,6 +6831,112 @@ test.describe("labels dropdown", () => {
     await page.getByRole("button", { name: "Remove label apple" }).click();
     await expect(group).toHaveCount(0);
     await expect(page.getByTestId("find-chip-labels-banana")).toBeVisible();
+    // An excluded label counts as one of several.
+    await visit(page, "&labels=apple,-banana");
+    await expect(group.locator("[data-chip-toggle]")).toHaveCount(2);
+    await expect(group.getByTestId("find-chip-labels-banana")).toHaveAttribute("data-mode", "exclude");
+  });
+
+  // The panel's left border dragged by dx; left (negative) widens it.
+  const dragPanel = async (page: Page, dx: number) => {
+    const b = (await page.getByTestId("panel-resize").boundingBox())!;
+    const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y, { steps: 5 });
+    await page.mouse.up();
+  };
+
+  test("with Find folded, its header shows a chip for each criterion, the two labels in one rectangle, and no reset", async ({ page }) => {
+    await visit(page, "&labels=apple,banana&state=ready");
+    // Room for all three on the line.
+    await dragPanel(page, -120);
+    await page.getByTestId("filter-panel").getByTestId("section-toggle").click();
+    await expect(page.getByTestId("filter-text")).toBeHidden();
+    await expect.poll(() => headerIds(page)).toEqual(["labels-apple", "labels-banana", "state-ready"]);
+    await expect(page.getByTestId("find-labels").locator("[data-chip-toggle]:visible")).toHaveCount(2);
+    await expect(page.getByTestId("filter-count")).toBeVisible();
+    await expect(page.getByTestId("filter-reset")).toHaveCount(0);
+  });
+
+  test("widening the panel brings chips out from behind +N more, and narrowing it puts them back", async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 800 });
+    await visit(page, "&labels=apple,banana,cherry&priority=p0,p1,p2");
+    const more = page.getByTestId("find-more");
+    await expect(more).toBeVisible();
+    const narrow = await headerIds(page);
+    await dragPanel(page, -400);
+    await expect(more).toHaveCount(0);
+    expect(await headerIds(page)).toHaveLength(6);
+    await dragPanel(page, 400);
+    await expect(more).toBeVisible();
+    expect(await headerIds(page)).toEqual(narrow);
+  });
+
+  test("a chip toggled by keyboard keeps focus, or hands it to +N more when its minus no longer fits; so does one a narrower line hides", async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 800 });
+    await visit(page, "&labels=apple,banana&state=ready&priority=p2");
+    const frame = page.getByTestId("graph-panel-frame");
+    const width = (w: number) => frame.evaluate((el, w) => void (el.style.width = `${w}px`), w);
+    const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+    let handed = 0;
+    // Steps smaller than the minus, so some width just misses fitting it.
+    for (let w = 280; w <= 440; w += 8) {
+      await width(w);
+      const last = (await headerIds(page)).at(-1)!;
+      const toggle = page.getByTestId(`find-chip-${last}`);
+      await toggle.focus();
+      await page.keyboard.press("Enter");
+      await expect(toggle).toHaveAttribute("data-mode", "exclude");
+      const kept = await toggle.isVisible();
+      if (!kept) handed++;
+      await expect.poll(focused, `${last} at ${w}px`).toBe(kept ? `find-chip-${last}` : "find-more");
+      // Back to included, wherever it is.
+      await toggle.evaluate((el) => (el as HTMLElement).click());
+      await expect(toggle).toHaveAttribute("data-mode", "include");
+    }
+    expect(handed).toBeGreaterThan(0);
+    await width(600);
+    await page.getByTestId("find-chip-priority-p2").focus();
+    await width(280);
+    await expect(page.getByTestId("find-chip-priority-p2")).toBeHidden();
+    await expect.poll(focused).toBe("find-more");
+  });
+
+  test("wrapped, the chips take four rows at most and scroll past that, with fewer always in view", async ({ page }) => {
+    const wp = `${slug}-find-rows`;
+    skift(["project", "create", wp, "--slug", wp]);
+    const n = create("carries twenty labels", undefined, wp);
+    const many = Array.from({ length: 20 }, (_, i) => `long-label-${String(i + 1).padStart(2, "0")}`);
+    skift(["update", n.reference, ...many.flatMap((l) => ["--label", l]), "-p", wp]);
+    await page.goto(`${state.baseURL}/projects/${wp}?filter=1&isolated=1&labels=${many.join(",")}`);
+    await page.getByTestId("find-more").click();
+    await expect(page.getByTestId("find-more")).toHaveText("fewer");
+    const box = page.getByTestId("find-list");
+    expect((await box.boundingBox())!.height).toBeLessThanOrEqual(98);
+    const last = page.getByTestId(`find-chip-labels-${many[19]}`);
+    await expect(last).not.toBeInViewport();
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport();
+    await expect(page.getByTestId("find-more")).toBeInViewport();
+    // A change to the chips leaves their scroll where it is.
+    const at = await box.evaluate((el) => el.scrollTop);
+    expect(at).toBeGreaterThan(0);
+    await last.click();
+    await expect(last).toHaveAttribute("data-mode", "exclude");
+    expect(await box.evaluate((el) => el.scrollTop)).toBe(at);
+  });
+
+  test("+N more follows the choice made in another tab", async ({ page, context }) => {
+    const query = "&labels=apple,banana,cherry&priority=p0,p1,p2";
+    const other = await context.newPage();
+    await visit(page, query);
+    await visit(other, query);
+    await page.getByTestId("find-more").click();
+    await expect(other.getByTestId("find-more")).toHaveText("fewer");
+    await other.getByTestId("find-more").click();
+    await expect(page.getByTestId("find-more")).toHaveText(/^\+\d more$/);
+    await other.close();
   });
 
   test("chips past Find's title line wait behind +N more, which wraps them all into view and back", async ({ page }) => {
