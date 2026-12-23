@@ -121,7 +121,7 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
           aria-label={`Labels, match ${labelsMode}`}
           title={`Labels: match ${labelsMode}`}
           className={cn(
-            "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border-strong px-0.5 py-px",
+            "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-muted px-0.5 py-px",
             labelsMode === "any" && "border-dashed",
             wrap && "flex-wrap",
           )}
