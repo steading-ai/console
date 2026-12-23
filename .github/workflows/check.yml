@@ -76,7 +76,7 @@ jobs:
 
       # When it fails, the browser suite's output: each failed test's trace,
       # page snapshot and screenshot (web/test-results), and the skift and
-      # mill logs global teardown copies there (test-results/service-logs),
+      # mill logs each run keeps there as it tears down (test-results/service-logs),
       # so a red run can be read rather than only rerun (console#146).
       - name: keep the browser suite's output
         if: failure()

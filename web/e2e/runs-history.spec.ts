@@ -69,11 +69,11 @@ const ENDED = ["RUN_STATUS_DONE", "RUN_STATUS_FAILED", "RUN_STATUS_ABANDONED"];
 // back if no skift serve is running for the suite's socket. In a full run,
 // run-page.spec.ts's "when dagger goes unreachable" block has replaced the
 // original skift with one it leaves running for the specs after it; this
-// matters when this file runs alone, or after a skift that died. (Before
-// console#146, that replacement's output was piped to the worker that
-// started it, and died with it after any failed test.) createNode below
-// calls the skift CLI directly, with no retry of its own, so this has to be
-// resolved before the first call.
+// matters only after a skift that died. (Before console#146, that
+// replacement's output was piped to the worker that started it, and died
+// with it after any failed test.) createNode below calls the skift CLI
+// directly, with no retry of its own, so this has to be resolved before the
+// first call.
 function currentSkiftPid(): number {
   const out = execFileSync("pgrep", ["-f", `skift serve .*${state.skiftSocket}`]).toString().trim();
   const pids = out.split("\n").filter(Boolean).map(Number);

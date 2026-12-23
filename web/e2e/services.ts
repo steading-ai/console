@@ -24,11 +24,31 @@ const SERVICE_LOGS = "service-logs";
 // Where reap keeps a run's service logs once it deletes the services
 // folder: beside the specs' own output, so CI's artifact of web/test-results
 // carries them (console#146). `make e2e` clears it before a run.
-const SERVICE_LOGS_OUT = join(__dirname, "..", "test-results", "service-logs");
+// STEADING_E2E_SERVICE_LOGS puts them elsewhere: e2e/vitest.config.ts
+// points it at a temp folder, so the suite's own tests keep theirs there.
+const serviceLogsOut = () => process.env.STEADING_E2E_SERVICE_LOGS || join(__dirname, "..", "test-results", "service-logs");
 
 // Who is starting a service, for its log's header: a Playwright worker (a
-// spec's restart) or the runner itself (global setup).
-const starter = () => (process.env.TEST_WORKER_INDEX !== undefined ? `Playwright worker ${process.env.TEST_WORKER_INDEX} (pid ${process.pid})` : `the Playwright runner (pid ${process.pid})`);
+// spec's restart), Playwright's runner (global setup), or another process
+// (the suite's own tests, a script).
+const starter = () => {
+  if (process.env.TEST_WORKER_INDEX !== undefined) return `Playwright worker ${process.env.TEST_WORKER_INDEX} (pid ${process.pid})`;
+  const script = basename(process.argv[1] ?? "node");
+  return /playwright/.test(process.argv.join(" ")) ? `the Playwright runner (pid ${process.pid})` : `${script} (pid ${process.pid})`;
+};
+
+// The Playwright projects a process was asked to run, from its argv
+// (`--project serial`, `--project=graph`, or several), for a kept log's
+// folder name: "all" when none was named.
+function projectsOf(argv: readonly string[]): string {
+  const names: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--project=")) names.push(a.slice("--project=".length));
+    else if (a === "--project") for (let j = i + 1; j < argv.length && !argv[j].startsWith("-"); j++) names.push(argv[j]);
+  }
+  return names.filter(Boolean).join("+") || "all";
+}
 
 // spawnService starts a long-lived service (skift serve, mill serve) with
 // its stdout and stderr going to <dir>/service-logs/<name>.log, never a pipe
@@ -59,28 +79,32 @@ export function spawnService(dir: string, name: string, command: string, args: s
   }
   const note = (line: string) => {
     try {
-      appendFileSync(file, `--- ${new Date().toISOString()} ${name} (pid ${child.pid}) ${line} ---\n`);
+      appendFileSync(file, `--- ${new Date().toISOString()} (UTC) ${name} ${line} ---\n`);
     } catch {
       // the services folder is already gone: nothing left to note in
     }
   };
-  note(`started by ${starter()}: ${command} ${args.join(" ")}`);
-  child.once("exit", (code, signal) => note(`exited (${signal ?? code})`));
+  if (child.pid === undefined) {
+    // It never started (a missing binary, say): its error event says why.
+    note(`spawn failed, started by ${starter()}: ${command} ${args.join(" ")}`);
+    return child;
+  }
+  note(`(pid ${child.pid}) started by ${starter()}: ${command} ${args.join(" ")}`);
+  child.once("exit", (code, signal) => note(`(pid ${child.pid}) exited (${signal ?? code})`));
   return child;
 }
 
 // keepServiceLogs copies a run's service logs out of its services folder,
-// which reap is about to delete, into SERVICE_LOGS_OUT, under a folder
-// named for when it ran, which Playwright project it was, and its services
-// folder: one per Playwright invocation (`make e2e` makes two, graph and
-// serial). Best effort: a run that never started a service has none.
-function keepServiceLogs(dir: string): void {
+// which is about to be deleted, into serviceLogsOut(), under a folder named
+// for when, which Playwright projects it ran (or `tag`: the sweep keeps an
+// earlier run's as "swept"), and its services folder: one per Playwright
+// invocation (`make e2e` makes two, graph and serial). Best effort: a run
+// that never started a service has none.
+function keepServiceLogs(dir: string, tag = projectsOf(process.argv)): void {
   const from = join(dir, SERVICE_LOGS);
   if (!existsSync(from)) return;
-  const at = process.argv.indexOf("--project");
-  const project = process.argv.find((a) => a.startsWith("--project="))?.slice("--project=".length) ?? (at >= 0 ? process.argv[at + 1] : "all");
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const to = join(SERVICE_LOGS_OUT, `${stamp}-${project}-${basename(dir)}`);
+  const to = join(serviceLogsOut(), `${stamp}-${tag}-${basename(dir)}`);
   try {
     cpSync(from, to, { recursive: true });
   } catch (err) {
@@ -90,23 +114,26 @@ function keepServiceLogs(dir: string): void {
 
 // restartSkift brings back the run's skift serve on its own socket, once a
 // spec has found it gone, and returns once it answers. A server that died
-// uncleanly (SIGPIPE, SIGKILL) leaves its socket file behind: waiting for
-// the file alone would return at once, before the new server has bound it,
-// and the spec's next call would be refused. So the leftover is removed
-// first, the new process is watched for an early exit, and it counts as
-// back only when a read through it succeeds (console#146).
+// uncleanly (SIGPIPE, SIGKILL) leaves its socket file behind, so waiting
+// for the file alone would return at once, before the new server has bound
+// it (skift removes a dead server's file itself as it starts, and refuses
+// to start over a live one). So the new process is watched for an early
+// exit, and counts as back only when a read through it succeeds: it is
+// retried while skift is not reachable yet, and any other answer is
+// reported as it is (console#146).
 export async function restartSkift(dir: string, socket: string, databaseURL: string, timeoutMs = 15000): Promise<ChildProcess> {
-  rmSync(socket, { force: true });
   const child = spawnService(dir, "skift", "skift", ["serve", "--socket", socket, "--database-url", databaseURL]);
   await waitForSocket(socket, timeoutMs, child);
   const start = Date.now();
   for (;;) {
     try {
-      execFileSync("skift", ["project", "list", "--socket", socket, "-o", "json"], { stdio: "ignore" });
+      execFileSync("skift", ["project", "list", "--socket", socket, "-o", "json"], { stdio: ["ignore", "pipe", "pipe"], timeout: 5000 });
       return child;
     } catch (err) {
+      const said = `${(err as { stderr?: Buffer }).stderr ?? ""}`.trim() || (err as Error).message;
       if (child.exitCode !== null || child.signalCode !== null) throw new Error(`services: skift exited (${child.signalCode ?? child.exitCode}) before answering on ${socket}`);
-      if (Date.now() - start > timeoutMs) throw new Error(`services: skift didn't answer on ${socket} within ${timeoutMs}ms: ${(err as Error).message}`);
+      if (!said.includes("not reachable")) throw new Error(`services: skift answered on ${socket}, but not as expected: ${said}`);
+      if (Date.now() - start > timeoutMs) throw new Error(`services: skift wasn't reachable on ${socket} within ${timeoutMs}ms: ${said}`);
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
@@ -293,7 +320,8 @@ function stopProcessesNaming(dir: string, graceMs: number): boolean {
 // reap is the one synchronous teardown everything shares — startServices'
 // error path, stopServices, global teardown, the signal and exit handlers:
 // stop every process naming dir, keep the run's service logs, force-remove
-// the container with its volumes, and delete the temp directory. It is safe to repeat:
+// the container with its volumes, and delete the temp directory. It is safe
+// to repeat:
 // each step tolerates what an earlier one already removed.
 export function reap(containerName: string, dir: string, graceMs = 3000): void {
   stopProcessesNaming(dir, graceMs);
@@ -304,8 +332,8 @@ export function reap(containerName: string, dir: string, graceMs = 3000): void {
   removeRun(containerName, dir);
 }
 
-// removeRun is reap without stopping processes: the container with its
-// volumes, then the temp directory.
+// removeRun is reap without stopping processes or keeping logs: the
+// container with its volumes, then the temp directory.
 function removeRun(containerName: string, dir: string): void {
   try {
     execFileSync("podman", ["rm", "-f", "-v", "-i", containerName], { stdio: "ignore" });
@@ -439,6 +467,9 @@ export function sweepLeftovers(): Swept {
     // A run whose processes can't be found is left whole, label and
     // directory included, so the next sweep can find them.
     if (!stopProcessesNaming(dir, 3000)) continue;
+    // A run whose runner was killed outright never reached reap: its logs
+    // say the most, and this is the last chance to keep them.
+    keepServiceLogs(dir, "swept");
     removeRun(c.Names[0], dir);
     swept.containers.push(c.Names[0]);
   }
@@ -461,6 +492,7 @@ export function sweepLeftovers(): Swept {
       continue;
     }
     if (!stopProcessesNaming(dir, 3000)) continue;
+    keepServiceLogs(dir, "swept");
     rmSync(dir, { recursive: true, force: true });
     swept.dirs.push(dir);
   }
