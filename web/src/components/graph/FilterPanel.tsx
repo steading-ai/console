@@ -256,7 +256,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
       {/* The header sticks at the panel's top while the controls, the
           results and a focused node's panel scroll under it (console#125). */}
       <div ref={headRef} data-testid="filter-head" className="sticky top-0 z-30 border-b border-border bg-surface pb-2">
-      {/* As tall with chips as without, so choosing the first moves nothing. */}
+      {/* The title line is as tall without chips as with one line of them. */}
       <div className="flex items-start gap-2 px-4 pt-2.5 pb-0.5">
         {/* Folds the controls away (console#52); the filter stays on, its
             chips and count in view. */}

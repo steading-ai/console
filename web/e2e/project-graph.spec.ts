@@ -6826,6 +6826,8 @@ test.describe("labels dropdown", () => {
     await visit(page, "&labels=apple,banana");
     const group = page.getByTestId("find-labels");
     await expect(group).toHaveCSS("border-top-style", "dashed");
+    // Thin enough that the title line is no taller for it.
+    expect((await header(page).boundingBox())!.height).toBe(24);
     await page.getByTestId("filter-labelsMode-all").click();
     await expect(group).toHaveCSS("border-top-style", "solid");
     await page.getByRole("button", { name: "Clear label apple" }).click();
