@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
-import { stopByPid, waitForSocket } from "./services";
+import { restartSkift, spawnService, stopByPid } from "./services";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-feature");
@@ -142,12 +142,14 @@ function currentSkiftPid(): number {
   return pids[0];
 }
 
-// ensureSkiftAlive restarts skift if nothing is listening on its socket:
-// run-page.spec.ts's "when dagger goes unreachable" block runs first,
-// alphabetically, stops the original skift, and its own afterAll stops the
-// replacement it spawned too, leaving none running for the file that
-// follows. createNode below calls the skift CLI directly, with no retry of
-// its own, so this has to be resolved before beforeAll's first call.
+// ensureSkiftAlive restarts skift if no skift serve is running for the
+// suite's socket. In a full run, run-page.spec.ts's "when dagger goes
+// unreachable" block has replaced the original skift with one it leaves
+// running for the specs after it; this matters only after a skift that died.
+// (Before console#146, that replacement's output was piped to the worker
+// that started it, and died with it after any failed test.) createNode below
+// calls the skift CLI directly, with no retry of its own, so this has to be
+// resolved before beforeAll's first call.
 async function ensureSkiftAlive(): Promise<void> {
   try {
     currentSkiftPid();
@@ -155,8 +157,7 @@ async function ensureSkiftAlive(): Promise<void> {
   } catch {
     // no matching process — fall through and restart it
   }
-  spawn("skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL], { stdio: ["ignore", "pipe", "pipe"] });
-  await waitForSocket(state.skiftSocket, 15000);
+  await restartSkift(state.servicesDir, state.skiftSocket, state.skiftDatabaseURL);
 }
 
 // Three fresh nodes, each driven to gated WAITING before any test in this
@@ -359,9 +360,7 @@ test.describe.serial("AC5: skift goes unreachable and recovers", () => {
     await expect(card.locator('a[href*="/projects/"]')).toHaveCount(0);
     await expect(skiftDot(page)).toHaveClass(/text-bad/);
 
-    restarted = spawn("skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    restarted = spawnService(state.servicesDir, "skift", "skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL]);
 
     await expect(card).toContainText(`Approve the plan for ${gated[0]}?`, { timeout: 15000 });
     await expect(skiftDot(page)).toHaveClass(/text-ok/, { timeout: 15000 });

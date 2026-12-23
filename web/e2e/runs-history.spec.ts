@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import type { State } from "./global-setup";
 import { callMill, waitForAbandoned } from "./lib/run";
-import { waitForSocket } from "./services";
+import { restartSkift } from "./services";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..");
@@ -65,12 +65,15 @@ interface ListRunsFull {
 
 const ENDED = ["RUN_STATUS_DONE", "RUN_STATUS_FAILED", "RUN_STATUS_ABANDONED"];
 
-// ensureSkiftAlive mirrors runs-index.spec.ts's own helper: run-page.spec.ts
-// runs first, alphabetically, and its "when dagger goes unreachable" block
-// stops the original skift and then its own afterAll stops the replacement
-// it spawned too, leaving none running for this file, which follows it
-// directly. createNode below calls the skift CLI directly, with no retry of
-// its own, so this has to be resolved before the first call.
+// ensureSkiftAlive mirrors runs-index.spec.ts's own helper: it brings skift
+// back if no skift serve is running for the suite's socket. In a full run,
+// run-page.spec.ts's "when dagger goes unreachable" block has replaced the
+// original skift with one it leaves running for the specs after it; this
+// matters only after a skift that died. (Before console#146, that
+// replacement's output was piped to the worker that started it, and died
+// with it after any failed test.) createNode below calls the skift CLI
+// directly, with no retry of its own, so this has to be resolved before the
+// first call.
 function currentSkiftPid(): number {
   const out = execFileSync("pgrep", ["-f", `skift serve .*${state.skiftSocket}`]).toString().trim();
   const pids = out.split("\n").filter(Boolean).map(Number);
@@ -86,8 +89,7 @@ async function ensureSkiftAlive(): Promise<void> {
   } catch {
     // no matching process — fall through and restart it
   }
-  spawn("skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL], { stdio: ["ignore", "pipe", "pipe"] });
-  await waitForSocket(state.skiftSocket, 15000);
+  await restartSkift(state.servicesDir, state.skiftSocket, state.skiftDatabaseURL);
 }
 
 // createNode mirrors runs-index.spec.ts's own helper: one fresh node per

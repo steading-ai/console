@@ -17,6 +17,8 @@ export default async function globalTeardown(): Promise<void> {
   // a spec spawned or restarted itself (a skift serve brought back after a
   // restart scenario, say), which no pid in State names.
   await Promise.all([stopByPid(state.steadingPid), stopByPid(state.millPid), stopByPid(state.skiftPid)]);
+  // reap stops what's left (a spec's restarts), then keeps the run's service
+  // logs in web/test-results/service-logs before it deletes the folder.
   disarmReaper(state.containerName);
   reap(state.containerName, state.servicesDir);
 }

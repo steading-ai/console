@@ -8,17 +8,25 @@
 // runs other sessions may have going.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-import { checkDiskSpace, sweepLeftovers, waitForListenAddr, waitForSocket } from "./services";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { checkDiskSpace, reap, spawnService, sweepLeftovers, waitForListenAddr, waitForSocket } from "./services";
 import globalSetup from "./global-setup";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const HOLDER = join(__dirname, "testdata", "hold-services.mjs");
+const SPAWN_SERVICE = join(__dirname, "testdata", "spawn-service.mjs");
+// Where the runs these tests start keep their service logs (vitest.config.ts
+// points it at a temp folder of its own).
+const KEPT_LOGS = process.env.STEADING_E2E_SERVICE_LOGS!;
+// The kept log folders that appeared since `before`, a listing from earlier.
+const keptSince = (before: readonly string[]) => (existsSync(KEPT_LOGS) ? readdirSync(KEPT_LOGS) : []).filter((d) => !before.includes(d));
+const keptNow = () => (existsSync(KEPT_LOGS) ? readdirSync(KEPT_LOGS) : []);
+afterAll(() => rmSync(KEPT_LOGS, { recursive: true, force: true }));
 const SIGNAL_CONFIG = join(__dirname, "testdata", "signal", "playwright.config.ts");
 const PLAYWRIGHT_CLI = createRequire(import.meta.url).resolve("@playwright/test/cli");
 
@@ -228,12 +236,19 @@ describe("services", () => {
   it("a run whose setup fails after Postgres starts leaves no container, process or temp directory", async () => {
     // skift migrate and skift serve succeed; mill cannot spawn, an `error`
     // event rather than a throw — the crash console#134 hit.
+    const before = keptNow();
     const h = await hold(["--mill-bin", "/nonexistent/mill"]);
     await exited(h.child);
 
     expect(h.error).toMatch(/ENOENT/);
     expect(h.child.exitCode).toBe(1);
     expectNothingLeft(h);
+    // console#146: the failed run's service logs were kept before its folder
+    // went, skift's and mill's: mill's says it never started.
+    const kept = keptSince(before);
+    expect(kept, "one kept log folder for the failed run").toHaveLength(1);
+    expect(readFileSync(join(KEPT_LOGS, kept[0], "skift.log"), "utf8")).toMatch(/skift \(pid \d+\) started by/);
+    expect(readFileSync(join(KEPT_LOGS, kept[0], "mill.log"), "utf8")).toMatch(/mill spawn failed, started by .*\/nonexistent\/mill/);
   });
 
   it("a binary that cannot spawn rejects the wait for it, instead of crashing the process", async () => {
@@ -372,4 +387,63 @@ describe("services", () => {
       else process.env.STEADING_E2E_MIN_FREE_MB = before;
     }
   });
+
+  // console#146: a service a spec starts must outlive the Playwright
+  // worker that started it, which exits after any test fails. On a pipe to
+  // that worker, a server dies on its next write; on a file, it lives on.
+  it("a service started with spawnService outlives the process that started it, and keeps logging to its file", async () => {
+    const dir = mkdtempSync(join(realpathSync(process.env.TMPDIR ?? "/tmp"), "spawn-service-"));
+    tmps.push(dir);
+    let pid: number | undefined;
+    try {
+      // The starter prints the service's pid and exits, as a worker does
+      // after a test fails.
+      const out = execFileSync(process.execPath, [SPAWN_SERVICE, dir]).toString();
+      pid = (JSON.parse(out.trim().split("\n").pop()!) as { pid: number }).pid;
+      const log = join(dir, "service-logs", "ticker.log");
+      const ticks = () => (existsSync(log) ? (readFileSync(log, "utf8").match(/^tick$/gm) ?? []).length : 0);
+      await expect.poll(ticks, { timeout: 10_000 }).toBeGreaterThan(0);
+      const first = ticks();
+      // Still running, and still writing, after its starter is gone.
+      await expect.poll(ticks, { timeout: 10_000 }).toBeGreaterThan(first);
+      expect(() => process.kill(pid!, 0), "the service is still running").not.toThrow();
+      expect(readFileSync(log, "utf8")).toMatch(new RegExp(`^--- \\S+ \\(UTC\\) ticker \\(pid ${pid}\\) started by spawn-service\\.mjs`, "m"));
+    } finally {
+      if (pid)
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+    }
+  });
+
+  it("reap keeps a run's service logs, after it stops the run's services, before it deletes the run's folder", async () => {
+    const dir = mkdtempSync(join(realpathSync(process.env.TMPDIR ?? "/tmp"), "steading-e2e-keeplogs-"));
+    tmps.push(dir);
+    const before = keptNow();
+    // A service that names the run's folder (as skift and mill do), so reap
+    // stops it, and that says goodbye when it is stopped: a copy taken
+    // before the stop would not have that line.
+    const svc = spawnService(dir, "goodbye", process.execPath, [
+      "-e",
+      "process.on('SIGTERM', () => { console.log('goodbye'); process.exit(0); }); setInterval(() => console.log('tick'), 100);",
+      dir,
+    ]);
+    try {
+      const log = join(dir, "service-logs", "goodbye.log");
+      // A line of its own: the header names the command, "tick" and all.
+      await expect.poll(() => existsSync(log) && /^tick$/m.test(readFileSync(log, "utf8")), { timeout: 10_000 }).toBe(true);
+      reap(`steading-e2e-keeplogs-${randomBytes(3).toString("hex")}`, dir, 5000);
+      expect(existsSync(dir), "the run's folder is gone").toBe(false);
+      const kept = keptSince(before).filter((d) => d.endsWith(basename(dir)));
+      expect(kept, "one copy, named for this run").toHaveLength(1);
+      const text = readFileSync(join(KEPT_LOGS, kept[0], "goodbye.log"), "utf8");
+      expect(text, "the copy was taken after the service had stopped").toMatch(/^goodbye$/m);
+    } finally {
+      if (svc.exitCode === null && svc.signalCode === null) svc.kill("SIGKILL");
+      for (const d of keptSince(before)) rmSync(join(KEPT_LOGS, d), { recursive: true, force: true });
+    }
+  });
+
 });
