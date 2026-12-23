@@ -2373,10 +2373,10 @@ test.describe("filter mode", () => {
     const before = await laidAt();
     await page.getByTestId("filter-toggle").click();
     await expect(filterPanel(page)).toBeVisible();
-    // The button is an icon, named for both its jobs; the match count sits
+    // The button is an icon, named for what it opens; the match count sits
     // just under the panel's heading, above the controls.
     await expect(page.getByTestId("filter-toggle")).toHaveText("");
-    await expect(page.getByRole("button", { name: "Find", exact: true })).toBeVisible();
+    await expect(page.getByTestId("filter-toggle")).toHaveAccessibleName("Find");
     const count = (await page.getByTestId("filter-count").boundingBox())!;
     expect(count.y).toBeLessThan((await page.getByTestId("filter-text").boundingBox())!.y);
     await pickLabel(page, "ui");
