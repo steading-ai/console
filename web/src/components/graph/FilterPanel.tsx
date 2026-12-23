@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { X } from "lucide-react";
 import { isGate, nodeState, nodeStates, type NodeState, type ProjectGraph } from "@/domain/graph";
 import {
@@ -17,7 +17,7 @@ import {
 import { kindGlyph, namedKinds, shortPrincipal } from "./attributes";
 import { stateStyle } from "./state";
 import { CollapseToggle, useCollapsed, useFoldedBody } from "./collapse";
-import { FacetChips, FacetDropdown, type FacetNoun } from "./FacetDropdown";
+import { FacetDropdown, type FacetNoun } from "./FacetDropdown";
 import { FindChips, type FindChip } from "./FindChips";
 import { cn } from "@/components/ui/cn";
 import { readPref, usePref, writePref, type PrefValue } from "@/components/ui/prefs";
@@ -236,7 +236,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
       : [
           {
             id: "gate",
-            name: "gates",
+            name: gate === "only" ? "gates only" : "no gates",
             label: gate === "only" ? "gates only" : "no gates",
             count: nodes.filter((n) => isGate(n) === (gate === "only")).length,
             mode: "include",
@@ -257,10 +257,10 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
           results and a focused node's panel scroll under it (console#125). */}
       <div ref={headRef} data-testid="filter-head" className="sticky top-0 z-30 border-b border-border bg-surface pb-2">
       {/* The title line is as tall without chips as with one line of them. */}
-      <div className="flex items-start gap-2 px-4 pt-2.5 pb-0.5">
+      <div className="flex items-start gap-2 px-4 pt-2 pb-0.5">
         {/* Folds the controls away (console#52); the filter stays on, its
             chips and count in view. */}
-        <h2 ref={head} className={cn("flex min-h-6 items-center text-sm font-semibold", anyChip ? "shrink-0" : "min-w-0 flex-1")}>
+        <h2 ref={head} className={cn("flex min-h-[26px] items-center text-sm font-semibold", anyChip ? "shrink-0" : "min-w-0 flex-1")}>
           <CollapseToggle collapsed={collapsed} onToggle={toggle} controls="panel-section-filter">
             Find
           </CollapseToggle>
@@ -271,7 +271,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
           others={headerChips}
           fallback={() => head.current?.querySelector("button")?.focus()}
         />
-        <button data-testid="filter-close" onClick={onClose} aria-label="close Find" className="flex h-6 shrink-0 items-center text-faint hover:text-text">
+        <button data-testid="filter-close" onClick={onClose} aria-label="close Find" className="flex h-[26px] shrink-0 items-center text-faint hover:text-text">
           <X className="size-4" />
         </button>
       </div>
@@ -637,9 +637,8 @@ function ChipGroup({
 
 // A facet whose values are picked from a dropdown rather than shown as
 // chips (console#127): no cut, and it never starts folded, since the list
-// scrolls. Its chosen values show as chips below, folded or not, so a
-// folded group still shows what it filters on, and open, so they stay in
-// view when the list has scrolled them away; Tab reaches them from the box.
+// scrolls. What it has chosen shows in Find's header (console#147), and
+// its heading counts it.
 function DropdownGroup<T extends string | number>({
   id,
   title,
@@ -661,31 +660,13 @@ function DropdownGroup<T extends string | number>({
   onSet: Parameters<typeof FacetDropdown<T>>[0]["onSet"];
 }) {
   const view = useGroupView(id, false);
-  const ownInput = useRef<HTMLInputElement>(null);
-  const input = inputRef ?? ownInput;
-  // Focus once the last chip goes: the box, or the group's fold toggle while
-  // the group is folded and the box can't take it: the button that
-  // controls the group's body. One function for the group's life, as the
-  // chips refocus when it changes.
-  const refocus = useCallback(() => {
-    const box = input.current;
-    box?.focus();
-    if (document.activeElement !== box) document.querySelector<HTMLElement>(`[aria-controls="filter-group-${CSS.escape(id)}"]`)?.focus();
-  }, [id, input]);
   const included = facet.include.length;
   const excluded = facet.exclude.length;
   const summary = [String(opts.length), included > 0 && `${included} included`, excluded > 0 && `${excluded} excluded`].filter(Boolean).join(" · ");
   return (
-    <Group
-      id={id}
-      view={view}
-      title={title}
-      summary={summary}
-      extra={extra}
-      after={<FacetChips id={id} noun={noun} options={opts} facet={facet} onSet={onSet} fallback={refocus} />}
-    >
+    <Group id={id} view={view} title={title} summary={summary} extra={extra}>
       <div className="w-full min-w-0">
-        <FacetDropdown id={id} noun={noun} options={opts} facet={facet} onSet={onSet} inputRef={input} />
+        <FacetDropdown id={id} noun={noun} options={opts} facet={facet} onSet={onSet} inputRef={inputRef} />
       </div>
     </Group>
   );
@@ -732,7 +713,6 @@ function Group({
   title,
   summary,
   extra,
-  after,
   children,
 }: {
   id: string;
@@ -740,8 +720,6 @@ function Group({
   title: string;
   summary?: string;
   extra?: ReactNode;
-  // Shown below the body, folded or not.
-  after?: ReactNode;
   children: ReactNode;
 }) {
   const { folded, toggleFold, unfold } = view;
@@ -766,7 +744,6 @@ function Group({
       <div ref={body} id={bodyId} className="mt-1 flex flex-wrap gap-1">
         {children}
       </div>
-      {after}
     </section>
   );
 }

@@ -1,9 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { X } from "lucide-react";
 import type { LabelsMode, ValueMode } from "@/domain/filter";
 import { cn } from "@/components/ui/cn";
 import { usePref } from "@/components/ui/prefs";
 import { fitChips } from "./chipFit";
-import { ChosenChip } from "./FacetDropdown";
+import { modeName, nodes } from "./FacetDropdown";
 
 // One chosen criterion, as Find's header shows it.
 export interface FindChip {
@@ -90,7 +91,7 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
       icon={c.icon}
       count={c.count}
       hint={c.hint}
-      removeLabel={`Clear ${c.name}`}
+      removeLabel={`Remove ${c.name}`}
       onToggle={c.onToggle}
       onRemove={(byKeyboard) => {
         if (byKeyboard) refocus.current = { at: i, ids };
@@ -111,7 +112,7 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
       data-testid="find-chips"
       // Empty, it takes no room but stays mounted, to move focus on once the
       // last chip has gone.
-      className={cn("group/chips relative min-h-6 min-w-0 flex-1 items-center gap-1", chips.length > 0 ? "flex" : "hidden", wrap && "flex-wrap")}
+      className={cn("group/chips relative min-h-[26px] min-w-0 flex-1 items-center gap-1", chips.length > 0 ? "flex" : "hidden", wrap && "flex-wrap")}
     >
       {grouped ? (
         <div
@@ -121,7 +122,7 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
           aria-label={`Labels, match ${labelsMode}`}
           title={`Labels: match ${labelsMode}`}
           className={cn(
-            "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-muted px-0.5 py-px",
+            "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-muted px-[3px] py-0.5",
             labelsMode === "any" && "border-dashed",
             wrap && "flex-wrap",
           )}
@@ -137,6 +138,8 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
           type="button"
           data-testid="find-more"
           aria-expanded={all}
+          // What's hidden, a line each, so a look doesn't take a click.
+          title={all ? undefined : chips.slice(fit).map((c) => `${c.name}${c.mode === "exclude" ? " (excluded)" : ""}`).join("\n")}
           onClick={() => setAll(!all)}
           className="w-14 shrink-0 text-left text-[11px] whitespace-nowrap text-accent hover:underline"
         >
@@ -144,5 +147,76 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
         </button>
       )}
     </div>
+  );
+}
+
+// One chosen value: its name (or
+// icon, the name then in the tooltip) and count, and an X that removes it.
+function ChosenChip({
+  testId,
+  mode,
+  label,
+  icon,
+  count,
+  hint = mode === "include" ? "included: click to exclude" : "excluded: click to include",
+  removeLabel,
+  onToggle,
+  onRemove,
+  className,
+  ...rest
+}: {
+  testId: string;
+  mode: ValueMode;
+  label: string;
+  icon?: ReactNode;
+  count: number;
+  hint?: string;
+  removeLabel: string;
+  onToggle: () => void;
+  onRemove: (byKeyboard: boolean) => void;
+  className?: string;
+  "data-find-chip"?: string;
+}) {
+  return (
+    <span
+      {...rest}
+      className={cn(
+        "flex items-center rounded border text-[11px]",
+        mode === "include" && "border-accent bg-accent/20 text-text",
+        mode === "exclude" && "border-state-blocked/60 bg-state-blocked/10 text-muted",
+        className,
+      )}
+    >
+      <button
+        type="button"
+        data-testid={testId}
+        data-chip-toggle
+        data-mode={mode}
+        onClick={onToggle}
+        // The whole name too, as a long one (an epic's title) is cut.
+        title={`${label} (${hint})`}
+        aria-label={`${label}, ${nodes(count)}, ${modeName[mode]}`}
+        aria-pressed={mode === "include" ? true : "mixed"}
+        className="flex min-w-0 items-center gap-1 py-0.5 pl-1.5"
+      >
+        {mode === "exclude" && <span aria-hidden>−</span>}
+        {icon ? (
+          <span className={cn("flex", mode === "exclude" && "opacity-50")}>{icon}</span>
+        ) : (
+          <span className={cn("truncate", mode === "exclude" && "line-through")}>{label}</span>
+        )}
+        <span className="mono text-faint">{count}</span>
+      </button>
+      <button
+        type="button"
+        aria-label={removeLabel}
+        title="remove"
+        // detail 0: Enter or Space, not a click.
+        onClick={(e) => onRemove(e.detail === 0)}
+        className="flex self-stretch items-center px-1 text-faint hover:text-text"
+      >
+        <X aria-hidden className="size-3" />
+      </button>
+    </span>
   );
 }

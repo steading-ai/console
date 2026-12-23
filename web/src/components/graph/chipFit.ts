@@ -4,7 +4,7 @@
 // Between chips, and between the chips and "+N more": Tailwind's gap-1.
 export const CHIP_GAP = 4;
 // What the rectangle around several labels adds: its border and side padding.
-export const GROUP_CHROME = 6;
+export const GROUP_CHROME = 8;
 // Kept for the "+N more" button: Tailwind's w-14.
 export const MORE_WIDTH = 56;
 
