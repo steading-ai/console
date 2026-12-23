@@ -706,8 +706,8 @@ function ProjectPage() {
             data-testid="filter-toggle"
             onClick={open ? closeFilter : () => openFilter()}
             aria-pressed={open}
-            aria-label="Search and filter"
-            title="Search and filter (/)"
+            aria-label="Find"
+            title="Find (/)"
             className={cn(
               "hidden items-center rounded-md border p-1.5 md:flex",
               open ? "border-accent bg-accent/15 text-text" : "border-border text-muted hover:text-text",

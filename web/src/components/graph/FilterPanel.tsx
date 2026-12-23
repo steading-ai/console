@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { X } from "lucide-react";
-import { nodeState, nodeStates, type NodeState, type ProjectGraph } from "@/domain/graph";
+import { isGate, nodeState, nodeStates, type NodeState, type ProjectGraph } from "@/domain/graph";
 import {
   activeFacets,
   cycleValue,
@@ -18,6 +18,7 @@ import { kindGlyph, namedKinds, shortPrincipal } from "./attributes";
 import { stateStyle } from "./state";
 import { CollapseToggle, useCollapsed, useFoldedBody } from "./collapse";
 import { FacetChips, FacetDropdown, type FacetNoun } from "./FacetDropdown";
+import { FindChips, type FindChip } from "./FindChips";
 import { cn } from "@/components/ui/cn";
 import { readPref, usePref, writePref, type PrefValue } from "@/components/ui/prefs";
 
@@ -86,7 +87,7 @@ export interface FilterPanelProps {
   // in search folds the search to its header for that focus (console#125),
   // leaving this device's stored fold as it was.
   fold?: [boolean, () => void];
-  // The sticky header (title, reset, close, count), for the page to measure:
+  // The sticky header (title, chips, close, count, reset), for the page to measure:
   // what sticks below it in the panel sticks that much lower (console#125).
   headRef?: Ref<HTMLDivElement>;
 }
@@ -161,15 +162,18 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
   const facets: {
     key: "labels" | "kind" | "state" | "priority" | "epic" | "assignee";
     title: string;
+    // One value of it, for its header chip's remove button.
+    one: string;
     options: Option<string | number>[];
     // Shown in place of the value's name, which becomes the chip's tooltip
     // (console#87): kinds and states have icons the canvas already uses.
     icon?: (value: string | number) => ReactNode;
   }[] = [
-    { key: "labels", title: "Labels", options: options(nodes.flatMap((n) => n.labels), filter.labels, String, byText) },
+    { key: "labels", title: "Labels", one: "label", options: options(nodes.flatMap((n) => n.labels), filter.labels, String, byText) },
     {
       key: "kind",
       title: "Kind",
+      one: "kind",
       options: options(nodes.map(kindOf), filter.kind, String, byText, namedKinds),
       icon: (k) => {
         const Icon = kindGlyph(String(k));
@@ -179,16 +183,18 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
     {
       key: "state",
       title: "State",
+      one: "state",
       options: options(nodes.map(nodeState), filter.state, String, inOrder(nodeStates), nodeStates),
       icon: (s) => {
         const { icon: Icon, label } = stateStyle[s as NodeState];
         return <Icon aria-hidden data-state={s} strokeWidth={2.5} className={cn("size-3.5", label)} />;
       },
     },
-    { key: "priority", title: "Priority", options: options(nodes.map(priorityOf), filter.priority, (p) => p.toUpperCase(), inOrder(priorityNames), priorityNames) },
+    { key: "priority", title: "Priority", one: "priority", options: options(nodes.map(priorityOf), filter.priority, (p) => p.toUpperCase(), inOrder(priorityNames), priorityNames) },
     {
       key: "epic",
       title: "Epic",
+      one: "epic",
       options: options(
         nodes.flatMap((n) => {
           const p = graph.nodes.get(n.parentId);
@@ -199,8 +205,49 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
         (a, b) => a - b,
       ),
     },
-    { key: "assignee", title: "Assignee", options: options(nodes.flatMap((n) => (n.assignee ? [n.assignee] : [])), filter.assignee, shortPrincipal, byText) },
+    { key: "assignee", title: "Assignee", one: "assignee", options: options(nodes.flatMap((n) => (n.assignee ? [n.assignee] : [])), filter.assignee, shortPrincipal, byText) },
   ];
+  // The header's chips: every chosen value, in the order the groups stand
+  // below and the values stand in each. The search text has its own box.
+  const chosen = facets.map(({ key, one, options: opts, icon }) =>
+    opts.flatMap((o): FindChip[] => {
+      const facet = (f: GraphFilter) => f[key] as Facet<string | number>;
+      const mode = modeOf(facet(filter), o.value);
+      if (mode === "off") return [];
+      return [
+        {
+          id: `${key}-${o.value}`,
+          name: `${one} ${o.label}`,
+          label: o.label,
+          icon: icon?.(o.value),
+          count: o.count,
+          mode,
+          onToggle: () => onEdit((f) => setMode(facet(f), o.value, mode === "include" ? "exclude" : "include")),
+          onRemove: () => onEdit((f) => setMode(facet(f), o.value, "off")),
+        },
+      ];
+    }),
+  );
+  const [labelChips, ...otherChips] = chosen;
+  const { gate } = filter;
+  const gateChips: FindChip[] =
+    gate === "any"
+      ? []
+      : [
+          {
+            id: "gate",
+            name: "gates",
+            label: gate === "only" ? "gates only" : "no gates",
+            count: nodes.filter((n) => isGate(n) === (gate === "only")).length,
+            mode: "include",
+            hint: gate === "only" ? "click for no gates" : "click for gates only",
+            onToggle: () => onEdit((f) => (f.gate = gate === "only" ? "none" : "only")),
+            onRemove: () => onEdit((f) => (f.gate = "any")),
+          },
+        ];
+  const headerChips = [...otherChips.flat(), ...gateChips];
+  const anyChip = labelChips.length + headerChips.length > 0;
+  const head = useRef<HTMLHeadingElement>(null);
 
   return (
     // No box of its own (display: contents), so the header sticks against
@@ -209,30 +256,41 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
       {/* The header sticks at the panel's top while the controls, the
           results and a focused node's panel scroll under it (console#125). */}
       <div ref={headRef} data-testid="filter-head" className="sticky top-0 z-30 border-b border-border bg-surface pb-2">
-      <div className="flex items-center gap-2 px-4 pt-3 pb-1">
-        {/* Folds the controls away (console#52); the filter stays on and its
-            count stays in view. */}
-        <h2 className="min-w-0 flex-1 text-sm font-semibold">
+      {/* As tall with chips as without, so choosing the first moves nothing. */}
+      <div className="flex items-start gap-2 px-4 pt-2.5 pb-0.5">
+        {/* Folds the controls away (console#52); the filter stays on, its
+            chips and count in view. */}
+        <h2 ref={head} className={cn("flex min-h-6 items-center text-sm font-semibold", anyChip ? "shrink-0" : "min-w-0 flex-1")}>
           <CollapseToggle collapsed={collapsed} onToggle={toggle} controls="panel-section-filter">
-            Search / filter
+            Find
           </CollapseToggle>
         </h2>
-        <button data-testid="filter-reset" onClick={onReset} className="text-xs text-faint hover:text-text">
-          reset
-        </button>
-        <button data-testid="filter-close" onClick={onClose} aria-label="close filter" className="text-faint hover:text-text">
+        <FindChips
+          labels={labelChips}
+          labelsMode={filter.labels.mode}
+          others={headerChips}
+          fallback={() => head.current?.querySelector("button")?.focus()}
+        />
+        <button data-testid="filter-close" onClick={onClose} aria-label="close Find" className="flex h-6 shrink-0 items-center text-faint hover:text-text">
           <X className="size-4" />
         </button>
       </div>
-      <p data-testid="filter-count" data-texts={texts} className="px-4 text-[11px] text-faint">
-        {hits === undefined
-          ? `Nothing is filtered: choose a value, or type to search ${searched(filter)}.`
-          : texts === "loading"
-            ? `Loading ${readNoun(filter)}… ${hits} of ${drawn} drawn match so far`
-            : texts === "failed"
-              ? `${capitalize(readNoun(filter))} couldn't be read: ${hits} of ${drawn} drawn match without them`
-              : `${hits} of ${drawn} drawn match`}
-      </p>
+      <div className="flex items-baseline gap-2 px-4 text-[11px] text-faint">
+        <p data-testid="filter-count" data-texts={texts} className="min-w-0 flex-1">
+          {hits === undefined
+            ? `Nothing is filtered: choose a value, or type to search ${searched(filter)}.`
+            : texts === "loading"
+              ? `Loading ${readNoun(filter)}… ${hits} of ${drawn} drawn match so far`
+              : texts === "failed"
+                ? `${capitalize(readNoun(filter))} couldn't be read: ${hits} of ${drawn} drawn match without them`
+                : `${hits} of ${drawn} drawn match`}
+        </p>
+        {!collapsed && (
+          <button data-testid="filter-reset" onClick={onReset} className="shrink-0 hover:text-text">
+            reset
+          </button>
+        )}
+      </div>
       </div>
       {/* Hidden, not unmounted, so text still waiting to reach the address
           isn't lost. */}

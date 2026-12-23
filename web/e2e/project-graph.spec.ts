@@ -2376,7 +2376,7 @@ test.describe("filter mode", () => {
     // The button is an icon, named for both its jobs; the match count sits
     // just under the panel's heading, above the controls.
     await expect(page.getByTestId("filter-toggle")).toHaveText("");
-    await expect(page.getByRole("button", { name: "Search and filter" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Find", exact: true })).toBeVisible();
     const count = (await page.getByTestId("filter-count").boundingBox())!;
     expect(count.y).toBeLessThan((await page.getByTestId("filter-text").boundingBox())!.y);
     await pickLabel(page, "ui");
@@ -3497,7 +3497,7 @@ test.describe("search stays open while following a hit", () => {
   const [lead, badger, middle, , heron, far] = [0, 1, 2, 3, 4, 5].map((i) => () => n[i]);
   const search = (page: Page, q = "q=otter&qBody=false") => page.goto(`${state.baseURL}/projects/${project}?filter=1&${q}`);
   const filterPanel = (page: Page) => page.getByTestId("filter-panel");
-  const searchToggle = (page: Page) => filterPanel(page).getByRole("button", { name: "Search / filter" });
+  const searchToggle = (page: Page) => filterPanel(page).getByRole("button", { name: "Find", exact: true });
   const dim = (page: Page, x: Filed) => card(page, x).locator("[data-dimmed]");
   const panelMarks = (page: Page) =>
     page.evaluate(() =>
@@ -3718,7 +3718,7 @@ test.describe("hits outside the focus fold away (console#134)", () => {
   const focus = () => n[0];
   const outsideRows = (page: Page) => page.locator('[data-testid="filter-result"][data-outside]');
   const toggle = (page: Page) => page.getByTestId("filter-outside-toggle");
-  const searchToggle = (page: Page) => page.getByTestId("filter-panel").getByRole("button", { name: "Search / filter" });
+  const searchToggle = (page: Page) => page.getByTestId("filter-panel").getByRole("button", { name: "Find", exact: true });
   const open = async (page: Page) => {
     await page.goto(`${state.baseURL}/projects/${project}?focus=${focus().number}&filter=true&q=otter&qBody=false`);
     await expect(page.getByTestId("node-title")).toHaveText("otter focus");
@@ -3794,7 +3794,7 @@ test.describe("opening search keeps the focus (console#132)", () => {
     skift(["update", p.k2.reference, "--body", body, "-p", project]);
   });
   const filterPanel = (page: Page) => page.getByTestId("filter-panel");
-  const searchToggle = (page: Page) => filterPanel(page).getByRole("button", { name: "Search / filter" });
+  const searchToggle = (page: Page) => filterPanel(page).getByRole("button", { name: "Find", exact: true });
   const drawn = (page: Page) => page.locator(".react-flow__node").evaluateAll((els) => els.map((e) => e.getAttribute("data-id")).sort());
   const viewport = (page: Page) => page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
   const dim = (page: Page, x: Filed) => card(page, x).locator("[data-dimmed]").first();
@@ -4960,7 +4960,7 @@ test.describe("collapsible sections", () => {
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 
-  test("folding Search / filter hides only its controls: the filter stays on and its count in view", async ({ page }) => {
+  test("folding Find hides only its controls and reset: the filter stays on, its chips and count in view", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${slug}?filter=1&labels=graph-ui`);
     const toggle = page.getByTestId("filter-panel").getByTestId("section-toggle");
     await expect(page.getByTestId("filter-text")).toBeVisible();
@@ -4969,6 +4969,8 @@ test.describe("collapsible sections", () => {
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByTestId("filter-text")).toBeHidden();
     await expect(page.getByTestId("filter-count")).toBeVisible();
+    await expect(page.getByTestId("find-chip-labels-graph-ui")).toBeVisible();
+    await expect(page.getByTestId("filter-reset")).toHaveCount(0);
     await expect(card(page, g.a).locator("[data-dimmed]")).toHaveAttribute("data-dimmed", "true");
     // The text typed just before folding still reached the address.
     await expect(page).toHaveURL(/[?&]q=node(&|$)/);
@@ -5045,7 +5047,7 @@ test.describe("collapsible sections", () => {
     expect(Math.abs(heading.y - (strip.y + strip.height))).toBeLessThan(1.5);
   });
 
-  test("the toolbar button unfolds a folded Search / filter with the cursor in its text box", async ({ page }) => {
+  test("the toolbar button unfolds a folded Find with the cursor in its text box", async ({ page }) => {
     await page.goto(`${state.baseURL}/projects/${slug}?filter=1`);
     const toggle = page.getByTestId("filter-panel").getByTestId("section-toggle");
     await toggle.click();
@@ -5056,11 +5058,11 @@ test.describe("collapsible sections", () => {
     await expect(page.getByTestId("filter-text")).toBeFocused();
   });
 
-  test("reset and Escape still work while Search / filter is folded", async ({ page }) => {
-    await page.goto(`${state.baseURL}/projects/${slug}?filter=1&labels=graph-ui&q=node`);
+  test("a chip's X and Escape still work while Find is folded", async ({ page }) => {
+    await page.goto(`${state.baseURL}/projects/${slug}?filter=1&labels=graph-ui`);
     await page.getByTestId("filter-panel").getByTestId("section-toggle").click();
-    await page.getByTestId("filter-reset").click();
-    await expect(page).not.toHaveURL(/labels=|q=/);
+    await page.getByRole("button", { name: "Clear label graph-ui" }).click();
+    await expect(page).not.toHaveURL(/labels=/);
     await expect(page.locator('[data-dimmed="true"]')).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("filter-panel")).toHaveCount(0);
@@ -6803,6 +6805,63 @@ test.describe("labels dropdown", () => {
     await expect(chip(page, "apple")).toHaveCount(0);
   });
 
+  const header = (page: Page) => page.getByTestId("find-chips");
+  const headerIds = (page: Page) =>
+    header(page).locator('[data-testid^="find-chip-"]:visible').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")!.replace("find-chip-", "")));
+
+  test("Find's header shows a chip per criterion, in the panel's order whatever the address's, and an X removes one", async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 800 });
+    await page.addInitScript(() => localStorage.setItem("steading.graph.findChipsAll", "true"));
+    await visit(page, "&gate=none&priority=p2&state=ready&kind=task&labels=banana,apple");
+    await expect.poll(() => headerIds(page)).toEqual(["labels-apple", "labels-banana", "kind-task", "state-ready", "priority-p2", "gate"]);
+    await expect(page.getByTestId("find-chip-labels-apple")).toHaveText("apple2");
+    await page.getByRole("button", { name: "Clear kind task" }).click();
+    await expect(page).not.toHaveURL(/kind=/);
+    await page.getByRole("button", { name: "Clear gates" }).click();
+    await expect(page).not.toHaveURL(/gate=/);
+    await expect.poll(() => headerIds(page)).toEqual(["labels-apple", "labels-banana", "state-ready", "priority-p2"]);
+  });
+
+  test("several labels share a rectangle in Find's header, dashed for any and solid for all; one has none", async ({ page }) => {
+    await visit(page, "&labels=apple,banana");
+    const group = page.getByTestId("find-labels");
+    await expect(group).toHaveCSS("border-top-style", "dashed");
+    await page.getByTestId("filter-labelsMode-all").click();
+    await expect(group).toHaveCSS("border-top-style", "solid");
+    await page.getByRole("button", { name: "Clear label apple" }).click();
+    await expect(group).toHaveCount(0);
+    await expect(page.getByTestId("find-chip-labels-banana")).toBeVisible();
+  });
+
+  test("chips past Find's title line wait behind +N more, which wraps them all into view and back", async ({ page }) => {
+    await visit(page, "&priority=p0,p1,p2,p3&labels=apple,banana,cherry");
+    const more = page.getByTestId("find-more");
+    await expect(more).toHaveText(/^\+\d more$/);
+    const shown = await headerIds(page);
+    expect(shown.length).toBeGreaterThan(0);
+    await expect(more).toHaveText(`+${7 - shown.length} more`);
+    expect((await header(page).boundingBox())!.height).toBeLessThan(28);
+    await more.click();
+    await expect(more).toHaveText("fewer");
+    expect(await headerIds(page)).toHaveLength(7);
+    expect((await header(page).boundingBox())!.height).toBeGreaterThan(28);
+    // This device's choice: it holds over a reload.
+    await page.reload();
+    await expect(more).toHaveText("fewer");
+    await more.click();
+    expect(await headerIds(page)).toEqual(shown);
+  });
+
+  test("a header chip removed by keyboard hands focus to the next, then to Find's own toggle", async ({ page }) => {
+    await visit(page, "&priority=p1,p2");
+    await page.getByRole("button", { name: "Clear priority P1" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("find-chip-priority-p2")).toBeFocused();
+    await page.getByRole("button", { name: "Clear priority P2" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("filter-panel").getByTestId("section-toggle")).toBeFocused();
+  });
+
   test("with the group folded, the chosen chips still show", async ({ page }) => {
     await visit(page, "&labels=apple,-banana");
     const group = page.getByTestId("filter-group-labels");
@@ -7154,7 +7213,7 @@ test.describe("label tags in the side panel (console#131)", () => {
     await expect(labelsBox(page)).toBeFocused();
     expect(await folds(page)).toEqual(["filter"]);
     // Folding it is the reader's: the stored fold shows again.
-    await page.getByTestId("filter-panel").getByRole("button", { name: "Search / filter" }).click();
+    await page.getByTestId("filter-panel").getByRole("button", { name: "Find", exact: true }).click();
     await expect(labelsBox(page)).toBeHidden();
     expect(await folds(page)).toEqual(["filter"]);
   });
@@ -9498,7 +9557,7 @@ test.describe("node references link to their node (console#141)", () => {
   test("text typed into the search just before a click to another project is kept for Back", async ({ page }) => {
     await focus(page, r.src, "&filter=1&q=follow");
     // With a node focused, the search's controls are folded under its toggle.
-    await page.getByTestId("filter-panel").getByRole("button", { name: "Search / filter" }).click();
+    await page.getByTestId("filter-panel").getByRole("button", { name: "Find", exact: true }).click();
     await page.getByTestId("filter-text").fill("follows");
     await link(page.getByTestId("node-body"), r.x1.reference).click();
     await focusedIs(page, r.x1, "a node in the other project", rx);

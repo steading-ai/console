@@ -1,0 +1,148 @@
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { LabelsMode, ValueMode } from "@/domain/filter";
+import { cn } from "@/components/ui/cn";
+import { usePref } from "@/components/ui/prefs";
+import { fitChips } from "./chipFit";
+import { ChosenChip } from "./FacetDropdown";
+
+// One chosen criterion, as Find's header shows it.
+export interface FindChip {
+  // Unique among the chips, and its test id: "labels-ui".
+  id: string;
+  // What its remove button calls it: "label ui".
+  name: string;
+  label: string;
+  icon?: ReactNode;
+  count: number;
+  mode: Exclude<ValueMode, "off">;
+  // What a click on the chip does, for its tooltip.
+  hint?: string;
+  onToggle: () => void;
+  onRemove: () => void;
+}
+
+// Every chosen criterion, on Find's title line, folded or not. `labels`
+// come first, as their group does in the panel; two or more sit in a thin
+// rectangle, dashed when a node needs any of them, solid when all.
+//
+// One line by default: the chips that don't fit wait behind "+N more",
+// which wraps them all into view. That choice is this device's (ADR-005),
+// like a long filter group's.
+export function FindChips({ labels, labelsMode, others, fallback }: {
+  labels: readonly FindChip[];
+  labelsMode: LabelsMode;
+  others: readonly FindChip[];
+  // Puts focus somewhere once the last chip is removed by keyboard.
+  fallback: () => void;
+}) {
+  const chips = [...labels, ...others];
+  const grouped = labels.length > 1;
+  const [all, setAll] = usePref<boolean>("steading.graph.findChipsAll", false);
+  const [fit, setFit] = useState(chips.length);
+  const box = useRef<HTMLDivElement>(null);
+
+  // Chips behind "+N more" aren't laid out, and a lone shown one may be cut
+  // short, so data-measuring gives each its one-line width for the
+  // moment it takes to read them. Nothing paints in between.
+  const measure = useCallback(() => {
+    const el = box.current;
+    if (!el) return 0;
+    el.dataset.measuring = "";
+    const widths = [...el.querySelectorAll<HTMLElement>("[data-find-chip]")].map((c) => c.getBoundingClientRect().width);
+    delete el.dataset.measuring;
+    return fitChips(widths, grouped, el.getBoundingClientRect().width);
+  }, [grouped]);
+
+  // The chip removed by keyboard: focus moves to the one that takes its
+  // place, else the one before, once the address has let it go.
+  const refocus = useRef<{ at: number; ids: string }>(undefined);
+  const ids = chips.map((c) => c.id).join("\u0000");
+  // Every render: a count, a name or the set of chips may have changed.
+  useLayoutEffect(() => {
+    const next = measure();
+    // Focus waits for the render that settles which chips show.
+    if (next !== fit) return setFit(next);
+    const from = refocus.current;
+    if (!from || from.ids === ids) return;
+    refocus.current = undefined;
+    const toggles = [...(box.current?.querySelectorAll<HTMLElement>("[data-chip-toggle]") ?? [])].filter((t) => t.getClientRects().length > 0);
+    const to = toggles[Math.min(from.at, toggles.length - 1)];
+    if (to) to.focus();
+    else fallback();
+  });
+  // The panel dragged wider or narrower.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setFit(measure()));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure]);
+
+  const over = fit < chips.length;
+  const wrap = all && over;
+  const draw = (c: FindChip, i: number) => (
+    <ChosenChip
+      key={c.id}
+      testId={`find-chip-${c.id}`}
+      mode={c.mode}
+      label={c.label}
+      icon={c.icon}
+      count={c.count}
+      hint={c.hint}
+      removeLabel={`Clear ${c.name}`}
+      onToggle={c.onToggle}
+      onRemove={(byKeyboard) => {
+        if (byKeyboard) refocus.current = { at: i, ids };
+        c.onRemove();
+      }}
+      data-find-chip=""
+      className={cn(
+        "h-5 min-w-0",
+        chips.length > 1 && !wrap ? "max-w-36" : "max-w-full",
+        !wrap && i >= fit && "hidden",
+        "group-data-[measuring]/chips:absolute group-data-[measuring]/chips:flex group-data-[measuring]/chips:w-max group-data-[measuring]/chips:max-w-36",
+      )}
+    />
+  );
+  return (
+    <div
+      ref={box}
+      data-testid="find-chips"
+      // Empty, it takes no room but stays mounted, to move focus on once the
+      // last chip has gone.
+      className={cn("group/chips relative min-h-6 min-w-0 flex-1 items-center gap-1", chips.length > 0 ? "flex" : "hidden", wrap && "flex-wrap")}
+    >
+      {grouped ? (
+        <div
+          role="group"
+          data-testid="find-labels"
+          data-mode={labelsMode}
+          aria-label={`Labels, match ${labelsMode}`}
+          title={`Labels: match ${labelsMode}`}
+          className={cn(
+            "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border-strong p-0.5",
+            labelsMode === "any" && "border-dashed",
+            wrap && "flex-wrap",
+          )}
+        >
+          {labels.map(draw)}
+        </div>
+      ) : (
+        labels.map(draw)
+      )}
+      {others.map((c, i) => draw(c, labels.length + i))}
+      {over && (
+        <button
+          type="button"
+          data-testid="find-more"
+          aria-expanded={all}
+          onClick={() => setAll(!all)}
+          className="w-14 shrink-0 text-left text-[11px] whitespace-nowrap text-accent hover:underline"
+        >
+          {all ? "fewer" : `+${chips.length - fit} more`}
+        </button>
+      )}
+    </div>
+  );
+}

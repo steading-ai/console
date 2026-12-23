@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Check, Minus, X } from "lucide-react";
 import { modeOf, type Facet, type ValueMode } from "@/domain/filter";
 import { filterItems } from "@/components/ui/Switcher";
@@ -372,46 +372,93 @@ export function FacetChips<T extends string | number>({
       {chosen.map((o, i) => {
         const mode = modeOf(facet, o.value);
         return (
-          <span
+          <ChosenChip
             key={String(o.value)}
-            className={cn(
-              "mr-1 mb-1 flex max-w-full min-w-0 items-center rounded border text-[11px]",
-              mode === "include" && "border-accent bg-accent/20 text-text",
-              mode === "exclude" && "border-state-blocked/60 bg-state-blocked/10 text-muted",
-            )}
-          >
-            <button
-              type="button"
-              data-testid={`filter-${id}-chip-${o.value}`}
-              data-chip-toggle
-              data-mode={mode}
-              onClick={() => onSet(o.value, mode === "include" ? "exclude" : "include")}
-              // The whole name too, as a long one (an epic's title) is cut.
-              title={`${o.label} (${mode === "include" ? "included: click to exclude" : "excluded: click to include"})`}
-              aria-label={`${o.label}, ${nodes(o.count)}, ${modeName[mode]}`}
-              aria-pressed={mode === "include" ? true : "mixed"}
-              className="flex min-w-0 items-center gap-1 py-0.5 pl-1.5"
-            >
-              {mode === "exclude" && <span aria-hidden>−</span>}
-              <span className={cn("truncate", mode === "exclude" && "line-through")}>{o.label}</span>
-              <span className="mono text-faint">{o.count}</span>
-            </button>
-            <button
-              type="button"
-              aria-label={`Remove ${noun.one} ${o.label}`}
-              title="remove"
-              onClick={(e) => {
-                // detail 0: Enter or Space, not a click.
-                if (e.detail === 0) refocus.current = i;
-                onSet(o.value, "off");
-              }}
-              className="flex self-stretch items-center px-1 text-faint hover:text-text"
-            >
-              <X aria-hidden className="size-3" />
-            </button>
-          </span>
+            testId={`filter-${id}-chip-${o.value}`}
+            mode={mode}
+            label={o.label}
+            count={o.count}
+            removeLabel={`Remove ${noun.one} ${o.label}`}
+            onToggle={() => onSet(o.value, mode === "include" ? "exclude" : "include")}
+            onRemove={(byKeyboard) => {
+              if (byKeyboard) refocus.current = i;
+              onSet(o.value, "off");
+            }}
+            className="mr-1 mb-1 max-w-full min-w-0"
+          />
         );
       })}
     </div>
+  );
+}
+
+// One chosen value, below its dropdown or in Find's header: its name (or
+// icon, the name then in the tooltip) and count, and an X that removes it.
+export function ChosenChip({
+  testId,
+  mode,
+  label,
+  icon,
+  count,
+  hint = mode === "include" ? "included: click to exclude" : "excluded: click to include",
+  removeLabel,
+  onToggle,
+  onRemove,
+  className,
+  ...rest
+}: {
+  testId: string;
+  mode: ValueMode;
+  label: string;
+  icon?: ReactNode;
+  count: number;
+  hint?: string;
+  removeLabel: string;
+  onToggle: () => void;
+  onRemove: (byKeyboard: boolean) => void;
+  className?: string;
+  "data-find-chip"?: string;
+}) {
+  return (
+    <span
+      {...rest}
+      className={cn(
+        "flex items-center rounded border text-[11px]",
+        mode === "include" && "border-accent bg-accent/20 text-text",
+        mode === "exclude" && "border-state-blocked/60 bg-state-blocked/10 text-muted",
+        className,
+      )}
+    >
+      <button
+        type="button"
+        data-testid={testId}
+        data-chip-toggle
+        data-mode={mode}
+        onClick={onToggle}
+        // The whole name too, as a long one (an epic's title) is cut.
+        title={`${label} (${hint})`}
+        aria-label={`${label}, ${nodes(count)}, ${modeName[mode]}`}
+        aria-pressed={mode === "include" ? true : "mixed"}
+        className="flex min-w-0 items-center gap-1 py-0.5 pl-1.5"
+      >
+        {mode === "exclude" && <span aria-hidden>−</span>}
+        {icon ? (
+          <span className={cn("flex", mode === "exclude" && "opacity-50")}>{icon}</span>
+        ) : (
+          <span className={cn("truncate", mode === "exclude" && "line-through")}>{label}</span>
+        )}
+        <span className="mono text-faint">{count}</span>
+      </button>
+      <button
+        type="button"
+        aria-label={removeLabel}
+        title="remove"
+        // detail 0: Enter or Space, not a click.
+        onClick={(e) => onRemove(e.detail === 0)}
+        className="flex self-stretch items-center px-1 text-faint hover:text-text"
+      >
+        <X aria-hidden className="size-3" />
+      </button>
+    </span>
   );
 }
