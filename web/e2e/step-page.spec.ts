@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import type { State } from "./global-setup";
 import { callMill, startRun } from "./lib/run";
-import { spawnService, stopByPid, waitForSocket } from "./services";
+import { restartSkift, spawnService, stopByPid, waitForSocket } from "./services";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_DIR = resolve(__dirname, "testdata", "workflows", "scripted-logs");
@@ -38,8 +38,7 @@ async function createNode(title: string, body: string): Promise<string> {
     return parse(execFileSync("skift", args).toString());
   } catch (err) {
     if (!(err instanceof Error) || !err.message.includes("not reachable")) throw err;
-    spawnService(state.servicesDir, "skift", "skift", ["serve", "--socket", state.skiftSocket, "--database-url", state.skiftDatabaseURL]);
-    await waitForSocket(state.skiftSocket, 15000);
+    await restartSkift(state.servicesDir, state.skiftSocket, state.skiftDatabaseURL);
     return parse(execFileSync("skift", args).toString());
   }
 }

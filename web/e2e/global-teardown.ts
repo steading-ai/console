@@ -4,14 +4,8 @@
 // process, not a worker's, so the pids and paths setup discovered are read
 // back from process.env rather than an import — Playwright loads the two
 // files as separate modules.
-import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { State } from "./global-setup";
-import { copyServiceLogs, disarmReaper, reap, stopByPid } from "./services";
-
-// Where the run's service logs are kept: beside the specs' own output, so
-// CI's artifact of web/test-results carries them (console#146).
-const SERVICE_LOGS_OUT = join(dirname(fileURLToPath(import.meta.url)), "..", "test-results", "service-logs");
+import { disarmReaper, reap, stopByPid } from "./services";
 
 export default async function globalTeardown(): Promise<void> {
   const raw = process.env.STEADING_E2E_STATE;
@@ -23,9 +17,8 @@ export default async function globalTeardown(): Promise<void> {
   // a spec spawned or restarted itself (a skift serve brought back after a
   // restart scenario, say), which no pid in State names.
   await Promise.all([stopByPid(state.steadingPid), stopByPid(state.millPid), stopByPid(state.skiftPid)]);
-  // Before reap deletes the services folder: skift's and mill's output, from
-  // setup's servers and every restart a spec made, one folder per run.
-  copyServiceLogs(state.servicesDir, join(SERVICE_LOGS_OUT, basename(state.servicesDir)));
+  // reap stops what's left (a spec's restarts), then keeps the run's service
+  // logs in web/test-results/service-logs before it deletes the folder.
   disarmReaper(state.containerName);
   reap(state.containerName, state.servicesDir);
 }

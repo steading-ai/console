@@ -8,17 +8,18 @@
 // runs other sessions may have going.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkDiskSpace, sweepLeftovers, waitForListenAddr, waitForSocket } from "./services";
+import { checkDiskSpace, reap, sweepLeftovers, waitForListenAddr, waitForSocket } from "./services";
 import globalSetup from "./global-setup";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const HOLDER = join(__dirname, "testdata", "hold-services.mjs");
+const SPAWN_SERVICE = join(__dirname, "testdata", "spawn-service.mjs");
 const SIGNAL_CONFIG = join(__dirname, "testdata", "signal", "playwright.config.ts");
 const PLAYWRIGHT_CLI = createRequire(import.meta.url).resolve("@playwright/test/cli");
 
@@ -372,4 +373,46 @@ describe("services", () => {
       else process.env.STEADING_E2E_MIN_FREE_MB = before;
     }
   });
+
+  // console#146: a service a spec starts must outlive the Playwright
+  // worker that started it, which exits after any test fails. On a pipe to
+  // that worker, a server dies on its next write; on a file, it lives on.
+  it("a service started with spawnService outlives the process that started it, and keeps logging to its file", async () => {
+    const dir = mkdtempSync(join(realpathSync(process.env.TMPDIR ?? "/tmp"), "spawn-service-"));
+    tmps.push(dir);
+    const out = execFileSync(process.execPath, [SPAWN_SERVICE, dir]).toString();
+    const { pid } = JSON.parse(out.trim().split("\n").pop()!) as { pid: number };
+    try {
+      const log = join(dir, "service-logs", "ticker.log");
+      await new Promise((r) => setTimeout(r, 400));
+      const first = statSync(log).size;
+      await new Promise((r) => setTimeout(r, 400));
+      expect(() => process.kill(pid, 0), "the service is still running").not.toThrow();
+      expect(statSync(log).size, "and still writing its log").toBeGreaterThan(first);
+      const text = readFileSync(log, "utf8");
+      expect(text).toMatch(new RegExp(`^--- \\S+ ticker \\(pid ${pid}\\) started by the Playwright runner`, "m"));
+      expect(text).toContain("tick");
+    } finally {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
+  });
+
+  it("reap keeps a run's service logs in web/test-results/service-logs before it deletes the run's folder", () => {
+    const dir = mkdtempSync(join(realpathSync(process.env.TMPDIR ?? "/tmp"), "steading-e2e-keeplogs-"));
+    tmps.push(dir);
+    mkdirSync(join(dir, "service-logs"));
+    writeFileSync(join(dir, "service-logs", "skift.log"), "the last thing skift said\n");
+    const kept = join(__dirname, "..", "test-results", "service-logs");
+    reap(`steading-e2e-keeplogs-${randomBytes(3).toString("hex")}`, dir, 100);
+    expect(existsSync(dir), "the run's folder is gone").toBe(false);
+    const copies = readdirSync(kept).filter((d) => d.endsWith(basename(dir)));
+    expect(copies, "one copy, named for this run").toHaveLength(1);
+    expect(readFileSync(join(kept, copies[0], "skift.log"), "utf8")).toBe("the last thing skift said\n");
+    rmSync(join(kept, copies[0]), { recursive: true, force: true });
+  });
+
 });

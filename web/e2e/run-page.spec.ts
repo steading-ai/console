@@ -291,7 +291,7 @@ test.describe.serial("when dagger goes unreachable", () => {
   // Not stopped in an afterAll: state.skiftPid above is gone for good once
   // this test kills it, so this replacement is what every spec running
   // after this one — in a full `make e2e`, not this file in isolation —
-  // relies on on to reach skift at all. Killing it here once the recovery
+  // relies on to reach skift at all. Killing it here once the recovery
   // assertions pass would prove the recovery this test exists to prove,
   // then immediately undo it for everyone else.
   let restarted: ChildProcess | undefined;

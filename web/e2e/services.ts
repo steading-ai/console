@@ -4,16 +4,112 @@
 // shared between checkouts: every name is randomised so two `make e2e`
 // invocations on one machine never collide.
 import { randomBytes } from "node:crypto";
-import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type ChildProcess, execFileSync, spawn, type SpawnOptions } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function randomSuffix(): string {
   return randomBytes(4).toString("hex");
+}
+
+// Where a run's services write their output: service-logs/ in its services
+// folder, one file per service, appended to by every process of it (a
+// restart writes on after the one it replaced).
+const SERVICE_LOGS = "service-logs";
+
+// Where reap keeps a run's service logs once it deletes the services
+// folder: beside the specs' own output, so CI's artifact of web/test-results
+// carries them (console#146). `make e2e` clears it before a run.
+const SERVICE_LOGS_OUT = join(__dirname, "..", "test-results", "service-logs");
+
+// Who is starting a service, for its log's header: a Playwright worker (a
+// spec's restart) or the runner itself (global setup).
+const starter = () => (process.env.TEST_WORKER_INDEX !== undefined ? `Playwright worker ${process.env.TEST_WORKER_INDEX} (pid ${process.pid})` : `the Playwright runner (pid ${process.pid})`);
+
+// spawnService starts a long-lived service (skift serve, mill serve) with
+// its stdout and stderr going to <dir>/service-logs/<name>.log, never a pipe
+// (console#146). A pipe belongs to the process that spawned the service: a
+// spec's restart is spawned from a Playwright worker, which exits after any
+// test fails, and a Go server whose next log line meets that closed pipe
+// dies of SIGPIPE, leaving every spec after it without skift. A pipe nobody
+// reads fills, too, and then blocks the server's writes. The file outlives
+// both, and reap keeps it (keepServiceLogs).
+//
+// Each start writes a header line naming the process, who started it and
+// when, so the instances one file holds can be told apart; and an exit line
+// when the starter sees it exit, which it doesn't once it has exited itself.
+// A service killed by a signal (SIGPIPE, SIGKILL) writes nothing of its own:
+// a log that stops with no "shutdown signal received" after its header is
+// one.
+export function spawnService(dir: string, name: string, command: string, args: string[]): ChildProcess {
+  const logs = join(dir, SERVICE_LOGS);
+  mkdirSync(logs, { recursive: true });
+  const file = join(logs, `${name}.log`);
+  const out = openSync(file, "a");
+  let child: ChildProcess;
+  try {
+    child = spawn(command, args, { stdio: ["ignore", out, out] });
+  } finally {
+    // The child has its own copy now.
+    closeSync(out);
+  }
+  const note = (line: string) => {
+    try {
+      appendFileSync(file, `--- ${new Date().toISOString()} ${name} (pid ${child.pid}) ${line} ---\n`);
+    } catch {
+      // the services folder is already gone: nothing left to note in
+    }
+  };
+  note(`started by ${starter()}: ${command} ${args.join(" ")}`);
+  child.once("exit", (code, signal) => note(`exited (${signal ?? code})`));
+  return child;
+}
+
+// keepServiceLogs copies a run's service logs out of its services folder,
+// which reap is about to delete, into SERVICE_LOGS_OUT, under a folder
+// named for when it ran, which Playwright project it was, and its services
+// folder: one per Playwright invocation (`make e2e` makes two, graph and
+// serial). Best effort: a run that never started a service has none.
+function keepServiceLogs(dir: string): void {
+  const from = join(dir, SERVICE_LOGS);
+  if (!existsSync(from)) return;
+  const at = process.argv.indexOf("--project");
+  const project = process.argv.find((a) => a.startsWith("--project="))?.slice("--project=".length) ?? (at >= 0 ? process.argv[at + 1] : "all");
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const to = join(SERVICE_LOGS_OUT, `${stamp}-${project}-${basename(dir)}`);
+  try {
+    cpSync(from, to, { recursive: true });
+  } catch (err) {
+    console.warn(`services: couldn't keep ${from} in ${to}: ${(err as Error).message}`);
+  }
+}
+
+// restartSkift brings back the run's skift serve on its own socket, once a
+// spec has found it gone, and returns once it answers. A server that died
+// uncleanly (SIGPIPE, SIGKILL) leaves its socket file behind: waiting for
+// the file alone would return at once, before the new server has bound it,
+// and the spec's next call would be refused. So the leftover is removed
+// first, the new process is watched for an early exit, and it counts as
+// back only when a read through it succeeds (console#146).
+export async function restartSkift(dir: string, socket: string, databaseURL: string, timeoutMs = 15000): Promise<ChildProcess> {
+  rmSync(socket, { force: true });
+  const child = spawnService(dir, "skift", "skift", ["serve", "--socket", socket, "--database-url", databaseURL]);
+  await waitForSocket(socket, timeoutMs, child);
+  const start = Date.now();
+  for (;;) {
+    try {
+      execFileSync("skift", ["project", "list", "--socket", socket, "-o", "json"], { stdio: "ignore" });
+      return child;
+    } catch (err) {
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(`services: skift exited (${child.signalCode ?? child.exitCode}) before answering on ${socket}`);
+      if (Date.now() - start > timeoutMs) throw new Error(`services: skift didn't answer on ${socket} within ${timeoutMs}ms: ${(err as Error).message}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 }
 
 // waitForSocket polls until path exists, so a caller never dials a unix
@@ -26,45 +122,6 @@ function randomSuffix(): string {
 // cannot start (a spawn `error` event, such as a missing binary) or exits,
 // rather than waiting out the timeout: an `error` event nobody listens for
 // kills the whole Playwright runner before any teardown can run.
-// Where a run's services write their output: service-logs/ in its services
-// folder, one file per service, appended to by every process of it (a
-// restart writes on after the one it replaced).
-export const SERVICE_LOGS = "service-logs";
-
-// spawnService starts a long-lived service (skift serve, mill serve) with
-// its stdout and stderr going to <dir>/service-logs/<name>.log, never a pipe
-// (console#146). A pipe belongs to the process that spawned the service: a
-// spec's restart is spawned from a Playwright worker, which exits after any
-// test fails, and a Go server whose next log line meets that closed pipe
-// dies of SIGPIPE, leaving every spec after it without skift. A pipe nobody
-// reads fills, too, and then blocks the server's writes. The file outlives
-// both, and global teardown copies it out (copyServiceLogs).
-export function spawnService(dir: string, name: string, command: string, args: string[], options: SpawnOptions = {}): ChildProcess {
-  const logs = join(dir, SERVICE_LOGS);
-  mkdirSync(logs, { recursive: true });
-  const out = openSync(join(logs, `${name}.log`), "a");
-  try {
-    return spawn(command, args, { ...options, stdio: ["ignore", out, out] });
-  } finally {
-    // The child has its own copy now.
-    closeSync(out);
-  }
-}
-
-// copyServiceLogs copies a run's service logs out of its services folder,
-// which teardown deletes, to `to` (next to web/test-results), so a failed
-// run's skift and mill output is there to read, and CI's artifact carries
-// it. Best effort: a run that never started its services has none.
-export function copyServiceLogs(dir: string, to: string): void {
-  const from = join(dir, SERVICE_LOGS);
-  if (!existsSync(from)) return;
-  try {
-    cpSync(from, to, { recursive: true });
-  } catch (err) {
-    console.warn(`services: couldn't copy ${from} to ${to}: ${(err as Error).message}`);
-  }
-}
-
 export async function waitForSocket(path: string, timeoutMs: number, child?: ChildProcess): Promise<void> {
   const start = Date.now();
   let failed: Error | undefined;
@@ -234,12 +291,16 @@ function stopProcessesNaming(dir: string, graceMs: number): boolean {
 }
 
 // reap is the one synchronous teardown everything shares — startServices'
-// error path, stopServices, global teardown, the signal and exit handlers,
-// and the sweep: stop every process naming dir, force-remove the container
-// with its volumes, and delete the temp directory. It is safe to repeat:
+// error path, stopServices, global teardown, the signal and exit handlers:
+// stop every process naming dir, keep the run's service logs, force-remove
+// the container with its volumes, and delete the temp directory. It is safe to repeat:
 // each step tolerates what an earlier one already removed.
 export function reap(containerName: string, dir: string, graceMs = 3000): void {
   stopProcessesNaming(dir, graceMs);
+  // Once every service has stopped, so its log ends where it did (a
+  // restart's included), and before the folder goes: on every path,
+  // a failed global setup's too, when the logs say the most (console#146).
+  keepServiceLogs(dir);
   removeRun(containerName, dir);
 }
 

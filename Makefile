@@ -132,6 +132,9 @@ e2e: build
 		exit 1; \
 	}
 	PATH="$(E2E_BIN):$$PATH" pnpm --dir web exec vitest run --config e2e/vitest.config.ts
+	# Each Playwright run keeps its services' logs here (services.ts's reap,
+	# console#146); a fresh e2e starts with none of an earlier one's.
+	rm -rf web/test-results/service-logs
 	trap 'exit 130' INT TERM; rc=0; \
 	(cd web && PATH="$(E2E_BIN):$$PATH" STEADING_E2E_GRAPH_WORKERS="$(E2E_GRAPH_WORKERS)" ./node_modules/.bin/playwright test --project graph) || rc=1; \
 	(cd web && PATH="$(E2E_BIN):$$PATH" ./node_modules/.bin/playwright test --project serial) || rc=1; \
