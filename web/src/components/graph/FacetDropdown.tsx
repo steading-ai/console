@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { Check, Minus, X } from "lucide-react";
+import { Check, Minus } from "lucide-react";
 import { modeOf, type Facet, type ValueMode } from "@/domain/filter";
 import { filterItems } from "@/components/ui/Switcher";
 import { cn } from "@/components/ui/cn";
@@ -14,14 +14,14 @@ export interface FacetOption<T> {
 }
 
 // What the dropdown calls a value, for its placeholder and accessible names:
-// "label" gives "Filter labels…" and "Remove label ui".
+// "label" and "labels" give "Filter labels…" and "No label matches".
 export interface FacetNoun {
   one: string;
   many: string;
 }
 
-const nodes = (n: number) => `${n} node${n === 1 ? "" : "s"}`;
-const modeName: Record<ValueMode, string> = { off: "not filtered", include: "included", exclude: "excluded" };
+export const nodes = (n: number) => `${n} node${n === 1 ? "" : "s"}`;
+export const modeName: Record<ValueMode, string> = { off: "not filtered", include: "included", exclude: "excluded" };
 
 // The list's height at most, so a long facet scrolls inside it.
 const LIST_HEIGHT = 240;
@@ -51,8 +51,7 @@ export function FacetDropdown<T extends string | number>({
   options: readonly FacetOption<T>[];
   facet: Facet<T>;
   onSet: (value: T, mode: ValueMode) => void;
-  // The text box, for a caller to put the cursor in (FacetChips, when the
-  // last chip goes).
+  // The text box, for a caller to put the cursor in (console#131).
   inputRef?: RefObject<HTMLInputElement | null>;
 }) {
   const uid = useId();
@@ -326,92 +325,6 @@ export function FacetDropdown<T extends string | number>({
           </p>
         </div>
       )}
-    </div>
-  );
-}
-
-// The values a facet has chosen, each a chip with its count, in the order
-// the options give: a click toggles include ↔ exclude, its X removes it.
-// An excluded one is red, with a minus, struck through, as the chip groups'.
-// A chip's X, pressed from the keyboard, takes focus with it, so focus
-// moves on to the chip that takes its place, else the one before, else
-// `fallback` puts it somewhere. A click or tap moves no focus: on a touch
-// screen, focus in the text box would bring up the keyboard.
-export function FacetChips<T extends string | number>({
-  id,
-  noun,
-  options,
-  facet,
-  onSet,
-  fallback,
-}: {
-  id: string;
-  noun: FacetNoun;
-  options: readonly FacetOption<T>[];
-  facet: Facet<T>;
-  onSet: (value: T, mode: ValueMode) => void;
-  fallback?: () => void;
-}) {
-  const chosen = options.filter((o) => modeOf(facet, o.value) !== "off");
-  const box = useRef<HTMLDivElement>(null);
-  // Where the removed chip was, until the address has removed it.
-  const refocus = useRef<number>(undefined);
-  const values = chosen.map((o) => String(o.value)).join("\u0000");
-  useLayoutEffect(() => {
-    const at = refocus.current;
-    if (at === undefined) return;
-    refocus.current = undefined;
-    const toggles = box.current?.querySelectorAll<HTMLElement>("[data-chip-toggle]") ?? [];
-    const next = toggles[Math.min(at, toggles.length - 1)];
-    if (next) next.focus();
-    else fallback?.();
-  }, [values, fallback]);
-  if (chosen.length === 0) return null;
-  return (
-    <div ref={box} data-testid={`filter-${id}-chips`} className="mt-1 -mb-1 flex min-w-0 flex-wrap">
-      {chosen.map((o, i) => {
-        const mode = modeOf(facet, o.value);
-        return (
-          <span
-            key={String(o.value)}
-            className={cn(
-              "mr-1 mb-1 flex max-w-full min-w-0 items-center rounded border text-[11px]",
-              mode === "include" && "border-accent bg-accent/20 text-text",
-              mode === "exclude" && "border-state-blocked/60 bg-state-blocked/10 text-muted",
-            )}
-          >
-            <button
-              type="button"
-              data-testid={`filter-${id}-chip-${o.value}`}
-              data-chip-toggle
-              data-mode={mode}
-              onClick={() => onSet(o.value, mode === "include" ? "exclude" : "include")}
-              // The whole name too, as a long one (an epic's title) is cut.
-              title={`${o.label} (${mode === "include" ? "included: click to exclude" : "excluded: click to include"})`}
-              aria-label={`${o.label}, ${nodes(o.count)}, ${modeName[mode]}`}
-              aria-pressed={mode === "include" ? true : "mixed"}
-              className="flex min-w-0 items-center gap-1 py-0.5 pl-1.5"
-            >
-              {mode === "exclude" && <span aria-hidden>−</span>}
-              <span className={cn("truncate", mode === "exclude" && "line-through")}>{o.label}</span>
-              <span className="mono text-faint">{o.count}</span>
-            </button>
-            <button
-              type="button"
-              aria-label={`Remove ${noun.one} ${o.label}`}
-              title="remove"
-              onClick={(e) => {
-                // detail 0: Enter or Space, not a click.
-                if (e.detail === 0) refocus.current = i;
-                onSet(o.value, "off");
-              }}
-              className="flex self-stretch items-center px-1 text-faint hover:text-text"
-            >
-              <X aria-hidden className="size-3" />
-            </button>
-          </span>
-        );
-      })}
     </div>
   );
 }
