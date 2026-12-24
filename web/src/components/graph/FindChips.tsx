@@ -75,9 +75,8 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
     return fitChips(widths, grouped, el.getBoundingClientRect().width);
   }, [grouped]);
 
-  // Takes a new fit. If it hides the chip that has focus (excluding it adds a
-  // minus, or a count grew),
-  // "+N more" takes the focus once it is drawn.
+  // Takes a new fit. If it hides the chip that has focus (excluding it adds
+  // a minus, or a count grew), "+N more" takes the focus once it is drawn.
   const toMore = useRef(false);
   const settle = (next: number) => {
     const focused = document.activeElement?.closest("[data-find-chip]");
@@ -154,11 +153,12 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
     >
       {/* Wrapped, four rows at most, then the chips scroll: the header sticks,
           so its height is taken from everything below. "fewer" stays out of
-          the scroll, always in view. */}
+          the scroll, always in view. Its 2px of padding, taken back by the
+          margin, leaves room for the focus ring of a chip at its edge. */}
       <div
         ref={list}
         data-testid="find-list"
-        className={cn("flex max-w-full min-w-0 items-center gap-1", wrap && "max-h-[98px] w-full flex-wrap overflow-y-auto")}
+        className={cn("flex min-w-0 items-center gap-1", !wrap && "max-w-full", wrap && "-m-0.5 max-h-[102px] w-[calc(100%+4px)] flex-wrap overflow-y-auto p-0.5")}
       >
         {grouped ? (
           <div
@@ -245,7 +245,7 @@ function ChosenChip({
         title={`${label} (${hint})`}
         aria-label={`${label}, ${nodes(count)}, ${modeName[mode]}`}
         aria-pressed={mode === "include" ? true : "mixed"}
-        className="flex min-w-0 items-center gap-1 py-0.5 pl-1.5"
+        className="flex h-full min-w-0 items-center gap-1 pl-1.5"
       >
         {mode === "exclude" && <span aria-hidden>−</span>}
         {icon ? (

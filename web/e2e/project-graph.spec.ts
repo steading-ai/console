@@ -6901,6 +6901,25 @@ test.describe("labels dropdown", () => {
     await width(280);
     await expect(page.getByTestId("find-chip-priority-p2")).toBeHidden();
     await expect.poll(focused).toBe("find-more");
+    // With every chip shown, none hides, so focus stays put.
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("find-more")).toHaveText("fewer");
+    await width(330);
+    await page.getByTestId("find-chip-priority-p2").focus();
+    await width(280);
+    await page.waitForTimeout(200);
+    expect(await focused()).toBe("find-chip-priority-p2");
+  });
+
+  test("wrapped into four rows or fewer, the chips don't scroll", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("steading.graph.findChipsAll", "true"));
+    // One label, and several in their rectangle; two rows, and more.
+    for (const query of ["&labels=apple&state=ready&priority=p0,p1,p2", "&labels=apple,banana,cherry", "&labels=apple,banana,cherry&state=ready,-done&kind=task&priority=p0,p1"]) {
+      await visit(page, query);
+      await expect(page.getByTestId("find-more")).toHaveText("fewer");
+      const over = await page.getByTestId("find-list").evaluate((el) => [el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth]);
+      expect(over, query).toEqual([0, 0]);
+    }
   });
 
   test("wrapped, the chips take four rows at most and scroll past that, with fewer always in view", async ({ page }) => {
@@ -6913,7 +6932,7 @@ test.describe("labels dropdown", () => {
     await page.getByTestId("find-more").click();
     await expect(page.getByTestId("find-more")).toHaveText("fewer");
     const box = page.getByTestId("find-list");
-    expect((await box.boundingBox())!.height).toBeLessThanOrEqual(98);
+    expect((await box.boundingBox())!.height).toBeLessThanOrEqual(102);
     const last = page.getByTestId(`find-chip-labels-${many[19]}`);
     await expect(last).not.toBeInViewport();
     await last.scrollIntoViewIfNeeded();
