@@ -3059,15 +3059,12 @@ test.describe("filter mode", () => {
     // Read once each, not retried: these hold while the comments are held.
     expect(await count.textContent()).toBe("Loading comments… 0 of 5 drawn match so far");
     expect(await panel(page).textContent()).toMatch(/read \d/);
-    // Nor does the text's chip give a count it can't know.
-    expect(await page.getByTestId("find-chip-text").textContent()).toBe("marmalade");
     await expect(card(page, f.a)).toBeVisible();
     await expect(count).toHaveAttribute("data-texts", "loading");
 
     release();
     await expect(count).toHaveText("1 of 5 drawn match");
     await expect(count).not.toHaveAttribute("data-texts");
-    await expect(page.getByTestId("find-chip-text")).toHaveText("marmalade1");
   });
 
   test("turning comments on again reads them afresh, never reusing the read it stopped watching", async ({ page }) => {
@@ -6826,13 +6823,11 @@ test.describe("labels dropdown", () => {
   const textChip = (page: Page) => page.getByTestId("find-chip-text");
   const panelToggle = (page: Page) => page.getByTestId("filter-panel").getByTestId("section-toggle");
 
-  test("the search text's chip comes first in Find's header, with its own count, folded or not; a blank search has none", async ({ page }) => {
+  test("the search text's chip comes first in Find's header, without a count, folded or not; a blank search has none", async ({ page }) => {
     await visit(page, "&q=apple&priority=p2&kind=bug");
     await dragPanel(page, -120);
     await expect.poll(() => headerIds(page)).toEqual(["text", "kind-bug", "priority-p2"]);
-    // Two titles hold it, though with the kind nothing matches.
-    await expect(textChip(page)).toHaveText("apple2");
-    await expect(page.getByTestId("filter-count")).toHaveText(/^0 of/);
+    await expect(textChip(page)).toHaveText("apple");
     await expect(textChip(page)).toHaveAttribute("title", "apple (click to edit)");
     await panelToggle(page).click();
     await expect(page.getByTestId("filter-text")).toBeHidden();

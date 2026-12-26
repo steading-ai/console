@@ -16,8 +16,8 @@ export interface FindChip {
   listed: string;
   label: string;
   icon?: ReactNode;
-  // Undefined: not known yet.
-  count: number | undefined;
+  // How many nodes carry the value; the search text's chip has none.
+  count?: number;
   mode: Exclude<ValueMode, "off">;
   // What a click on the chip does, for its tooltip.
   hint?: string;
@@ -210,8 +210,9 @@ export function FindChips({ text, labels, labelsMode, others, fallback }: {
   );
 }
 
-// One chosen value: its name (or icon, the name then in the tooltip; the
-// search text shows both) and count, and an X that removes it.
+// One chosen value: its name (or icon, the name then in the tooltip) and
+// count, and an X that removes it. The search text shows its icon and its
+// name, and no count.
 function ChosenChip({
   testId,
   mode,
@@ -230,7 +231,7 @@ function ChosenChip({
   mode: ValueMode;
   label: string;
   icon?: ReactNode;
-  count: number | undefined;
+  count?: number;
   hint?: string;
   text?: boolean;
   removeLabel: string;

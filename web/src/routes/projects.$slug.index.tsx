@@ -31,7 +31,6 @@ import {
   emptyFilter,
   filterFromSearch,
   filterHits,
-  searchText,
   filterParams,
   filterToSearch,
   hiddenBy,
@@ -243,14 +242,6 @@ function ProjectPage() {
         : undefined,
     [graph, filtering, filter, grouping, ids, texts],
   );
-  // The nodes the search text matches on its own, drawn or not, as a filter
-  // chip counts the nodes with its value (console#148). Unknown while the
-  // texts it searches are unread.
-  const textMatchCount = useMemo(() => {
-    const query = filter.text.query.trim();
-    if (!graph || query === "" || textsState) return undefined;
-    return [...graph.nodes.values()].filter((n) => searchText(n, { ...filter.text, query }, texts)).length;
-  }, [graph, filter, texts, textsState]);
   // The camera fits a settled filter's hits (console#65). The text reaches
   // the address only once typing pauses, so the key changes once per
   // settled query; it names the project too, so another project's same
@@ -796,7 +787,6 @@ function ProjectPage() {
                       filter={filter}
                       hits={lit?.hits.size}
                       texts={textsState}
-                      textMatches={textMatchCount}
                       drawn={(grouping?.ids ?? ids).size}
                       cursor={cursor}
                       takeCursor={takeCursor}

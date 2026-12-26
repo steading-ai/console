@@ -69,9 +69,6 @@ export interface FilterPanelProps {
   // loading, or the read failed. Either way a word only in one can't match
   // yet, so the count says so (console#13, console#123).
   texts?: "loading" | "failed";
-  // How many of the project's nodes the search text matches on its own, for
-  // its chip; undefined with no text, or while `texts` says it isn't known.
-  textMatches?: number;
   // Bumped when the cursor is wanted in the panel; takeCursor says where,
   // once, if it still is (an explicit open asked): the text box, or the
   // Labels box for a label tag (console#131).
@@ -159,7 +156,7 @@ export function FilterPanel(props: FilterPanelProps) {
   return <FilterPanelBody {...props} collapsed={collapsed} toggle={toggle} editText={editText} textRef={text} labelsRef={labels} />;
 }
 
-function FilterPanelBody({ graph, filter, hits, drawn, texts, textMatches, pendingText, cancelText, onEdit, onReset, onClearText, onClose, headRef, collapsed, toggle, editText, textRef, labelsRef }: FilterPanelProps & {
+function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cancelText, onEdit, onReset, onClearText, onClose, headRef, collapsed, toggle, editText, textRef, labelsRef }: FilterPanelProps & {
   collapsed: boolean;
   toggle: () => void;
   editText: () => void;
@@ -270,7 +267,6 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, textMatches, pendi
           listed: `Search: ${query}`,
           label: query,
           icon: <Search aria-hidden strokeWidth={2.5} className="size-3 text-muted" />,
-          count: textMatches,
           mode: "include",
           hint: "click to edit",
           text: true,
