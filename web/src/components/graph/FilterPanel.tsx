@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
-import { X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { isGate, nodeState, nodeStates, type NodeState, type ProjectGraph } from "@/domain/graph";
 import {
   activeFacets,
@@ -77,11 +77,14 @@ export interface FilterPanelProps {
   // The text box's text while it waits out its debounce, for a navigation
   // leaving filter mode to write first.
   pendingText: RefObject<string | undefined>;
-  // Bumped to drop pending text and show the address's (reset).
+  // Bumped to drop pending text and show the address's: on reset, and on
+  // clearing the text from its chip.
   cancelText: number;
   // Applies a change to the filter in the address; `replace` for typing.
   onEdit: (edit: (f: GraphFilter) => void, replace?: boolean) => void;
   onReset: () => void;
+  // Clears the search text alone, typed text still pending included.
+  onClearText: () => void;
   onClose: () => void;
   // The fold, when the page decides it over the stored one: a node focused
   // in search folds the search to its header for that focus (console#125),
@@ -145,12 +148,19 @@ export function FilterPanel(props: FilterPanelProps) {
     place(target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collapsed]);
-  return <FilterPanelBody {...props} collapsed={collapsed} toggle={toggle} textRef={text} labelsRef={labels} />;
+  // The text's chip asks for its box: unfolded first, as an open does.
+  const editText = () => {
+    if (!collapsed) return place("text");
+    focusWhenOpen.current = "text";
+    toggle();
+  };
+  return <FilterPanelBody {...props} collapsed={collapsed} toggle={toggle} editText={editText} textRef={text} labelsRef={labels} />;
 }
 
-function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cancelText, onEdit, onReset, onClose, headRef, collapsed, toggle, textRef, labelsRef }: FilterPanelProps & {
+function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cancelText, onEdit, onReset, onClearText, onClose, headRef, collapsed, toggle, editText, textRef, labelsRef }: FilterPanelProps & {
   collapsed: boolean;
   toggle: () => void;
+  editText: () => void;
   textRef: RefObject<HTMLInputElement | null>;
   labelsRef: RefObject<HTMLInputElement | null>;
 }) {
@@ -208,7 +218,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
     { key: "assignee", title: "Assignee", one: "assignee", options: options(nodes.flatMap((n) => (n.assignee ? [n.assignee] : [])), filter.assignee, shortPrincipal, byText) },
   ];
   // The header's chips: every chosen value, in the order the groups stand
-  // below and the values stand in each. The search text has its own box.
+  // below and the values stand in each, after the search text's.
   const chosen = facets.map(({ key, one, options: opts, icon }) =>
     opts.flatMap((o): FindChip[] => {
       const facet = (f: GraphFilter) => f[key] as Facet<string | number>;
@@ -248,7 +258,23 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
           },
         ];
   const headerChips = [...otherChips.flat(), ...gateChips];
-  const anyChip = labelChips.length + headerChips.length > 0;
+  const query = filter.text.query.trim();
+  const textChip: FindChip | undefined =
+    query === ""
+      ? undefined
+      : {
+          id: "text",
+          name: `search ${query}`,
+          listed: `Search: ${query}`,
+          label: query,
+          icon: <Search aria-hidden strokeWidth={2.5} className="size-3 text-muted" />,
+          mode: "include",
+          hint: "click to edit",
+          text: true,
+          onToggle: editText,
+          onRemove: onClearText,
+        };
+  const anyChip = !!textChip || labelChips.length + headerChips.length > 0;
   const head = useRef<HTMLHeadingElement>(null);
 
   return (
@@ -268,6 +294,7 @@ function FilterPanelBody({ graph, filter, hits, drawn, texts, pendingText, cance
           </CollapseToggle>
         </h2>
         <FindChips
+          text={textChip}
           labels={labelChips}
           labelsMode={filter.labels.mode}
           others={headerChips}
@@ -422,8 +449,8 @@ function TextBox({
   const timer = useRef<number | undefined>(undefined);
   const [popped, setPopped] = useState(0);
   const seenPop = useRef(0);
-  // Drops the pending text and shows the address's: on Back or Forward, and
-  // on reset.
+  // Drops the pending text and shows the address's: on Back or Forward, on
+  // reset, and on clearing the text from its chip.
   const drop = () => {
     window.clearTimeout(timer.current);
     pending.current = undefined;

@@ -10,13 +10,14 @@ export const MORE_WIDTH = 56;
 
 // The number of leading chips shown in `available` pixels: all of them if
 // they fit, else as many as leave room for "+N more". Never none: a lone
-// chip too wide for the line is cut short instead. `grouped` says the first
-// chips sit in the labels' rectangle.
-export function fitChips(widths: readonly number[], grouped: boolean, available: number): number {
-  let used = grouped ? GROUP_CHROME : 0;
+// chip too wide for the line is cut short instead. `groupAt` is where
+// the labels' rectangle starts, if there is one: it takes room once its
+// first chip shows.
+export function fitChips(widths: readonly number[], groupAt: number | undefined, available: number): number {
+  let used = 0;
   let shown = 0;
   widths.forEach((w, i) => {
-    used += w + (i > 0 ? CHIP_GAP : 0);
+    used += w + (i > 0 ? CHIP_GAP : 0) + (i === groupAt ? GROUP_CHROME : 0);
     if (used + CHIP_GAP + MORE_WIDTH <= available) shown = i + 1;
   });
   return used <= available ? widths.length : Math.max(1, shown);

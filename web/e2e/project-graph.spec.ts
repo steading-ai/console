@@ -6820,6 +6820,71 @@ test.describe("labels dropdown", () => {
     await expect.poll(() => headerIds(page)).toEqual(["labels-apple", "labels-banana", "state-ready", "priority-p2"]);
   });
 
+  const textChip = (page: Page) => page.getByTestId("find-chip-text");
+  const panelToggle = (page: Page) => page.getByTestId("filter-panel").getByTestId("section-toggle");
+
+  test("the search text's chip comes first in Find's header, without a count, folded or not; a blank search has none", async ({ page }) => {
+    await visit(page, "&q=apple&priority=p2&kind=bug");
+    await dragPanel(page, -120);
+    await expect.poll(() => headerIds(page)).toEqual(["text", "kind-bug", "priority-p2"]);
+    await expect(textChip(page)).toHaveText("apple");
+    await expect(textChip(page)).toHaveAttribute("title", "apple (click to edit)");
+    await panelToggle(page).click();
+    await expect(page.getByTestId("filter-text")).toBeHidden();
+    await expect.poll(() => headerIds(page)).toEqual(["text", "kind-bug", "priority-p2"]);
+    await visit(page, "&q=%20%20&priority=p2");
+    await expect.poll(() => headerIds(page)).toEqual(["priority-p2"]);
+  });
+
+  test("the text chip's X clears the search alone, and text typed just before it doesn't come back", async ({ page }) => {
+    await visit(page, "&q=apple&qBody=false&qResult=true&qComments=true&priority=p2");
+    await page.getByTestId("filter-text").fill("apple and more");
+    // Before the typing pause ends.
+    await page.getByRole("button", { name: "Remove search apple" }).click();
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+    await page.waitForTimeout(600);
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+    await expect(page).toHaveURL(/[?&]qBody=false(&|$)/);
+    await expect(page).toHaveURL(/[?&]qResult=true(&|$)/);
+    await expect(page).toHaveURL(/[?&]qComments=true(&|$)/);
+    await expect.poll(() => headerIds(page)).toEqual(["priority-p2"]);
+  });
+
+  test("Back brings back a search cleared from its chip", async ({ page }) => {
+    await visit(page, "&q=apple");
+    await page.getByRole("button", { name: "Remove search apple" }).click();
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+    await page.goBack();
+    await expect(textChip(page)).toBeVisible();
+    await expect(page.getByTestId("filter-text")).toHaveValue("apple");
+  });
+
+  test("a click on the text's chip puts the cursor in the text box, unfolding Find first", async ({ page }) => {
+    await visit(page, "&q=apple");
+    await textChip(page).click();
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await panelToggle(page).click();
+    await expect(page.getByTestId("filter-text")).toBeHidden();
+    await textChip(page).click();
+    await expect(panelToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await expect(page).toHaveURL(/[?&]q=apple(&|$)/);
+  });
+
+  test("with a long search and no room for a label, the labels' rectangle isn't drawn empty", async ({ page }) => {
+    await visit(page, "&q=a%20rather%20long%20search%20text&labels=apple,banana");
+    const group = page.getByTestId("find-labels");
+    await expect.poll(() => headerIds(page)).toEqual(["text"]);
+    await expect(group).toBeHidden();
+    await expect(page.getByTestId("find-more")).toHaveText("+2 more");
+    await dragPanel(page, -300);
+    await expect(group).toBeVisible();
+    await expect.poll(() => headerIds(page)).toEqual(["text", "labels-apple", "labels-banana"]);
+  });
+
   test("several labels share a rectangle in Find's header, dashed for any and solid for all; one has none", async ({ page }) => {
     await visit(page, "&labels=apple,banana");
     const group = page.getByTestId("find-labels");

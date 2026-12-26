@@ -566,12 +566,20 @@ function ProjectPage() {
         },
       }),
     );
-  // Reset drops text still waiting to reach the address, too.
+  // Reset, and the text chip's X, drop text still waiting to reach the
+  // address, too.
   const [cancelText, setCancelText] = useState(0);
-  const resetFilter = () => {
+  const dropText = () => {
     pendingText.current = undefined;
     setCancelText((k) => k + 1);
+  };
+  const resetFilter = () => {
+    dropText();
     editFilter((f) => Object.assign(f, emptyFilter()));
+  };
+  const clearText = () => {
+    dropText();
+    editFilter((f) => (f.text.query = ""));
   };
   // Changes the filter from the address as it stands when the navigation
   // runs, so a debounced text change never undoes a click made meanwhile.
@@ -787,6 +795,7 @@ function ProjectPage() {
                       onEdit={editFilter}
                       cancelText={cancelText}
                       onReset={resetFilter}
+                      onClearText={clearText}
                       onClose={closeFilter}
                       fold={searchFold ?? carriedFold}
                       headRef={searchHeadRef}
