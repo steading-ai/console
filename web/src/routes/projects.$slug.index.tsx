@@ -31,6 +31,7 @@ import {
   emptyFilter,
   filterFromSearch,
   filterHits,
+  searchText,
   filterParams,
   filterToSearch,
   hiddenBy,
@@ -242,6 +243,14 @@ function ProjectPage() {
         : undefined,
     [graph, filtering, filter, grouping, ids, texts],
   );
+  // The nodes the search text matches on its own, drawn or not, as a filter
+  // chip counts the nodes with its value (console#148). Unknown while the
+  // texts it searches are unread.
+  const textMatchCount = useMemo(() => {
+    const query = filter.text.query.trim();
+    if (!graph || query === "" || textsState) return undefined;
+    return [...graph.nodes.values()].filter((n) => searchText(n, { ...filter.text, query }, texts)).length;
+  }, [graph, filter, texts, textsState]);
   // The camera fits a settled filter's hits (console#65). The text reaches
   // the address only once typing pauses, so the key changes once per
   // settled query; it names the project too, so another project's same
@@ -568,10 +577,17 @@ function ProjectPage() {
     );
   // Reset drops text still waiting to reach the address, too.
   const [cancelText, setCancelText] = useState(0);
-  const resetFilter = () => {
+  const dropText = () => {
     pendingText.current = undefined;
     setCancelText((k) => k + 1);
+  };
+  const resetFilter = () => {
+    dropText();
     editFilter((f) => Object.assign(f, emptyFilter()));
+  };
+  const clearText = () => {
+    dropText();
+    editFilter((f) => (f.text.query = ""));
   };
   // Changes the filter from the address as it stands when the navigation
   // runs, so a debounced text change never undoes a click made meanwhile.
@@ -780,6 +796,7 @@ function ProjectPage() {
                       filter={filter}
                       hits={lit?.hits.size}
                       texts={textsState}
+                      textMatches={textMatchCount}
                       drawn={(grouping?.ids ?? ids).size}
                       cursor={cursor}
                       takeCursor={takeCursor}
@@ -787,6 +804,7 @@ function ProjectPage() {
                       onEdit={editFilter}
                       cancelText={cancelText}
                       onReset={resetFilter}
+                      onClearText={clearText}
                       onClose={closeFilter}
                       fold={searchFold ?? carriedFold}
                       headRef={searchHeadRef}

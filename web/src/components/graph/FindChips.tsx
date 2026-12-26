@@ -16,32 +16,40 @@ export interface FindChip {
   listed: string;
   label: string;
   icon?: ReactNode;
-  count: number;
+  // Undefined: not known yet.
+  count: number | undefined;
   mode: Exclude<ValueMode, "off">;
   // What a click on the chip does, for its tooltip.
   hint?: string;
+  // The search text's: a click edits it, as text can't be excluded, and its
+  // name shows beside its icon.
+  text?: boolean;
   onToggle: () => void;
   onRemove: () => void;
 }
 
 const ALL_KEY = "steading.graph.findChipsAll";
 
-// Every chosen criterion, on Find's title line, folded or not. `labels`
-// come first, as their group does in the panel; two or more sit in a thin
-// rectangle, dashed when a node needs any of them, solid when all.
+// Every chosen criterion, on Find's title line, folded or not, in the
+// panel's order: the search `text`, then `labels`, then the `others`. Two
+// or more labels sit in a thin rectangle, dashed when a node needs any of
+// them, solid when all.
 //
 // One line by default: the chips that don't fit wait behind "+N more",
 // which wraps them all into view. That choice is this device's (ADR-005),
 // like a long filter group's.
-export function FindChips({ labels, labelsMode, others, fallback }: {
+export function FindChips({ text, labels, labelsMode, others, fallback }: {
+  text?: FindChip;
   labels: readonly FindChip[];
   labelsMode: LabelsMode;
   others: readonly FindChip[];
   // Puts focus somewhere once the last chip is removed by keyboard.
   fallback: () => void;
 }) {
-  const chips = [...labels, ...others];
-  const grouped = labels.length > 1;
+  const chips = [...(text ? [text] : []), ...labels, ...others];
+  // Where the labels start, and their rectangle if they have one.
+  const labelsAt = text ? 1 : 0;
+  const groupAt = labels.length > 1 ? labelsAt : undefined;
   const [all, setAll] = usePref<boolean>(ALL_KEY, false);
   const [fit, setFit] = useState(chips.length);
   const box = useRef<HTMLDivElement>(null);
@@ -72,8 +80,8 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
     delete el.dataset.measuring;
     el.style.height = "";
     list.current.scrollTop = scrolled;
-    return fitChips(widths, grouped, el.getBoundingClientRect().width);
-  }, [grouped]);
+    return fitChips(widths, groupAt, el.getBoundingClientRect().width);
+  }, [groupAt]);
 
   // Takes a new fit. If it hides the chip that has focus (excluding it adds
   // a minus, or a count grew), "+N more" takes the focus once it is drawn.
@@ -128,6 +136,7 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
       icon={c.icon}
       count={c.count}
       hint={c.hint}
+      text={c.text}
       removeLabel={`Remove ${c.name}`}
       onToggle={c.onToggle}
       onRemove={(byKeyboard) => {
@@ -160,7 +169,8 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
         data-testid="find-list"
         className={cn("flex min-w-0 items-center gap-1", !wrap && "max-w-full", wrap && "-m-0.5 max-h-[102px] w-[calc(100%+4px)] flex-wrap overflow-y-auto p-0.5")}
       >
-        {grouped ? (
+        {text && draw(text, 0)}
+        {groupAt !== undefined ? (
           <div
             role="group"
             data-testid="find-labels"
@@ -168,17 +178,19 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
             aria-label={`Labels, match ${labelsMode}`}
             title={`Labels: match ${labelsMode}`}
             className={cn(
-              "flex max-w-full min-w-0 items-center gap-1 rounded-md border border-faint px-[3px] py-0.5",
+              // Not drawn empty, when no label fits on the line.
+              !wrap && fit <= groupAt ? "hidden group-data-[measuring]/chips:flex" : "flex",
+              "max-w-full min-w-0 items-center gap-1 rounded-md border border-faint px-[3px] py-0.5",
               labelsMode === "any" && "border-dashed",
               wrap && "flex-wrap",
             )}
           >
-            {labels.map(draw)}
+            {labels.map((c, i) => draw(c, labelsAt + i))}
           </div>
         ) : (
-          labels.map(draw)
+          labels.map((c, i) => draw(c, labelsAt + i))
         )}
-        {others.map((c, i) => draw(c, labels.length + i))}
+        {others.map((c, i) => draw(c, labelsAt + labels.length + i))}
       </div>
       {over && (
         <button
@@ -198,8 +210,8 @@ export function FindChips({ labels, labelsMode, others, fallback }: {
   );
 }
 
-// One chosen value: its name (or icon, the name then in the tooltip) and
-// count, and an X that removes it.
+// One chosen value: its name (or icon, the name then in the tooltip; the
+// search text shows both) and count, and an X that removes it.
 function ChosenChip({
   testId,
   mode,
@@ -207,6 +219,7 @@ function ChosenChip({
   icon,
   count,
   hint = mode === "include" ? "included: click to exclude" : "excluded: click to include",
+  text = false,
   removeLabel,
   onToggle,
   onRemove,
@@ -217,8 +230,9 @@ function ChosenChip({
   mode: ValueMode;
   label: string;
   icon?: ReactNode;
-  count: number;
+  count: number | undefined;
   hint?: string;
+  text?: boolean;
   removeLabel: string;
   onToggle: () => void;
   onRemove: (byKeyboard: boolean) => void;
@@ -243,17 +257,16 @@ function ChosenChip({
         onClick={onToggle}
         // The whole name too, as a long one (an epic's title) is cut.
         title={`${label} (${hint})`}
-        aria-label={`${label}, ${nodes(count)}, ${modeName[mode]}`}
-        aria-pressed={mode === "include" ? true : "mixed"}
+        aria-label={[text ? `Search: ${label}` : label, count !== undefined && nodes(count), text ? hint : modeName[mode]].filter(Boolean).join(", ")}
+        aria-pressed={text ? undefined : mode === "include" ? true : "mixed"}
         className="flex h-full min-w-0 items-center gap-1 pl-1.5"
       >
         {mode === "exclude" && <span aria-hidden>−</span>}
-        {icon ? (
-          <span className={cn("flex", mode === "exclude" && "opacity-50")}>{icon}</span>
-        ) : (
+        {icon && <span className={cn("flex shrink-0", mode === "exclude" && "opacity-50")}>{icon}</span>}
+        {(!icon || text) && (
           <span className={cn("truncate", mode === "exclude" && "line-through")}>{label}</span>
         )}
-        <span className="mono text-faint">{count}</span>
+        {count !== undefined && <span className="mono text-faint">{count}</span>}
       </button>
       <button
         type="button"

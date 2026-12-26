@@ -3059,12 +3059,15 @@ test.describe("filter mode", () => {
     // Read once each, not retried: these hold while the comments are held.
     expect(await count.textContent()).toBe("Loading comments… 0 of 5 drawn match so far");
     expect(await panel(page).textContent()).toMatch(/read \d/);
+    // Nor does the text's chip give a count it can't know.
+    expect(await page.getByTestId("find-chip-text").textContent()).toBe("marmalade");
     await expect(card(page, f.a)).toBeVisible();
     await expect(count).toHaveAttribute("data-texts", "loading");
 
     release();
     await expect(count).toHaveText("1 of 5 drawn match");
     await expect(count).not.toHaveAttribute("data-texts");
+    await expect(page.getByTestId("find-chip-text")).toHaveText("marmalade1");
   });
 
   test("turning comments on again reads them afresh, never reusing the read it stopped watching", async ({ page }) => {
@@ -6818,6 +6821,66 @@ test.describe("labels dropdown", () => {
     await page.getByRole("button", { name: "Remove no gates" }).click();
     await expect(page).not.toHaveURL(/gate=/);
     await expect.poll(() => headerIds(page)).toEqual(["labels-apple", "labels-banana", "state-ready", "priority-p2"]);
+  });
+
+  const textChip = (page: Page) => page.getByTestId("find-chip-text");
+  const panelToggle = (page: Page) => page.getByTestId("filter-panel").getByTestId("section-toggle");
+
+  test("the search text's chip comes first in Find's header, with its own count, folded or not; a blank search has none", async ({ page }) => {
+    await visit(page, "&q=apple&priority=p2&kind=bug");
+    await dragPanel(page, -120);
+    await expect.poll(() => headerIds(page)).toEqual(["text", "kind-bug", "priority-p2"]);
+    // Two titles hold it, though with the kind nothing matches.
+    await expect(textChip(page)).toHaveText("apple2");
+    await expect(page.getByTestId("filter-count")).toHaveText(/^0 of/);
+    await expect(textChip(page)).toHaveAttribute("title", "apple (click to edit)");
+    await panelToggle(page).click();
+    await expect(page.getByTestId("filter-text")).toBeHidden();
+    await expect.poll(() => headerIds(page)).toEqual(["text", "kind-bug", "priority-p2"]);
+    await visit(page, "&q=%20%20&priority=p2");
+    await expect.poll(() => headerIds(page)).toEqual(["priority-p2"]);
+  });
+
+  test("the text chip's X clears the search alone, and text typed just before it doesn't come back", async ({ page }) => {
+    await visit(page, "&q=apple&qBody=false&qComments=true&priority=p2");
+    await page.getByTestId("filter-text").fill("apple and more");
+    // Before the typing pause ends.
+    await page.getByRole("button", { name: "Remove search apple" }).click();
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+    await page.waitForTimeout(600);
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
+    await expect(page).toHaveURL(/[?&]qBody=false(&|$)/);
+    await expect(page).toHaveURL(/[?&]qComments=true(&|$)/);
+    await expect.poll(() => headerIds(page)).toEqual(["priority-p2"]);
+    // Back brings the search back.
+    await page.goBack();
+    await expect(textChip(page)).toBeVisible();
+    await expect(page.getByTestId("filter-text")).toHaveValue("apple");
+  });
+
+  test("a click on the text's chip puts the cursor in the text box, unfolding Find first", async ({ page }) => {
+    await visit(page, "&q=apple");
+    await textChip(page).click();
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await panelToggle(page).click();
+    await expect(page.getByTestId("filter-text")).toBeHidden();
+    await textChip(page).click();
+    await expect(panelToggle(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("filter-text")).toBeFocused();
+    await expect(page).toHaveURL(/[?&]q=apple(&|$)/);
+  });
+
+  test("with a long search and no room for a label, the labels' rectangle isn't drawn empty", async ({ page }) => {
+    await visit(page, "&q=a%20rather%20long%20search%20text&labels=apple,banana");
+    const group = page.getByTestId("find-labels");
+    await expect.poll(() => headerIds(page)).toEqual(["text"]);
+    await expect(group).toBeHidden();
+    await expect(page.getByTestId("find-more")).toHaveText("+2 more");
+    await dragPanel(page, -300);
+    await expect(group).toBeVisible();
+    await expect.poll(() => headerIds(page)).toEqual(["text", "labels-apple", "labels-banana"]);
   });
 
   test("several labels share a rectangle in Find's header, dashed for any and solid for all; one has none", async ({ page }) => {
