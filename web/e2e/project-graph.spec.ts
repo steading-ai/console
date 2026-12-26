@@ -6837,7 +6837,7 @@ test.describe("labels dropdown", () => {
   });
 
   test("the text chip's X clears the search alone, and text typed just before it doesn't come back", async ({ page }) => {
-    await visit(page, "&q=apple&qBody=false&qComments=true&priority=p2");
+    await visit(page, "&q=apple&qBody=false&qResult=true&qComments=true&priority=p2");
     await page.getByTestId("filter-text").fill("apple and more");
     // Before the typing pause ends.
     await page.getByRole("button", { name: "Remove search apple" }).click();
@@ -6847,9 +6847,16 @@ test.describe("labels dropdown", () => {
     await expect(page).not.toHaveURL(/[?&]q=/);
     await expect(page.getByTestId("filter-text")).toHaveValue("");
     await expect(page).toHaveURL(/[?&]qBody=false(&|$)/);
+    await expect(page).toHaveURL(/[?&]qResult=true(&|$)/);
     await expect(page).toHaveURL(/[?&]qComments=true(&|$)/);
     await expect.poll(() => headerIds(page)).toEqual(["priority-p2"]);
-    // Back brings the search back.
+  });
+
+  test("Back brings back a search cleared from its chip", async ({ page }) => {
+    await visit(page, "&q=apple");
+    await page.getByRole("button", { name: "Remove search apple" }).click();
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(page.getByTestId("filter-text")).toHaveValue("");
     await page.goBack();
     await expect(textChip(page)).toBeVisible();
     await expect(page.getByTestId("filter-text")).toHaveValue("apple");

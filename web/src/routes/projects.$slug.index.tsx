@@ -566,7 +566,8 @@ function ProjectPage() {
         },
       }),
     );
-  // Reset drops text still waiting to reach the address, too.
+  // Reset, and the text chip's X, drop text still waiting to reach the
+  // address, too.
   const [cancelText, setCancelText] = useState(0);
   const dropText = () => {
     pendingText.current = undefined;

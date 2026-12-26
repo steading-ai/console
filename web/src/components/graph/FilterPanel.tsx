@@ -77,7 +77,8 @@ export interface FilterPanelProps {
   // The text box's text while it waits out its debounce, for a navigation
   // leaving filter mode to write first.
   pendingText: RefObject<string | undefined>;
-  // Bumped to drop pending text and show the address's (reset).
+  // Bumped to drop pending text and show the address's: on reset, and on
+  // clearing the text from its chip.
   cancelText: number;
   // Applies a change to the filter in the address; `replace` for typing.
   onEdit: (edit: (f: GraphFilter) => void, replace?: boolean) => void;
@@ -448,8 +449,8 @@ function TextBox({
   const timer = useRef<number | undefined>(undefined);
   const [popped, setPopped] = useState(0);
   const seenPop = useRef(0);
-  // Drops the pending text and shows the address's: on Back or Forward, and
-  // on reset.
+  // Drops the pending text and shows the address's: on Back or Forward, on
+  // reset, and on clearing the text from its chip.
   const drop = () => {
     window.clearTimeout(timer.current);
     pending.current = undefined;
